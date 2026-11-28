@@ -341,5 +341,10 @@ input[type=range]{width:100%;accent-color:var(--primary)}
 .rp-l{margin:4px 0 0;font-size:var(--fs-sm)}.k-dice,.k-damage,.k-heal{font-family:var(--mono);font-size:var(--fs-xs)}
 .k-damage{color:var(--danger)}.k-heal{color:var(--ok)}.k-violation{color:var(--warn)}.k-talk{font-style:italic}
 .rp-why summary{cursor:pointer;font-size:var(--fs-xs);color:var(--text-2)}.rp-why p{font-size:var(--fs-xs);margin:4px 0}
+.rp-rooms,.rp-room-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.rp-room-btn{padding:0 12px}
+.rp-carryover{margin:10px 0}.rp-carry-list{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:4px}
+.rp-carry-row{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;font-size:var(--fs-sm);border-top:1px solid var(--line);padding-top:4px}
+.rp-next-room .rp-carryover{display:grid;gap:10px}
 @media (max-width:1199px){.rp-main{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:759px){.rp-roster{grid-template-columns:minmax(0,1fr)}}

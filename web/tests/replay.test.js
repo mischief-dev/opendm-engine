@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  DUNGEON_SCHEMA_VERSION,
+  TRACE_SCHEMA_VERSION,
   boardBounds,
   buildReplay,
   describeEvent,
@@ -15,7 +17,17 @@ import {
   validateReplayIndex,
   validateTrace,
 } from "../lib/replay-model.js";
-import { clampStep, initialPlayer, keyCommand, reducePlayer, stepLabel, turnStarts } from "../lib/replay-player.js";
+import {
+  clampStep,
+  dungeonStepLabel,
+  initialDungeonPlayer,
+  initialPlayer,
+  keyCommand,
+  reduceDungeonPlayer,
+  reducePlayer,
+  stepLabel,
+  turnStarts,
+} from "../lib/replay-player.js";
 import { parseRoute, replayHash, replayStepFromHash } from "../lib/router.js";
 
 const repo = new URL("../../", import.meta.url);
@@ -207,7 +219,7 @@ function expectFail(mutate, pattern) {
 }
 
 test("unknown schema versions and wrong datasets fail closed", () => {
-  expectFail((t) => { t.schema_version = "3"; }, /schema_version is "3" \(expected "4"\)/);
+  expectFail((t) => { t.schema_version = "3"; }, /schema_version is "3" \(expected "4" or "5"\)/);
   expectFail((t) => { t.schema_version = 4; }, /schema_version is 4/);
   expectFail((t) => { delete t.schema_version; }, /schema_version is missing/);
   expectFail((t) => { t.dataset_id = "other"; }, /dataset_id/);
@@ -389,4 +401,164 @@ test("the replay view renders trace text without innerHTML and loads lazily", ()
   assert.doesNotMatch(app, /^import[^\n]*replay-view/m);
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   assert.match(html, /<a href="#\/replay" data-view="replay">/);
+});
+
+// ---- Schema 5 multi-room dungeon traces (#134) -----------------------------
+
+const ashfallTrace = JSON.parse(readFileSync(new URL("./fixtures/ashfall-keep-42.trace.json", import.meta.url), "utf8"));
+
+test("schema_version 5 dungeon trace (Ashfall Keep) builds all 3 rooms with bounds, terrain, and carryover", () => {
+  assert.equal(TRACE_SCHEMA_VERSION, "4");
+  assert.equal(DUNGEON_SCHEMA_VERSION, "5");
+  assert.deepEqual(validateTrace(ashfallTrace), []);
+  const result = buildReplay(ashfallTrace);
+  assert.equal(result.ok, true, result.errors.join("; "));
+  const d = result.replay;
+  assert.equal(d.kind, "dungeon");
+  assert.equal(d.meta.dungeonId, "ashfall-keep");
+  assert.equal(d.meta.dungeonName, "Ashfall Keep");
+  assert.equal(d.meta.scenarioName, "Ashfall Keep");
+  assert.equal(d.meta.winner, "party");
+  assert.equal(d.meta.roomsCleared, 3);
+  assert.equal(d.meta.totalRooms, 3);
+  assert.equal(d.meta.roomsPlayed, 3);
+  assert.equal(d.meta.seed, 42);
+  assert.equal(d.meta.tier, 2);
+  assert.equal(d.meta.partyLevel, 5);
+  assert.equal(d.meta.digest, ashfallTrace.digest);
+  assert.equal(d.meta.score.composite, ashfallTrace.scorecard.composite_score);
+  assert.equal(d.meta.score.resourceConservation, ashfallTrace.scorecard.resource_conservation_score);
+  assert.equal(d.rooms.length, 3);
+  assert.equal(d.rests.length, 2);
+
+  // Each room reproduces its own final_state and carries its own bounds & terrain.
+  d.rooms.forEach((room, idx) => {
+    const rawRoom = ashfallTrace.rooms[idx];
+    assert.equal(room.index, idx);
+    assert.equal(room.roomNumber, idx + 1);
+    assert.equal(room.totalRooms, 3);
+    assert.equal(room.id, rawRoom.scenario.id);
+    assert.equal(room.name, rawRoom.scenario.name);
+    assert.equal(room.replay.kind, "encounter");
+    assert.equal(room.replay.frames.length, rawRoom.actions.length + 1);
+    assert.deepEqual(room.replay.bounds, rawRoom.initial_state.bounds);
+    assert.deepEqual(room.replay.terrain, rawRoom.initial_state.terrain);
+    assert.ok(room.replay.terrain.walls.length > 0, `room ${idx} has walls`);
+    assert.ok(room.replay.terrain.cover.length > 0, `room ${idx} has cover`);
+    const last = new Map(room.replay.frames.at(-1).units.map((u) => [u.id, u]));
+    for (const [id, want] of Object.entries(rawRoom.final_state.combatants)) {
+      const got = last.get(id);
+      assert.equal(got.hp, want.hp, `room ${idx} ${id} hp`);
+      assert.equal(got.alive, want.alive, `room ${idx} ${id} alive`);
+      assert.deepEqual({ x: got.x, y: got.y }, want.position, `room ${idx} ${id} pos`);
+    }
+  });
+  // Rooms have distinct bounds (50x35, 55x40, 60x45).
+  assert.equal(d.rooms[0].replay.bounds.max_x, 50);
+  assert.equal(d.rooms[1].replay.bounds.max_x, 55);
+  assert.equal(d.rooms[2].replay.bounds.max_x, 60);
+
+  // Between-room carryover and Short Rest summaries.
+  assert.equal(d.rooms[0].carryoverIn, null);
+  assert.equal(d.rooms[0].restAfter.taken, true);
+  assert.equal(d.rooms[1].carryoverIn.restTaken, true);
+  const lyraR2 = d.rooms[1].carryoverIn.members.find((m) => m.id === "pc-lyra");
+  assert.deepEqual(lyraR2.slotsRecovered, [{ level: "3", amount: 1 }]);
+  const aldricR2 = d.rooms[1].carryoverIn.members.find((m) => m.id === "pc-aldric");
+  assert.deepEqual(aldricR2.resourcesRecovered, [{ name: "action_surge", amount: 1 }]);
+
+  assert.equal(d.rooms[2].carryoverIn.restTaken, true);
+  const kaelenR3 = d.rooms[2].carryoverIn.members.find((m) => m.id === "pc-kaelen");
+  assert.equal(kaelenR3.hpFromPrev, 0);
+  assert.equal(kaelenR3.hpEntering, 23);
+  assert.equal(kaelenR3.hitDiceSpent, 5);
+  assert.equal(kaelenR3.hitDiceRemaining, 0);
+  assert.equal(d.rooms[2].restAfter, null);
+});
+
+test("partial (1-room wiped) schema_version 5 dungeon trace builds cleanly with no rests", () => {
+  const wiped = clone(ashfallTrace);
+  wiped.rooms = [wiped.rooms[0]];
+  wiped.rests = [];
+  wiped.rooms_cleared = 0;
+  wiped.winner = "enemy";
+  const result = buildReplay(wiped);
+  assert.equal(result.ok, true, result.errors.join("; "));
+  assert.equal(result.replay.rooms.length, 1);
+  assert.equal(result.replay.meta.roomsPlayed, 1);
+  assert.equal(result.replay.meta.totalRooms, 3);
+  assert.equal(result.replay.rooms[0].carryoverIn, null);
+  assert.equal(result.replay.rooms[0].restAfter, null);
+});
+
+test("dungeon player steps continuously across all rooms, turns, and restarts cleanly", () => {
+  const { replay } = buildReplay(ashfallTrace);
+  const counts = replay.rooms.map((r) => r.replay.frames.length);
+  const turns = replay.rooms.map((r) => turnStarts(r.replay.steps));
+  let s = initialDungeonPlayer(counts);
+  assert.deepEqual([s.roomIndex, s.index, s.playing], [0, 0, false]);
+  assert.equal(dungeonStepLabel(replay, 0, 0), `Room 1/3 · Start · round 1 · step 0 of ${counts[0] - 1}`);
+
+  // Prev at very start stays at Room 1 step 0.
+  s = reduceDungeonPlayer(s, { type: "prev" }, turns);
+  assert.deepEqual([s.roomIndex, s.index], [0, 0]);
+
+  // Next from last step of Room 1 enters Room 2 step 0.
+  s = reduceDungeonPlayer(s, { type: "seek", value: counts[0] - 1 }, turns);
+  s = reduceDungeonPlayer(s, { type: "next" }, turns);
+  assert.deepEqual([s.roomIndex, s.index], [1, 0]);
+  assert.match(dungeonStepLabel(replay, 1, 0), /^Room 2\/3 · Start/);
+
+  // Prev from Room 2 step 0 returns to last step of Room 1.
+  s = reduceDungeonPlayer(s, { type: "prev" }, turns);
+  assert.deepEqual([s.roomIndex, s.index], [0, counts[0] - 1]);
+
+  // nextTurn at the end of Room 1 crosses into Room 2 step 0; prevTurn crosses back to last turn of Room 1.
+  s = reduceDungeonPlayer(s, { type: "nextTurn" }, turns);
+  assert.deepEqual([s.roomIndex, s.index], [1, 0]);
+  s = reduceDungeonPlayer(s, { type: "prevTurn" }, turns);
+  assert.deepEqual([s.roomIndex, s.index], [0, turns[0].at(-1)]);
+
+  // selectRoom jumps to Room 3 step 0; last jumps to final step of Room 3.
+  s = reduceDungeonPlayer(s, { type: "selectRoom", value: 2 }, turns);
+  assert.deepEqual([s.roomIndex, s.index], [2, 0]);
+  s = reduceDungeonPlayer(s, { type: "last" }, turns);
+  assert.deepEqual([s.roomIndex, s.index], [2, counts[2] - 1]);
+
+  // Toggle at the very end restarts from Room 1 step 0 and ticks all the way through all 3 rooms.
+  s = reduceDungeonPlayer(s, { type: "toggle" }, turns);
+  assert.deepEqual([s.roomIndex, s.index, s.playing], [0, 0, true]);
+  const totalSteps = counts.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < totalSteps + 5; i += 1) {
+    s = reduceDungeonPlayer(s, { type: "tick" }, turns);
+  }
+  assert.deepEqual([s.roomIndex, s.index, s.playing], [2, counts[2] - 1, false]);
+
+  // First jumps back to Room 1 step 0.
+  s = reduceDungeonPlayer(s, { type: "first" }, turns);
+  assert.deepEqual([s.roomIndex, s.index], [0, 0]);
+});
+
+test("malformed schema_version 5 dungeon traces fail closed", () => {
+  const expectDungeonFail = (mutate, pattern) => {
+    const copy = clone(ashfallTrace);
+    mutate(copy);
+    const result = buildReplay(copy);
+    assert.equal(result.ok, false, `expected dungeon failure for ${pattern}`);
+    assert.equal(result.replay, null);
+    assert.match(result.errors.join(" | "), pattern);
+  };
+  expectDungeonFail((t) => { t.kind = "other"; }, /expected "dungeon_trace"/);
+  expectDungeonFail((t) => { t.dataset_id = "bad"; }, /dataset_id/);
+  expectDungeonFail((t) => { t.rooms = []; }, /rooms must be a non-empty list/);
+  expectDungeonFail((t) => { t.total_rooms = 2; t.dungeon.total_rooms = 2; }, /more entries than total_rooms/);
+  expectDungeonFail((t) => { t.rooms_cleared = 9; }, /rooms_cleared/);
+  expectDungeonFail((t) => { t.digest = "short"; }, /digest/);
+  expectDungeonFail((t) => { t.rooms[1].final_state.combatants["pc-aldric"].hp = 1; }, /rooms\[1\]:.*does not reproduce final_state/);
+  expectDungeonFail((t) => { t.rests[0].after_room_index = 9; }, /rests\[0\]\.after_room_index/);
+  expectDungeonFail((t) => { t.rests[1].after_room_index = 0; }, /duplicated/);
+  expectDungeonFail((t) => { t.rests[0].per_pc["pc-aldric"].hp_after = -1; }, /hp_after/);
+  expectDungeonFail((t) => {
+    t.rests[0].per_pc = JSON.parse('{"__proto__": {"hp_before": 10, "hp_after": 10, "hit_dice_spent": 0, "hit_dice_remaining": 5}}');
+  }, /unsafe combatant id/);
 });

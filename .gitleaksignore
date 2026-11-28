@@ -1,0 +1,5 @@
+# Fake, test-only tokens in tests/test_trace_player_input.py at cdfa4e82 (PR #136, #135). They were never real
+# credentials, and later commits build them at runtime. The commit stays in branch history (no rewrite), so its
+# two findings are ignored by exact fingerprint only.
+cdfa4e825f298d2e3ec42cdd1eb2927af9648dd3:tests/test_trace_player_input.py:generic-api-key:85
+cdfa4e825f298d2e3ec42cdd1eb2927af9648dd3:tests/test_trace_player_input.py:generic-api-key:102
