@@ -195,7 +195,7 @@ Both `bin/srd-arena <subcommand>` and `bin/srd arena <subcommand>` expose identi
 | `srd_arena_scenarios` | `bin/srd-arena scenarios` | List built-in 5e 2024 arena scenarios |
 | `srd_arena_run` | `bin/srd-arena run <scenario_or_json> [--party-agent A] [--enemy-agent E] [--seed N] [--out-trace P] [--force]` | Run a deterministic multi-agent match + scorecard |
 | `srd_arena_bench` | `bin/srd-arena bench [--scenarios S] [--agents A] [--enemy-agent E] [--seeds 1,2,3] [--out-json P] [--matches-jsonl P] [--budget-usd N --budget-ledger P]` | Run a multi-seed / multi-scenario leaderboard benchmark |
-| *(CLI replay)* | `bin/srd-arena replay <trace.json>` | Replay a saved transcript and verify SHA-256 digest match |
+| *(CLI replay)* | `bin/srd-arena replay <trace.json>` | Replay a saved transcript; judge it by `deterministic_match` and exit 0, not by `status` or the digests |
 | *(CLI only)* | `bin/srd-arena dungeons` / `dungeon <id> [--no-short-rest] [--out-trace P]` / `dungeon-replay <trace.json>` | List, run, and replay multi-room adventuring days |
 
 ---
