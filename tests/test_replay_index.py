@@ -58,7 +58,9 @@ class ReplayIndexTests(unittest.TestCase):
     def test_build_is_deterministic(self) -> None:
         self._add(f"{GOBLIN}.trace.json")
         self._add(f"{GOBLIN}.md")
-        self._add("2026-11-27-arena-1.sonnet-goblin-10.trace.json")
+        # #132 moved sonnet-goblin-10 to legacy-engine/; it's still a fine second trace for this build test.
+        legacy = SESSIONS / "legacy-engine" / "2026-11-27-arena-1.sonnet-goblin-10.trace.json"
+        self._add("2026-11-27-arena-1.sonnet-goblin-10.trace.json", legacy.read_bytes())
         self._add("2026-11-27-arena-1.md")
         first = bri.expected_outputs(self.repo)
         second = bri.expected_outputs(self.repo)

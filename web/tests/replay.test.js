@@ -9,6 +9,7 @@ import {
   boardBounds,
   buildReplay,
   describeEvent,
+  formatPartySeats,
   hpBand,
   occupancy,
   parseTraceText,
@@ -41,8 +42,9 @@ const goblin = committed.find((c) => c.row.id === "2026-11-27-goblin-nl-1");
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
 test("the replay index lists every committed trace and its copies match byte for byte", () => {
-  // #53 moved three arena-1 traces to legacy-engine/ (they stacked creatures on one square), leaving goblin-nl-1 and sonnet-goblin-10.
-  assert.ok(committed.length >= 2);
+  // #53 moved three arena-1 traces to legacy-engine/ (they stacked creatures on one square), and #132 moved
+  // sonnet-goblin-10 (Bram shoots a Shortbow with his Shield donned), leaving goblin-nl-1.
+  assert.ok(committed.length >= 1);
   assert.ok(goblin, "goblin-nl-1 is committed");
   const checked = validateReplayIndex(indexRaw);
   assert.equal(checked.ok, true, checked.errors.join("; "));
@@ -278,7 +280,8 @@ test("the replay index rejects unsafe rows", () => {
   assert.equal(bad((r) => { r.replays[0].file = "../secret.trace.json"; }).ok, false);
   assert.equal(bad((r) => { r.replays[0].file = "https://evil.example/x.trace.json"; }).ok, false);
   assert.equal(bad((r) => { r.replays[0].id = "__proto__"; }).ok, false);
-  assert.equal(bad((r) => { r.replays[1].id = r.replays[0].id; r.replays[1].file = r.replays[0].file; }).ok, false);
+  // A duplicate row (id and file). Built from row 0, since #132 left a single committed trace in the index.
+  assert.equal(bad((r) => { r.replays.push(clone(r.replays[0])); }).ok, false);
   assert.equal(bad((r) => { r.replays[0].writeup = "javascript:alert(1)"; }).ok, false);
   assert.equal(bad((r) => { r.replays[0].sha256 = "x"; }).ok, false);
   assert.equal(validateReplayIndex([]).ok, false);
@@ -561,4 +564,33 @@ test("malformed schema_version 5 dungeon traces fail closed", () => {
   expectDungeonFail((t) => {
     t.rests[0].per_pc = JSON.parse('{"__proto__": {"hp_before": 10, "hp_after": 10, "hit_dice_spent": 0, "hit_dice_remaining": 5}}');
   }, /unsafe combatant id/);
+  expectDungeonFail((t) => { t.config.seats = "bad"; }, /config\.seats must be an object/);
+  expectDungeonFail((t) => {
+    t.config.seats = JSON.parse('{"__proto__": "human"}');
+  }, /config\.seats/);
+  expectDungeonFail((t) => { t.config.seats = { "pc-aldric": "" }; }, /config\.seats/);
+});
+
+test("dungeon trace config.seats surfaces human seat controllers in #/replay (#122)", () => {
+  const withSeats = clone(ashfallTrace);
+  withSeats.config.party_driver = {
+    "pc-aldric": "human",
+    "pc-kaelen": "heuristic-tactical",
+    "pc-seren": "heuristic-tactical",
+    "pc-dorian": "heuristic-tactical",
+    "pc-lyra": "heuristic-tactical",
+  };
+  withSeats.config.seats = {
+    ...withSeats.config.party_driver,
+    "r1-ghoul-1": "heuristic-tactical",
+  };
+  const built = buildReplay(withSeats);
+  assert.equal(built.ok, true, built.errors.join("; "));
+  assert.equal(built.replay.meta.seats["pc-aldric"], "human");
+  const aldric = built.replay.meta.partySeats.find((s) => s.id === "pc-aldric");
+  assert.equal(aldric.controller, "human");
+  const formatted = formatPartySeats(built.replay.meta.partySeats);
+  assert.match(formatted, /^human: Aldric Vance · heuristic-tactical: /);
+  // Uniform non-human party returns empty string so legacy concise label stays intact.
+  assert.equal(formatPartySeats([{ id: "pc-1", name: "A", controller: "heuristic-tactical" }]), "");
 });

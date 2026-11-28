@@ -107,6 +107,7 @@ Drive encounters with structured intents via `srd_encounter` (or `bin/srd encoun
 | `cast_spell` | `spell`, `slot_level`, `target_ids` / `target_id`, `destination` (teleports), `origin` / `target_point` / `point` (AoE origin), `as_reaction`, `source` |
 | `class_feature` | `feature`: `second_wind` (optional `move_to` at Fighter 5+), `action_surge`, `lay_on_hands` (`target_id`, `mode`: `heal` + `amount`, or `cure_poison`), `preserve_life` (`allocations` or `target_ids`) |
 | `dodge` / `dash` / `disengage` | — |
+| `doff_shield` / `don_shield` | — (each takes the Action: the Utilize action) |
 | `help` | `target_id` (enemy), `ally_id` |
 | `reroll` | Heroic Inspiration: rerolls only the d20 of your missed roll, right after the miss |
 | `end_turn` | — |
@@ -118,6 +119,11 @@ Drive encounters with structured intents via `srd_encounter` (or `bin/srd encoun
 - **Magic Initiate casts:** pass `source: "magic-initiate"`. A spell only the feat knows is cast from the feat even without it.
   - With `slot_level` omitted, the level 1 spell spends a free cast (`feat_free_cast_used`) if one is left. Otherwise it needs a class slot.
   - Free casts recharge only on a Long Rest, so they carry over between dungeon rooms.
+- **Shields and Two-Handed weapons:** a PC with a Shield (statblock `shield_ac_bonus` > 0) starts with it donned.
+  - While the Shield is donned (`shield_donned: true`), its Two-Handed weapons (bows, Greatsword, Heavy Crossbow) sit in `stowed_weapons`. `weapons` lists only what it can attack with right now. Opportunity Attacks use those too.
+  - A Two-Handed attack, or a Versatile one with `two_handed: true`, while shielded is refused: "… needs two hands, and your Shield is donned; doff it first".
+  - `doff_shield` (Utilize action) removes the Shield's AC bonus and moves the stowed weapons back into `weapons` (event `shield_doffed`). `don_shield` reverses that (`shield_donned`). `legal_actions.actions` lists whichever applies.
+  - PCs without a Shield carry none of these keys.
 - **Occupancy:** you can't end a move, teleport, or be pushed into another living, non-Tiny creature's square.
 - **Bounds & terrain** (optional on `start_encounter`):
   - `bounds: {min_x, min_y, max_x, max_y}`.
@@ -213,13 +219,13 @@ Stage 4 extends the 5e 2024 (SRD 5.2) pack with interactive human-in-the-loop ta
   - Control one PC alongside AI companions (`--as pc-bram`), the whole party (`--as party`), the enemy side (`--as dm`), or mix arbitrary seats (`--seat pc-aldric=human --seat pc-lyra=heuristic-tactical`).
   - Pause/resume mid-match with `--save <checkpoint.json>` / `--resume <checkpoint.json>` and export deterministic traces via `--out-trace <trace.json>` (verifiable with `bin/srd-arena replay`).
   - With `--nl-driver`, the trace keeps what the player typed: `player_input` and `nl_driver` on the action (or on its violation, if the engine rejected the translated intent), and `nl_driver` on `rejected_inputs` rows the translator declined. Replay ignores both. Traces and checkpoints are secret-scrubbed when they're written. Every free-text string (talk, rationales, `player_input`, `rejected_inputs`, violations, blackboard) is scrubbed, except the engine state, action `intent`, `events`, `state_diff`, scorecard and digest. The `say` echo and the HUD are scrubbed too. Redacted to `[REDACTED]`: labelled secrets (`api_key=`, `token:`, `Authorization`, `Bearer …`), `sk-…`, `AIza…`, GitHub (`ghp_…`, `github_pat_…`), AWS key ids (`AKIA…`/`ASIA…`), Slack (`xox?-…`), JWTs, and any 32+ character run mixing upper case, lower case and digits (hex digests are left alone). It's pattern-based, so other secret shapes can get through: don't paste credentials at the prompt.
-  - `bin/srd-arena dungeon-play <dungeon>` plays a multi-room dungeon the same way and prompts for Short Rests between rooms.
+  - `bin/srd-arena dungeon-play <dungeon>` plays a multi-room dungeon the same way and prompts for Short Rests between rooms. `dungeon_trace` (`schema_version: "5"`) records per-seat controllers in `config.seats` (`{combatant_id: controller}`) as well as accurate `config.party_driver` / `config.enemy_driver` (a string when uniform, or a per-seat map when mixed, e.g. `"human"` alongside AI seats), and dungeon reports, `dungeon-replay`, and `#/replay` display which seats were human-controlled.
 - **Browser Tabletop (`bin/srd-web [scenario] [--dungeon D] [--builder]`):** the same seats, drivers, checkpoints and traces as `play`, on a local web page.
   - It binds `127.0.0.1` only. Open the printed URL: every `/api/` call needs the per-launch token in its `#token=` fragment.
   - With no scenario (or with `--builder`) it opens the **Custom Builder**: a party of up to 6 PCs from 12 class presets at L1–10, or custom specs; up to 18 combatants from the 341-monster catalog; parametric maps; and 2024 XP budget feedback.
   - Builder games allow only offline AI drivers (`heuristic-tactical`, `greedy`, `random`) for the other seats.
   - On a party seat, a party card or token opens a read-only character sheet (`GET /api/sheet?id=<pc>`); the Short Rest screen shows each PC's resources and the expected Hit Dice healing; number keys pick Legal Actions rows. A DM seat gets no party sheets (403).
-  - When a match or multi-room dungeon finishes, the finish panel offers three unified actions: **Export trace** (`GET /api/trace`), **Replay** (opens the finished trace directly in the shared `#/replay` viewer), and **Play again** (`POST /api/restart`, re-running the same launch scenario or dungeon cleanly).
+  - When a match or multi-room dungeon finishes, the finish panel offers three unified actions: **Export trace** (`GET /api/trace`), **Replay** (opens the finished trace directly in the shared `#/replay` viewer), and **Play again** (`POST /api/restart`, re-running the same launch scenario or dungeon cleanly). Finished dungeon runs without `--out-trace` are automatically secret-scrubbed (via `scrub_trace_text`) and saved under the gitignored, unpublished local `traces/` directory.
 - **Deterministic Simulation Testing (`bin/srd-dst`):** Runs seeded stateful fuzzing across scenarios and adversarial intents, checking universal 5e 2024 invariants after every `step()` (HP/slot bounds, concentration/condition rules, occupancy, immutability, RNG monotonicity, and 100% seed determinism).
 - **AST Mutation Testing (`bin/srd-mutate`):** Runs isolated, non-destructive AST mutation campaigns against `src/srd2024/engine/{dice,character,combat}.py` to measure test suite fault-detection strength without modifying repository files.
 

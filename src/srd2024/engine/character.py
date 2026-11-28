@@ -1760,6 +1760,8 @@ def compile_character(spec: dict[str, Any], rules: RulesStore) -> dict[str, Any]
         "extra_attacks": _extra_attacks_for_class(class_slug, level),
         "class_resources_max": class_resources_max,
         "weapon_profiles": weapon_profiles,
+        # #132: the Shield's AC bonus is already in `ac`; combat removes it while the Shield is doffed.
+        "shield_ac_bonus": 2 if has_shield else 0,
         "spellcasting": spellcasting_out,
         "feat_spellcasting": feat_spellcasting_out,
     }

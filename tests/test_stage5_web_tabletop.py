@@ -481,6 +481,105 @@ class TestWebTabletopPlay(unittest.TestCase):
         finally:
             live.close()
 
+    def test_dungeon_autosave_scrubs_secrets_and_records_human_seat(self) -> None:
+        from srd2024.arena.dungeon import _SPEC_SEREN_L5, replay_dungeon
+
+        mini_dungeon = {
+            "id": "autosave-crypt",
+            "name": "Autosave Crypt",
+            "tier": 2,
+            "party_level": 5,
+            "allow_short_rest_between_rooms": True,
+            "party": [
+                {"id": "pc-seren", "spec": _SPEC_SEREN_L5},
+                {"id": "pc-seren-2", "spec": {**_SPEC_SEREN_L5, "name": "Seren Twin"}},
+            ],
+            "rooms": [
+                {
+                    "id": "r1",
+                    "name": "Room 1",
+                    "max_rounds": 8,
+                    "bounds": {"min_x": 0, "min_y": 0, "max_x": 25, "max_y": 15},
+                    "party_spawns": {"pc-seren": {"x": 5, "y": 5}, "pc-seren-2": {"x": 5, "y": 10}},
+                    "enemies": [{"id": "skel-1", "monster": "skeleton", "position": {"x": 10, "y": 5}}],
+                },
+                {
+                    "id": "r2",
+                    "name": "Room 2",
+                    "max_rounds": 8,
+                    "bounds": {"min_x": 0, "min_y": 0, "max_x": 25, "max_y": 15},
+                    "party_spawns": {"pc-seren": {"x": 5, "y": 5}, "pc-seren-2": {"x": 5, "y": 10}},
+                    "enemies": [{"id": "skel-2", "monster": "skeleton", "position": {"x": 10, "y": 5}}],
+                },
+            ],
+        }
+        fake_secret = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
+        with tempfile.TemporaryDirectory(prefix="srd-web-autosave-") as tmp:
+            auto_dir = Path(tmp) / "traces"
+            live = _Live(
+                TabletopConfig(
+                    dungeon=mini_dungeon,
+                    play_as="pc-seren",
+                    seed=42,
+                    auto_trace_dir=auto_dir,
+                ),
+                self.rules,
+            )
+            try:
+                st = live.api("POST", "/api/start", {})[1]["state"]
+                self.assertEqual(st["status"], "awaiting_input")
+                live.api("POST", "/api/action", {"kind": "say", "text": "hold key " + fake_secret})
+                for step_i in range(400):
+                    st = live.state()
+                    if st["status"] == "finished":
+                        break
+                    if st["status"] == "short_rest":
+                        status, data = live.api("POST", "/api/short-rest", {"take_rest": False, "plan": None})
+                        self.assertEqual(status, 200, data)
+                        continue
+                    self.assertEqual(st["status"], "awaiting_input", st)
+                    body = {"kind": "menu", "index": 1} if step_i % 2 == 0 else {"kind": "end_turn"}
+                    live.api("POST", "/api/action", body)
+                done = live.state()
+                self.assertEqual(done["status"], "finished")
+                self.assertTrue(done["trace_written"])
+                self.assertTrue(done["trace_autosaved"])
+                self.assertTrue(done["trace_path"].endswith(".trace.json"))
+                saved_files = sorted(auto_dir.glob("*.trace.json"))
+                self.assertEqual(len(saved_files), 1)
+                raw = saved_files[0].read_text(encoding="utf-8")
+                self.assertNotIn(fake_secret, raw)
+                self.assertIn("[REDACTED]", raw)
+                saved = json.loads(raw)
+                self.assertEqual(saved["schema_version"], "5")
+                self.assertEqual(saved["config"]["seats"]["pc-seren"], "human")
+                self.assertEqual(saved["config"]["seats"]["pc-seren-2"], "heuristic-tactical")
+                self.assertEqual(saved["config"]["party_driver"]["pc-seren"], "human")
+                rep = replay_dungeon(saved, self.rules)
+                self.assertTrue(rep["deterministic_match"], rep.get("diffs"))
+
+                # Play again auto-saves a second non-clobbering trace file.
+                status, restarted = live.api("POST", "/api/restart", {})
+                self.assertEqual(status, 200, restarted)
+                for step_i in range(400):
+                    st = live.state()
+                    if st["status"] == "finished":
+                        break
+                    if st["status"] == "short_rest":
+                        live.api("POST", "/api/short-rest", {"take_rest": False, "plan": None})
+                        continue
+                    body = {"kind": "menu", "index": 1} if step_i % 2 == 0 else {"kind": "end_turn"}
+                    live.api("POST", "/api/action", body)
+                self.assertEqual(len(list(auto_dir.glob("*.trace.json"))), 2)
+            finally:
+                live.close()
+
+        # Verify default traces/ path is gitignored and excluded from GitHub Pages allowlist.
+        gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("traces/", gitignore)
+        site_files = (REPO_ROOT / "scripts" / "site_files.py").read_text(encoding="utf-8")
+        self.assertNotIn("traces/", site_files)
+
 
 class TestSrdWebCli(unittest.TestCase):
     def test_bin_srd_web_prints_loopback_url_and_refuses_other_hosts(self) -> None:

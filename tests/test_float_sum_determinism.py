@@ -21,11 +21,19 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from srd2024.arena import HeuristicTacticalDriver, agents, dungeon, run_match
+from srd2024.arena import HeuristicTacticalDriver, agents, dungeon, load_scenario, run_match
 from srd2024.engine import combat
 from srd2024.engine.store import RulesStore
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "tie_115_fireball_vs_lightning_obs.json"
+
+# Whole-match pin for _match() (crypt seed 12, pre-#132 loadout as #149 kept it).
+# Re-pinned by #117: a heuristic turn in this match used to be cut short by the 6-intent cap because its moves counted.
+# Re-pinned for #132 (#149): the final state carries Dorian's Shield keys (shield_donned, shield_ac_bonus,
+# stowed_weapons). Re-pinned for #130: monsters now spend their Dash movement, which reshapes the fight before
+# round 5 (Lyra casts Misty Step there now, so the Fireball/Lightning Bolt tie is covered by FIXTURE). Still an enemy
+# win, and the same on every Python version.
+PINNED_DIGEST = "dd792e8612d2b641dd4bc9ddee7fc82c2d419c57803d56bc1611d2f95fb9a740"
 
 
 def _py311_sum(iterable, start=0):
@@ -48,6 +56,18 @@ class TestFloatSumDeterminism(unittest.TestCase):
     def _decide(self) -> dict:
         return HeuristicTacticalDriver(self.rules).decide(json.loads(json.dumps(self.obs))).intent
 
+    def _match(self) -> dict:
+        r = self.rules
+        # #132 (#149): crypt seed 12 with the pre-#132 loadout (Aldric's Shield logic off), as #149 kept it, so the
+        # whole-match check plays the same fight it did when the tie was found. The tie itself is pinned by the
+        # fixture above; this match pins PINNED_DIGEST.
+        scen = load_scenario("crypt-of-ghouls", r)
+        for c in scen["combatants"]:
+            if c["id"] == "pc-aldric":
+                c["statblock"] = dict(c["statblock"], shield_ac_bonus=0)
+        return run_match(scen, party_driver=HeuristicTacticalDriver(r),
+                         enemy_driver=HeuristicTacticalDriver(r), rules=r, seed=12)
+
     def test_exact_tie_resolves_the_same_way_on_every_python(self) -> None:
         intent = self._decide()
         self.assertEqual(intent["spell"], "fireball")
@@ -60,17 +80,12 @@ class TestFloatSumDeterminism(unittest.TestCase):
             self.assertEqual(self._decide()["spell"], "fireball")
 
     def test_whole_match_is_unchanged_by_3_11_summation(self) -> None:
-        r = self.rules
-
-        def match() -> dict:
-            return run_match("crypt-of-ghouls", party_driver=HeuristicTacticalDriver(r),
-                             enemy_driver=HeuristicTacticalDriver(r), rules=r, seed=12)
-
-        plain = match()
+        plain = self._match()
+        self.assertEqual((plain["winner"], plain["digest"]), ("enemy", PINNED_DIGEST))
         a, b, c = _py311_sums()
         with a, b, c:
-            legacy = match()
-        self.assertEqual((legacy["winner"], legacy["digest"]), (plain["winner"], plain["digest"]))
+            legacy = self._match()
+        self.assertEqual((legacy["winner"], legacy["digest"]), ("enemy", PINNED_DIGEST))
 
 
 if __name__ == "__main__":
