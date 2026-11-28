@@ -403,6 +403,15 @@ class TestWebTabletopPlay(unittest.TestCase):
             status, data = live.api("POST", "/api/nl", {"text": "Advance on the scout"})
             self.assertEqual(status, 200, data)
             self.assertEqual(data["state"]["view"]["self"]["position"], {"x": 15, "y": 0})
+            self._play_alternating(live)
+            status, trace = live.api("GET", "/api/trace")
+            self.assertEqual(status, 200)
+            # #26: the trace keeps what the player typed, next to the action it produced.
+            typed = [a for a in trace["actions"] if "player_input" in a]
+            self.assertEqual([(a["player_input"], a["nl_driver"], a["intent"]["type"]) for a in typed],
+                             [("Advance on the scout", "openai-compat:mock", "move")])
+            declined = [r for r in trace["rejected_inputs"] if r["input"] == "Got him!"]
+            self.assertEqual([r.get("nl_driver") for r in declined], ["openai-compat:mock"])
         finally:
             live.close()
 

@@ -1633,15 +1633,18 @@ class HumanDriver:
         actor_id: str,
         text: str,
         reason: str,
+        *,
+        nl: bool = False,
     ) -> None:
-        self._rejected_inputs.append(
-            {
-                "round": observation.get("round"),
-                "actor_id": actor_id,
-                "input": text,
-                "reason": reason,
-            }
-        )
+        row: dict[str, Any] = {
+            "round": observation.get("round"),
+            "actor_id": actor_id,
+            "input": text,
+            "reason": reason,
+        }
+        if nl and self._nl_driver is not None:
+            row["nl_driver"] = self._nl_driver.name
+        self._rejected_inputs.append(row)
 
     def _consume_talk(self, extra_talk: str | None = None) -> str | None:
         parts = [p for p in self._pending_talk if p]
@@ -1791,6 +1794,7 @@ class HumanDriver:
                         actor_id,
                         text,
                         f"Natural-language translation failed: {exc}",
+                        nl=True,
                     )
                     self._output_fn(
                         f"Natural-language translation failed: {exc}. "
@@ -1799,7 +1803,7 @@ class HumanDriver:
                     continue
                 if isinstance(nl_dec, NLClarification):
                     # No action: the line wasn't an order, was ambiguous, or asked for something impossible.
-                    self._record_rejected(observation, actor_id, text, f"No action taken: {nl_dec.message}")
+                    self._record_rejected(observation, actor_id, text, f"No action taken: {nl_dec.message}", nl=True)
                     self._output_fn(f"[NL] No action taken. {nl_dec.message}")
                     continue
                 self._output_fn(
@@ -1811,6 +1815,8 @@ class HumanDriver:
                     table_talk=self._consume_talk(),  # only the player's own `say` lines
                     raw_response=nl_dec.raw_response,
                     usage=nl_dec.usage,
+                    player_input=text,
+                    nl_driver=self._nl_driver.name,
                 )
 
             # 11. Clean re-prompt on unrecognized input

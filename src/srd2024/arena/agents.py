@@ -62,6 +62,25 @@ class AgentDecision:
     table_talk: str | None = None
     raw_response: str | None = None
     usage: dict[str, Any] = field(default_factory=dict)
+    # Natural-language turns (#26): what the player typed, and the NL translator's driver spec. None otherwise.
+    player_input: str | None = None
+    nl_driver: str | None = None
+
+
+def nl_trace_fields(decision: Any) -> dict[str, Any]:
+    """`player_input` / `nl_driver` for a trace row, only when the decision came from a natural-language turn.
+
+    Rows from other drivers get no new keys, so existing transcripts and their digests are unchanged (the digest
+    never covers these rows' extra keys anyway).
+    """
+    text = getattr(decision, "player_input", None)
+    if not isinstance(text, str):
+        return {}
+    out: dict[str, Any] = {"player_input": scrub_secrets(text)}
+    spec = getattr(decision, "nl_driver", None)
+    if isinstance(spec, str) and spec:
+        out["nl_driver"] = spec
+    return out
 
 
 class AgentDriver(Protocol):
@@ -4333,6 +4352,7 @@ def create_driver(
 
 __all__ = [
     "AgentDecision",
+    "nl_trace_fields",
     "AgentDriver",
     "AnthropicDriver",
     "ClaudeCodeDriver",
