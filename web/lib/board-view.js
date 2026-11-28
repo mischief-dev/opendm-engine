@@ -238,6 +238,7 @@ function token(u, info, cx, cy, r, roomy, active) {
     g.append(t);
   }
   const bits = info.hpMax == null ? [`${info.name}`, `Condition: ${u.hpBand || "unknown"}`] : [`${info.name}`, `HP ${u.hp}/${info.hpMax}`, `AC ${info.ac}`];
+  if (info.subtitle) bits.splice(1, 0, info.subtitle);
   if (tags.length) bits.push(tags.join(", "));
   if (!u.alive) bits.push("defeated");
   g.append(svgTitle(bits.join(" · ")));
@@ -250,7 +251,11 @@ export function abbrev(name) {
   return Object.hasOwn(ABBREV, name) ? ABBREV[name] : String(name).slice(0, 3).toUpperCase();
 }
 
-export function paintRoster(box, frame, roster) {
+/**
+ * Roster cards. `opts.onSelect(id)`, when given, makes cards with `info.hasSheet` open a read-only sheet
+ * (click, Enter or Space). The replay viewer passes no options and is unchanged.
+ */
+export function paintRoster(box, frame, roster, opts = {}) {
   const sections = [];
   for (const [side, title] of [["party", "Party"], ["enemy", "Enemies"]]) {
     const list = el("ul", { class: "rp-units" });
@@ -260,6 +265,20 @@ export function paintRoster(box, frame, roster) {
       const li = el("li", { class: `rp-unit side-${side}${u.alive ? "" : " dead"}${u.id === frame.activeId ? " on" : ""}` });
       const top = el("div", { class: "rp-ut" });
       top.append(el("b", { text: info.name }), el("span", { class: "idc", text: hpText(u, info) }));
+      const sub = info.subtitle ? el("div", { class: "rp-sub", text: info.subtitle }) : null;
+      if (opts.onSelect && info.hasSheet) {
+        li.classList.add("rp-sheet-link");
+        li.setAttribute("tabindex", "0");
+        li.setAttribute("role", "button");
+        li.setAttribute("aria-label", `Open the character sheet for ${info.name}${info.subtitle ? `, ${info.subtitle}` : ""}`);
+        li.addEventListener("click", () => opts.onSelect(u.id));
+        li.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            opts.onSelect(u.id);
+          }
+        });
+      }
       const hp = meterOf(u, info);
       const label = info.hpMax == null ? `Condition ${u.hpBand || "unknown"}` : `${u.hp} of ${info.hpMax} hit points`;
       const meter = el("div", { class: "meter rp-hp", role: "img", "aria-label": label });
@@ -274,7 +293,7 @@ export function paintRoster(box, frame, roster) {
       if (u.alive && info.hpMax != null && u.hp <= 0 && (u.deathSaves.successes || u.deathSaves.failures)) {
         tags.append(badge(`Death saves ${u.deathSaves.successes}✓ ${u.deathSaves.failures}✗`, "bad"));
       }
-      li.append(top, meter, tags);
+      li.append(...(sub ? [top, sub, meter, tags] : [top, meter, tags]));
       list.append(li);
     }
     sections.push(el("section", {}, [el("h3", { text: title }), list]));

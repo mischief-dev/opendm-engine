@@ -18,6 +18,8 @@ import {
   roomCombatantCount,
   roomEnemyCount,
   setBuilderMode,
+  restHpPreview,
+  restRowModel,
   validateShortRestPlan,
 } from "./builder-model.js";
 
@@ -629,7 +631,9 @@ export async function mountBuilderView(container, { api, onLaunched, onError }) 
 /**
  * Render the inter-room Short Rest intermission panel (`state.status === "short_rest"`).
  */
-export function renderShortRestView(container, state, { onSubmit, busy }) {
+export function renderShortRestView(container, state, { onSubmit, busy, onOpenSheet = null }) {
+  // Extra party detail (#335) is for party-side viewers only, like the sheets: party_info is empty for a DM seat.
+  const partyInfo = state.party_info && typeof state.party_info === "object" ? state.party_info : {};
   const prog = state.dungeon_progress || {};
   const party = prog.party_summary || {};
   const plan = {};
@@ -649,10 +653,27 @@ export function renderShortRestView(container, state, { onSubmit, busy }) {
       "aria-label": `Hit Dice to spend for ${pc.name || pcId}`,
     });
     hdIn.disabled = busy || !pc.alive || (hd.remaining || 0) <= 0;
+    const detailed = Object.hasOwn(partyInfo, pcId);
+    const row = detailed ? restRowModel(pc, partyInfo[pcId].label) : null;
+    const preview = el("span", { class: "hint", "aria-live": "polite" });
+    const showPreview = () => {
+      if (!row) return;
+      const n = plan[pcId].hit_dice_to_spend;
+      preview.textContent = `${row.perDie} · expected HP after rest: ${restHpPreview(pc, n)}/${pc.hp_max}`;
+    };
     hdIn.addEventListener("change", () => {
       plan[pcId].hit_dice_to_spend = Math.max(0, Math.min(Number(hd.remaining) || 0, Number.parseInt(hdIn.value, 10) || 0));
       hdIn.value = String(plan[pcId].hit_dice_to_spend);
+      showPreview();
     });
+    hdIn.addEventListener("input", () => {
+      const n = Number.parseInt(hdIn.value, 10);
+      if (Number.isInteger(n)) {
+        plan[pcId].hit_dice_to_spend = Math.max(0, Math.min(Number(hd.remaining) || 0, n));
+        showPreview();
+      }
+    });
+    showPreview();
 
     const recoverTags = el("div", { class: "rp-tags" });
     const cres = pc.class_resources || {};
@@ -661,13 +682,40 @@ export function renderShortRestView(container, state, { onSubmit, busy }) {
     if (cres.channel_divinity && cres.channel_divinity.remaining < cres.channel_divinity.max) recoverTags.append(badge("+1 Channel Divinity", "fx"));
     if (pc.is_pact_magic) recoverTags.append(badge("Pact Magic Slots", "fx"));
 
+    const extra = [];
+    if (row) {
+      const step = row.hpRatio > 0 ? Math.max(1, Math.round(row.hpRatio * 20)) : 0;
+      const band = row.hpRatio > 0.5 ? "ok" : row.hpRatio > 0.25 ? "mid" : "low";
+      const meter = el("div", { class: "meter rp-hp", role: "img", "aria-label": `${pc.hp} of ${pc.hp_max} hit points` });
+      meter.append(el("i", { class: `w${step} hp-${band}` }));
+      extra.push(meter);
+      const tags = el("div", { class: "rp-tags" });
+      if (!pc.alive) tags.append(badge("Dead", "bad"));
+      for (const c of row.conditions) tags.append(badge(c, "bad"));
+      if (row.exhaustion > 0) tags.append(badge(`Exhaustion ${row.exhaustion}`, "bad"));
+      if (tags.childNodes.length) extra.push(tags);
+      const facts = el("dl", { class: "tt-sheet-dl" });
+      if (row.slots) facts.append(el("dt", { text: "Spell slots" }), el("dd", { text: row.slots }));
+      for (const r of row.resources) facts.append(el("dt", { text: r.name }), el("dd", { text: r.text }));
+      for (const f of row.freeCasts) facts.append(el("dt", { text: "Free cast" }), el("dd", { text: f }));
+      if (facts.childNodes.length) extra.push(facts);
+    }
+    const nameBits = [el("b", { text: pc.name || pcId })];
+    if (row && row.label) nameBits.push(el("span", { class: "rp-sub", text: ` ${row.label}` }));
+    const sheetBtn = row && onOpenSheet ? el("button", { type: "button", class: "btn ghost", text: "Sheet" }) : null;
+    if (sheetBtn) {
+      sheetBtn.setAttribute("aria-label", `Open the character sheet for ${pc.name || pcId}`);
+      sheetBtn.addEventListener("click", () => onOpenSheet(pcId));
+    }
     cards.append(
       el("div", { class: "bld-pc-card" }, [
         el("div", { class: "bld-pc-top" }, [
-          el("b", { text: pc.name || pcId }),
+          el("span", {}, nameBits),
           el("span", { class: "tt-stats", text: `HP ${pc.hp}/${pc.hp_max} · Hit Dice ${hd.remaining}/${hd.max} d${hd.die}` }),
+          sheetBtn,
         ]),
-        el("div", { class: "rp-row" }, [el("span", { text: "Spend Hit Dice:" }), hdIn]),
+        ...extra,
+        el("div", { class: "rp-row" }, [el("span", { text: "Spend Hit Dice:" }), hdIn, preview]),
         recoverTags,
       ]),
     );
