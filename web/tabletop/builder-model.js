@@ -39,6 +39,11 @@ export const XP_TABLE_2024 = {
 export const ALLOWED_DRIVERS = ["heuristic-tactical", "greedy", "random"];
 export const MAX_IMPORT_BYTES = 64 * 1024;
 
+export const ABILITY_KEYS = ["str", "dex", "con", "int", "wis", "cha"];
+export const STANDARD_ARRAY = [15, 14, 13, 12, 10, 8];
+export const POINT_BUY_COSTS = { 8: 0, 9: 1, 10: 2, 11: 3, 12: 4, 13: 5, 14: 7, 15: 9 };
+export const POINT_BUY_BUDGET = 27;
+
 const clone = (v) => JSON.parse(JSON.stringify(v));
 
 function makeRoom(index) {
@@ -566,4 +571,293 @@ export function restRowModel(pc, classLabel = null) {
     freeCasts,
     perDie: `≈${exp.toFixed(1)} HP per die (d${hd.die} ${con >= 0 ? "+" : ""}${con} CON, min 1)`,
   };
+}
+
+// ---- PC Customize Drawer Helpers (#128) ------------------------------------
+
+/**
+ * Compute 5e 2024 point-buy spend (8..15, budget 27) for a 6-ability map.
+ */
+export function pointBuySpent(abilities) {
+  let spent = 0;
+  let validRange = true;
+  for (const ab of ABILITY_KEYS) {
+    const v = Number(abilities && abilities[ab]);
+    if (!Number.isInteger(v) || !(v in POINT_BUY_COSTS)) {
+      validRange = false;
+    } else {
+      spent += POINT_BUY_COSTS[v];
+    }
+  }
+  return { ok: validRange && spent <= POINT_BUY_BUDGET, spent, remaining: POINT_BUY_BUDGET - spent };
+}
+
+/** True when `classInfo` is proficient with the given armor category ("light"|"medium"|"heavy"). */
+export function isClassProficientWithArmor(classInfo, armorCategory) {
+  const profs = Array.isArray(classInfo?.proficiencies) ? classInfo.proficiencies : [];
+  if (!armorCategory) return true;
+  return profs.includes("all-armor") || profs.includes(`${String(armorCategory).toLowerCase()}-armor`);
+}
+
+/** True when `classInfo` is proficient with shields. */
+export function isClassProficientWithShield(classInfo) {
+  const profs = Array.isArray(classInfo?.proficiencies) ? classInfo.proficiencies : [];
+  return profs.includes("shields");
+}
+
+/** True when `classInfo` is proficient with a catalog weapon row. */
+export function isClassProficientWithWeapon(classInfo, weapon) {
+  const profs = Array.isArray(classInfo?.proficiencies) ? classInfo.proficiencies : [];
+  if (!weapon) return false;
+  const wcat = String(weapon.weapon_category || "").toLowerCase();
+  if (wcat === "simple" && profs.includes("simple-weapons")) return true;
+  if (wcat === "martial" && profs.includes("martial-weapons")) return true;
+  const slug = String(weapon.slug || "").toLowerCase();
+  return profs.includes(slug) || profs.includes(`${slug}s`);
+}
+
+/**
+ * Derive class-scoped customization options for one PC spec from `/api/builder/catalog`.
+ */
+export function pcClassOptions(spec, catalog) {
+  const opts = catalog?.character_options || {};
+  const cls = String(spec?.class || "");
+  const level = Math.max(1, Math.min(10, Number(spec?.level) || 1));
+  const classInfo = (opts.classes || []).find((c) => c.slug === cls) || null;
+  const subclasses = (opts.subclasses || []).filter((s) => s.class === cls);
+  const fightingStyles = opts.fighting_styles || [];
+  const fsLevel = classInfo?.fighting_style_level;
+  const canPickFightingStyle = Number.isInteger(fsLevel) && level >= fsLevel && fightingStyles.length > 0;
+  const maxMasteries = Number(classInfo?.weapon_mastery_by_level?.[String(level)] ?? 0);
+  const scRow = classInfo?.spellcasting_by_level?.[String(level)] || null;
+  const spellLimits = scRow
+    ? {
+        cantrips: Number(scRow.cantrips) || 0,
+        prepared: Number(scRow.prepared) || 0,
+        max_slot_level: Number(scRow.max_slot_level) || 0,
+      }
+    : { cantrips: 0, prepared: 0, max_slot_level: 0 };
+  const allSpells = Array.isArray(opts.spells) ? opts.spells : [];
+  const classCantrips = spellLimits.cantrips > 0 ? allSpells.filter((s) => s.level === 0 && Array.isArray(s.classes) && s.classes.includes(cls)) : [];
+  const classLeveledSpells =
+    spellLimits.prepared > 0 && spellLimits.max_slot_level > 0
+      ? allSpells.filter((s) => s.level >= 1 && s.level <= spellLimits.max_slot_level && Array.isArray(s.classes) && s.classes.includes(cls))
+      : [];
+  return {
+    classInfo,
+    subclasses,
+    fightingStyles,
+    canPickFightingStyle,
+    maxMasteries,
+    spellLimits,
+    classCantrips,
+    classLeveledSpells,
+  };
+}
+
+/** Update PC species & subspecies while keeping `extra_origin_feat` legal (Human Versatile). */
+export function applyPcSpecies(spec, speciesSlug, subspeciesSlug, catalog) {
+  const next = clone(spec);
+  const spList = catalog?.character_options?.species || [];
+  const sp = spList.find((s) => s.slug === speciesSlug) || null;
+  next.species = speciesSlug;
+  const subs = Array.isArray(sp?.subspecies) ? sp.subspecies : [];
+  if (!subs.length) {
+    next.subspecies = null;
+  } else if (subspeciesSlug && subs.includes(subspeciesSlug)) {
+    next.subspecies = subspeciesSlug;
+  } else {
+    next.subspecies = subs[0];
+  }
+  if (sp && sp.extra_origin_feat) {
+    const originFeats = (catalog?.character_options?.origin_feats || []).map((f) => f.slug);
+    if (!next.extra_origin_feat || next.extra_origin_feat === next.origin_feat) {
+      const alt = originFeats.find((f) => f !== next.origin_feat) || "alert";
+      next.extra_origin_feat = alt;
+    }
+  } else {
+    delete next.extra_origin_feat;
+    if (next.origin_feat !== "magic-initiate") delete next.feat_spells;
+  }
+  return next;
+}
+
+/** Update PC background, syncing its granted Origin feat and valid 2024 background ASI. */
+export function applyPcBackground(spec, backgroundSlug, catalog) {
+  const next = clone(spec);
+  const bgList = catalog?.character_options?.backgrounds || [];
+  const bg = bgList.find((b) => b.slug === backgroundSlug) || null;
+  next.background = backgroundSlug;
+  if (bg) {
+    if (bg.feat) next.origin_feat = bg.feat;
+    const allowed = Array.isArray(bg.ability_scores) ? bg.ability_scores : [];
+    const curKeys = Object.keys(next.background_asi || {});
+    const curValid = curKeys.length >= 2 && curKeys.every((k) => allowed.includes(k));
+    if (!curValid && allowed.length >= 2) {
+      next.background_asi = { [allowed[0]]: 2, [allowed[1]]: 1 };
+    }
+    if (next.extra_origin_feat && next.extra_origin_feat === next.origin_feat) {
+      const originFeats = (catalog?.character_options?.origin_feats || []).map((f) => f.slug);
+      next.extra_origin_feat = originFeats.find((f) => f !== next.origin_feat) || "skilled";
+    }
+    if (next.feat_spells) delete next.feat_spells;
+  }
+  return next;
+}
+
+/** Apply a valid 2024 background ASI distribution (`"2-1"` or `"1-1-1"`). */
+export function applyPcBackgroundAsi(spec, mode, primaryAb, secondaryAb, allowedAbilities) {
+  const next = clone(spec);
+  const allowed = Array.isArray(allowedAbilities) ? allowedAbilities : [];
+  if (mode === "1-1-1" && allowed.length >= 3) {
+    next.background_asi = { [allowed[0]]: 1, [allowed[1]]: 1, [allowed[2]]: 1 };
+    return next;
+  }
+  const p = allowed.includes(primaryAb) ? primaryAb : allowed[0];
+  const s = allowed.includes(secondaryAb) && secondaryAb !== p ? secondaryAb : allowed.find((a) => a !== p);
+  if (p && s) {
+    next.background_asi = { [p]: 2, [s]: 1 };
+  }
+  return next;
+}
+
+/** Set or clear a PC's subclass (L3+). */
+export function applyPcSubclass(spec, subclassSlug) {
+  const next = clone(spec);
+  next.subclass = subclassSlug || null;
+  return next;
+}
+
+/** Set or clear a PC's fighting style. */
+export function applyPcFightingStyle(spec, styleSlug) {
+  const next = clone(spec);
+  if (styleSlug) next.fighting_style = styleSlug;
+  else delete next.fighting_style;
+  return next;
+}
+
+/** Add a weapon slug to `spec.equipment.weapons` (deduplicated). */
+export function addPcWeapon(spec, weaponSlug) {
+  if (!weaponSlug) return { ok: false, error: "Choose a weapon to add.", spec };
+  const next = clone(spec);
+  next.equipment = next.equipment || { armor: null, shield: false, weapons: [] };
+  next.equipment.weapons = Array.isArray(next.equipment.weapons) ? [...next.equipment.weapons] : [];
+  if (next.equipment.weapons.includes(weaponSlug)) {
+    return { ok: false, error: `Weapon '${weaponSlug}' is already in the loadout.`, spec };
+  }
+  next.equipment.weapons.push(weaponSlug);
+  return { ok: true, error: null, spec: next };
+}
+
+/** Remove a weapon slug from `spec.equipment.weapons` and from `weapon_mastery_weapons`. */
+export function removePcWeapon(spec, weaponSlug) {
+  const next = clone(spec);
+  next.equipment = next.equipment || { armor: null, shield: false, weapons: [] };
+  const list = Array.isArray(next.equipment.weapons) ? next.equipment.weapons : [];
+  next.equipment.weapons = list.filter((w) => w !== weaponSlug);
+  if (Array.isArray(next.weapon_mastery_weapons)) {
+    next.weapon_mastery_weapons = next.weapon_mastery_weapons.filter((w) => w !== weaponSlug);
+  }
+  return { ok: true, error: null, spec: next };
+}
+
+/** Toggle a weapon in `spec.weapon_mastery_weapons`, respecting `maxMasteries`. */
+export function togglePcMastery(spec, weaponSlug, maxMasteries) {
+  const next = clone(spec);
+  const current = Array.isArray(next.weapon_mastery_weapons) ? [...next.weapon_mastery_weapons] : [];
+  if (current.includes(weaponSlug)) {
+    next.weapon_mastery_weapons = current.filter((w) => w !== weaponSlug);
+    return { ok: true, error: null, spec: next };
+  }
+  if (maxMasteries <= 0) {
+    return { ok: false, error: "This class has no Weapon Mastery picks at this level.", spec };
+  }
+  if (current.length >= maxMasteries) {
+    return { ok: false, error: `At most ${maxMasteries} Weapon Mastery pick(s) allowed.`, spec };
+  }
+  current.push(weaponSlug);
+  next.weapon_mastery_weapons = current;
+  return { ok: true, error: null, spec: next };
+}
+
+/** Switch `spec.ability_method` between `"point_buy"` and `"standard_array"` cleanly. */
+export function setPcAbilityMethod(spec, method) {
+  const next = clone(spec);
+  const cur = next.base_abilities || { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 };
+  if (method === "standard_array") {
+    next.ability_method = "standard_array";
+    const ranked = [...ABILITY_KEYS].sort((a, b) => (Number(cur[b]) || 0) - (Number(cur[a]) || 0));
+    const mapped = {};
+    ranked.forEach((ab, i) => {
+      mapped[ab] = STANDARD_ARRAY[i];
+    });
+    next.base_abilities = mapped;
+    return next;
+  }
+  next.ability_method = "point_buy";
+  const clamped = {};
+  for (const ab of ABILITY_KEYS) {
+    clamped[ab] = Math.max(8, Math.min(15, Number(cur[ab]) || 8));
+  }
+  while (pointBuySpent(clamped).spent > POINT_BUY_BUDGET) {
+    const highest = [...ABILITY_KEYS].sort((a, b) => clamped[b] - clamped[a])[0];
+    if (clamped[highest] <= 8) break;
+    clamped[highest] -= 1;
+  }
+  next.base_abilities = clamped;
+  return next;
+}
+
+/** Assign `newScore` in standard-array mode by swapping with whichever ability holds `newScore`. */
+export function assignStandardArrayScore(spec, abilityKey, newScore) {
+  const next = clone(spec);
+  const val = Number(newScore);
+  if (!ABILITY_KEYS.includes(abilityKey) || !STANDARD_ARRAY.includes(val)) return next;
+  next.ability_method = "standard_array";
+  next.base_abilities = next.base_abilities || { str: 15, dex: 14, con: 13, int: 12, wis: 10, cha: 8 };
+  const prev = Number(next.base_abilities[abilityKey]);
+  const other = ABILITY_KEYS.find((k) => k !== abilityKey && Number(next.base_abilities[k]) === val);
+  next.base_abilities[abilityKey] = val;
+  if (other) next.base_abilities[other] = prev;
+  return next;
+}
+
+/** Adjust one base ability by `delta` (+1 or -1) in point-buy mode (8..15, <=27 pts). */
+export function adjustPointBuyScore(spec, abilityKey, delta) {
+  if (!ABILITY_KEYS.includes(abilityKey)) return { ok: false, error: "Unknown ability.", spec };
+  const next = clone(spec);
+  next.ability_method = "point_buy";
+  next.base_abilities = next.base_abilities || { str: 8, dex: 8, con: 8, int: 8, wis: 8, cha: 8 };
+  const cur = Number(next.base_abilities[abilityKey]) || 8;
+  const target = cur + delta;
+  if (target < 8 || target > 15) {
+    return { ok: false, error: "Point-buy scores must be between 8 and 15.", spec };
+  }
+  next.base_abilities[abilityKey] = target;
+  const pb = pointBuySpent(next.base_abilities);
+  if (!pb.ok) {
+    return { ok: false, error: `Not enough point-buy points (${POINT_BUY_BUDGET} pt budget).`, spec };
+  }
+  return { ok: true, error: null, spec: next };
+}
+
+/** Toggle a cantrip or prepared spell on a PC spec, enforcing the class/level limit. */
+export function togglePcSpell(spec, spellSlug, isCantrip, limit) {
+  const next = clone(spec);
+  const field = isCantrip ? "cantrips" : "prepared_spells";
+  const list = Array.isArray(next[field]) ? [...next[field]] : [];
+  if (list.includes(spellSlug)) {
+    next[field] = list.filter((s) => s !== spellSlug);
+    return { ok: true, error: null, spec: next };
+  }
+  if (limit > 0 && list.length >= limit) {
+    return {
+      ok: false,
+      error: `At most ${limit} ${isCantrip ? "cantrip" : "prepared spell"}(s) allowed at this level.`,
+      spec,
+    };
+  }
+  list.push(spellSlug);
+  next[field] = list;
+  return { ok: true, error: null, spec: next };
 }

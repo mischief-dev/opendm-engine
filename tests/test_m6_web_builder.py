@@ -263,6 +263,42 @@ class TestBuilderWebApiAndSecurity(unittest.TestCase):
         self.assertEqual(len(cat["presets"]), 12)
         self.assertEqual(cat["limits"]["max_combatants_per_encounter"], 18)
         self.assertIn("5", cat["xp_table"])
+        opts = cat["character_options"]
+        self.assertGreaterEqual(len(opts["armors"]), 12)
+        self.assertTrue(all(a["armor_category"] != "shield" for a in opts["armors"]))
+        self.assertGreaterEqual(len(opts["weapons"]), 30)
+        self.assertTrue(any(w["slug"] == "longsword" and w["mastery"] == "sap" for w in opts["weapons"]))
+        self.assertGreaterEqual(len(opts["fighting_styles"]), 4)
+        self.assertGreaterEqual(len(opts["origin_feats"]), 4)
+        self.assertGreater(len(opts["spells"]), 100)
+        fighter_cls = next(c for c in opts["classes"] if c["slug"] == "fighter")
+        self.assertIn("all-armor", fighter_cls["proficiencies"])
+        self.assertEqual(fighter_cls["fighting_style_level"], 1)
+        self.assertGreaterEqual(fighter_cls["weapon_mastery_by_level"]["5"], 4)
+        wizard_cls = next(c for c in opts["classes"] if c["slug"] == "wizard")
+        self.assertGreaterEqual(wizard_cls["spellcasting_by_level"]["5"]["prepared"], 9)
+        human_sp = next(s for s in opts["species"] if s["slug"] == "human")
+        self.assertTrue(human_sp["extra_origin_feat"])
+        elf_sp = next(s for s in opts["species"] if s["slug"] == "elf")
+        self.assertFalse(elf_sp["extra_origin_feat"])
+
+        # Customized PC (armor, weapons, masteries, species, background, fighting style, abilities) validates cleanly.
+        custom_spec = build_pc_preset("fighter", 5, self.rules)
+        custom_spec["species"] = "elf"
+        custom_spec["subspecies"] = "elven-lineage-high-elf"
+        custom_spec.pop("extra_origin_feat", None)
+        custom_spec["background"] = "soldier"
+        custom_spec["background_asi"] = {"str": 2, "con": 1}
+        custom_spec["origin_feat"] = "savage-attacker"
+        custom_spec["fighting_style"] = "archery"
+        custom_spec["equipment"] = {"armor": "plate-armor", "shield": False, "weapons": ["greatsword", "longbow"]}
+        custom_spec["weapon_mastery_weapons"] = ["greatsword", "longbow"]
+        custom_spec["ability_method"] = "standard_array"
+        custom_spec["base_abilities"] = {"str": 15, "dex": 14, "con": 13, "int": 8, "wis": 12, "cha": 10}
+        cval_code, cval = self.live.api("POST", "/api/builder/validate-pc", {"spec": custom_spec})
+        self.assertEqual(cval_code, 200)
+        self.assertTrue(cval["valid"], cval["errors"])
+        self.assertEqual(cval["statblock_summary"]["ac"], 18)
 
         mon_code, mon = self.live.api("GET", "/api/builder/monsters?limit=25&offset=0")
         self.assertEqual(mon_code, 200)

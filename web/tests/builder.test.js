@@ -5,18 +5,37 @@ import test from "node:test";
 import {
   DEFAULT_LIMITS,
   MAX_IMPORT_BYTES,
+  POINT_BUY_BUDGET,
+  STANDARD_ARRAY,
   XP_TABLE_2024,
   addPartyMember,
+  addPcWeapon,
+  adjustPointBuyScore,
   adjustRoomMonster,
+  applyPcBackground,
+  applyPcBackgroundAsi,
+  applyPcFightingStyle,
+  applyPcSpecies,
+  applyPcSubclass,
+  assignStandardArrayScore,
   buildLaunchPayload,
   builderStateFromDraft,
   computeLocalBudget,
   createBuilderState,
   exportFilename,
+  isClassProficientWithArmor,
+  isClassProficientWithShield,
+  isClassProficientWithWeapon,
   monsterQueryString,
+  pcClassOptions,
+  pointBuySpent,
   removePartyMember,
+  removePcWeapon,
   roomCombatantCount,
   setBuilderMode,
+  setPcAbilityMethod,
+  togglePcMastery,
+  togglePcSpell,
   validateImportedJsonText,
   validateShortRestPlan,
 } from "../tabletop/builder-model.js";
@@ -233,6 +252,171 @@ test("builder exportFilename, import pre-validation, and draft hydration (#133)"
   assert.equal(fallbackSeat.ok, true);
   assert.equal(fallbackSeat.state.play_as, "party");
   assert.equal(builderStateFromDraft({ mode: "weird", party: [], rooms: [] }, cat).ok, false);
+});
+
+test("PC Customize drawer model handles armor/weapons, masteries, species/background, abilities, and spells (#128)", () => {
+  const richCatalog = {
+    ...sampleCatalog(),
+    character_options: {
+      species: [
+        { slug: "human", name: "Human", subspecies: [], extra_origin_feat: true },
+        { slug: "elf", name: "Elf", subspecies: ["elven-lineage-drow", "elven-lineage-high-elf"], extra_origin_feat: false },
+      ],
+      backgrounds: [
+        { slug: "soldier", name: "Soldier", ability_scores: ["con", "dex", "str"], feat: "savage-attacker" },
+        { slug: "sage", name: "Sage", ability_scores: ["con", "int", "wis"], feat: "magic-initiate" },
+      ],
+      origin_feats: [
+        { slug: "alert", name: "Alert" },
+        { slug: "magic-initiate", name: "Magic Initiate" },
+        { slug: "savage-attacker", name: "Savage Attacker" },
+        { slug: "skilled", name: "Skilled" },
+      ],
+      fighting_styles: [
+        { slug: "archery", name: "Archery" },
+        { slug: "defense", name: "Defense" },
+      ],
+      classes: [
+        {
+          slug: "fighter",
+          name: "Fighter",
+          hit_die: 10,
+          proficiencies: ["all-armor", "martial-weapons", "shields", "simple-weapons"],
+          fighting_style_level: 1,
+          weapon_mastery_by_level: { "1": 3, "5": 4 },
+          spellcasting_by_level: {},
+        },
+        {
+          slug: "rogue",
+          name: "Rogue",
+          hit_die: 8,
+          proficiencies: ["light-armor", "simple-weapons", "rapiers", "shortswords"],
+          fighting_style_level: null,
+          weapon_mastery_by_level: { "1": 2, "5": 2 },
+          spellcasting_by_level: {},
+        },
+        {
+          slug: "wizard",
+          name: "Wizard",
+          hit_die: 6,
+          proficiencies: ["simple-weapons"],
+          fighting_style_level: null,
+          weapon_mastery_by_level: { "1": 0, "5": 0 },
+          spellcasting_by_level: { "1": { cantrips: 3, prepared: 4, max_slot_level: 1 }, "5": { cantrips: 4, prepared: 9, max_slot_level: 3 } },
+        },
+      ],
+      subclasses: [
+        { slug: "champion", name: "Champion", class: "fighter", coverage: "full" },
+        { slug: "evoker", name: "Evoker", class: "wizard", coverage: "full" },
+      ],
+      armors: [
+        { slug: "leather-armor", name: "Leather Armor", armor_category: "light", ac_base: 11, dex_bonus: true },
+        { slug: "plate-armor", name: "Plate Armor", armor_category: "heavy", ac_base: 18, dex_bonus: false },
+      ],
+      weapons: [
+        { slug: "longsword", name: "Longsword", weapon_category: "martial", weapon_range: "melee", damage_dice: "1d8", mastery: "sap" },
+        { slug: "rapier", name: "Rapier", weapon_category: "martial", weapon_range: "melee", damage_dice: "1d8", mastery: "vex" },
+        { slug: "dagger", name: "Dagger", weapon_category: "simple", weapon_range: "melee", damage_dice: "1d4", mastery: "nick" },
+      ],
+      spells: [
+        { slug: "fire-bolt", name: "Fire Bolt", level: 0, classes: ["wizard"], coverage: "full" },
+        { slug: "ray-of-frost", name: "Ray of Frost", level: 0, classes: ["wizard"], coverage: "full" },
+        { slug: "magic-missile", name: "Magic Missile", level: 1, classes: ["wizard"], coverage: "full" },
+        { slug: "fireball", name: "Fireball", level: 3, classes: ["wizard"], coverage: "full" },
+      ],
+    },
+  };
+
+  const fighterCls = richCatalog.character_options.classes[0];
+  const rogueCls = richCatalog.character_options.classes[1];
+  const wizardCls = richCatalog.character_options.classes[2];
+  assert.equal(isClassProficientWithArmor(fighterCls, "heavy"), true);
+  assert.equal(isClassProficientWithArmor(rogueCls, "heavy"), false);
+  assert.equal(isClassProficientWithArmor(rogueCls, "light"), true);
+  assert.equal(isClassProficientWithShield(fighterCls), true);
+  assert.equal(isClassProficientWithShield(wizardCls), false);
+  assert.equal(isClassProficientWithWeapon(rogueCls, richCatalog.character_options.weapons[1]), true); // rapier
+  assert.equal(isClassProficientWithWeapon(rogueCls, richCatalog.character_options.weapons[0]), false); // longsword
+
+  // Species & background transitions keep specs 2024-legal.
+  let fighter = {
+    name: "Aldric",
+    class: "fighter",
+    subclass: "champion",
+    level: 5,
+    species: "human",
+    subspecies: null,
+    background: "soldier",
+    background_asi: { str: 2, con: 1 },
+    origin_feat: "savage-attacker",
+    extra_origin_feat: "alert",
+    fighting_style: "defense",
+    ability_method: "point_buy",
+    base_abilities: { str: 15, dex: 14, con: 14, int: 8, wis: 12, cha: 8 },
+    equipment: { armor: "plate-armor", shield: false, weapons: ["longsword"] },
+    weapon_mastery_weapons: ["longsword"],
+  };
+  fighter = applyPcSpecies(fighter, "elf", null, richCatalog);
+  assert.equal(fighter.species, "elf");
+  assert.equal(fighter.subspecies, "elven-lineage-drow");
+  assert.equal("extra_origin_feat" in fighter, false);
+  fighter = applyPcSpecies(fighter, "human", null, richCatalog);
+  assert.equal(fighter.subspecies, null);
+  assert.ok(fighter.extra_origin_feat && fighter.extra_origin_feat !== fighter.origin_feat);
+
+  fighter = applyPcBackground(fighter, "sage", richCatalog);
+  assert.equal(fighter.origin_feat, "magic-initiate");
+  assert.deepEqual(Object.keys(fighter.background_asi).sort(), ["con", "int"]);
+  fighter = applyPcBackgroundAsi(fighter, "1-1-1", null, null, ["con", "int", "wis"]);
+  assert.deepEqual(fighter.background_asi, { con: 1, int: 1, wis: 1 });
+  fighter = applyPcBackgroundAsi(fighter, "2-1", "wis", "con", ["con", "int", "wis"]);
+  assert.deepEqual(fighter.background_asi, { wis: 2, con: 1 });
+
+  fighter = applyPcSubclass(fighter, "champion");
+  fighter = applyPcFightingStyle(fighter, "archery");
+  assert.equal(fighter.fighting_style, "archery");
+
+  // Weapons & masteries respect dedup, removal sync, and mastery limits.
+  assert.equal(addPcWeapon(fighter, "longsword").ok, false);
+  const added = addPcWeapon(fighter, "dagger");
+  assert.equal(added.ok, true);
+  fighter = added.spec;
+  assert.deepEqual(fighter.equipment.weapons, ["longsword", "dagger"]);
+  const m1 = togglePcMastery(fighter, "dagger", 1);
+  assert.equal(m1.ok, false); // already at 1/1
+  const m2 = togglePcMastery(fighter, "dagger", 2);
+  assert.equal(m2.ok, true);
+  assert.deepEqual(m2.spec.weapon_mastery_weapons, ["longsword", "dagger"]);
+  const removed = removePcWeapon(m2.spec, "dagger");
+  assert.deepEqual(removed.spec.equipment.weapons, ["longsword"]);
+  assert.deepEqual(removed.spec.weapon_mastery_weapons, ["longsword"]);
+
+  // Ability score point-buy and standard-array swap.
+  assert.equal(pointBuySpent(fighter.base_abilities).spent, POINT_BUY_BUDGET);
+  assert.equal(adjustPointBuyScore(fighter, "int", 1).ok, false); // over 27 pts
+  const dec = adjustPointBuyScore(fighter, "wis", -1);
+  assert.equal(dec.ok, true);
+  assert.equal(pointBuySpent(dec.spec.base_abilities).remaining, 1);
+  let sa = setPcAbilityMethod(fighter, "standard_array");
+  assert.deepEqual(Object.values(sa.base_abilities).sort((a, b) => b - a), STANDARD_ARRAY);
+  const prevDex = sa.base_abilities.dex;
+  sa = assignStandardArrayScore(sa, "int", prevDex);
+  assert.equal(sa.base_abilities.int, prevDex);
+  assert.deepEqual(Object.values(sa.base_abilities).sort((a, b) => b - a), STANDARD_ARRAY);
+
+  // Class options & spell toggles respect limits.
+  let wiz = { class: "wizard", level: 1, cantrips: ["fire-bolt"], prepared_spells: ["magic-missile"] };
+  const wizOpts = pcClassOptions(wiz, richCatalog);
+  assert.equal(wizOpts.canPickFightingStyle, false);
+  assert.equal(wizOpts.spellLimits.max_slot_level, 1);
+  assert.deepEqual(wizOpts.classLeveledSpells.map((s) => s.slug), ["magic-missile"]);
+  const spAdd = togglePcSpell(wiz, "ray-of-frost", true, 1);
+  assert.equal(spAdd.ok, false); // cap 1
+  const spAddOk = togglePcSpell(wiz, "ray-of-frost", true, 3);
+  assert.equal(spAddOk.ok, true);
+  assert.deepEqual(spAddOk.spec.cantrips, ["fire-bolt", "ray-of-frost"]);
+  const spRem = togglePcSpell(spAddOk.spec, "fire-bolt", true, 3);
+  assert.deepEqual(spRem.spec.cantrips, ["ray-of-frost"]);
 });
 
 test("builder modules obey strict ADR 0001 CSP and stay off the Pages allowlist", () => {

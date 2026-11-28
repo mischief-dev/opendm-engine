@@ -47,7 +47,17 @@
 .bld-pc-list,.bld-mon-list,.bld-selected{display:grid;gap:8px}
 .bld-pc-card{border:1px solid var(--border);border-radius:var(--r-sm);padding:8px 10px;display:grid;gap:6px;background:var(--surface)}
 .bld-pc-top,.bld-sel-row,.bld-mon-row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}
-.bld-drawer{display:grid;gap:8px;padding-top:6px;border-top:1px solid var(--border)}
+.bld-drawer{display:grid;gap:10px;padding-top:8px;border-top:1px solid var(--border)}
+.bld-drawer-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;align-items:end}
+.bld-subsec{display:grid;gap:6px;padding-top:6px;border-top:1px dashed var(--border)}
+.bld-subh{font-size:var(--fs-xs);font-weight:700;color:var(--text-2);text-transform:uppercase;letter-spacing:.03em}
+.bld-subrow{flex-wrap:wrap;align-items:center;gap:6px}
+.bld-weapon-list{display:grid;gap:4px}
+.bld-ab-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:6px}
+.bld-ab-cell{display:grid;gap:4px;padding:6px;border:1px solid var(--border);border-radius:var(--r-sm);font-size:var(--fs-xs);text-align:center}
+.bld-ab-step{justify-content:center;align-items:center;gap:6px}
+.bld-ab-sel{width:100%}
+.bld-spell-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:4px 10px;max-height:160px;overflow:auto;padding:4px 6px;border:1px solid var(--border);border-radius:var(--r-sm)}
 .bld-settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px}
 .bld-field{display:grid;gap:4px;font-size:var(--fs-sm)}
 .bld-check{display:flex;align-items:center;gap:6px;font-size:var(--fs-sm)}
