@@ -94,7 +94,10 @@ KNOWN_OPTIONAL_COMBATANT_KEYS = frozenset(
         "hit_dice",
         "legendary_resistance_uses",
         "reaction_policy",
+        "shield_ac_bonus",  # #132: only PCs with a Shield
+        "shield_donned",
         "slots_max",
+        "stowed_weapons",
         "subclass",
         "traits_ir",
     }

@@ -34,6 +34,9 @@ ABILITY_KEYS: tuple[str, ...] = ("str", "dex", "con", "int", "wis", "cha")
 # Re-exported by srd2024.arena.runner and srd2024.arena.
 STATE_SHAPE_VERSION: int = 3
 
+_TWO_HANDS_SHIELD_ERROR = (
+    "{weapon} needs two hands, and your Shield is donned; doff it first (doff_shield, a Utilize action)."
+)
 _ACTION_SURGE_MAGIC_BAN_ERROR = "Action Surge cannot be used to take the Magic action (5e 2024 SRD 5.2)."
 
 
@@ -258,6 +261,28 @@ def _feat_spell_block(
     if matching and not _class_knows_spell(combatant, spell_slug):
         return matching[0], None
     return None, None
+
+
+def _needs_two_hands(weapon: dict[str, Any]) -> bool:
+    """A Two-Handed weapon (bows, Greatsword, Heavy Crossbow, ...) needs both hands to attack (SRD 5.2, #132)."""
+    return "two-handed" in {str(p).strip().lower() for p in (weapon.get("properties") or [])}
+
+
+def _set_shield(actor: dict[str, Any], donned: bool) -> None:
+    """Don or doff a PC's Shield (#132): AC gains or loses the bonus, and Two-Handed weapons move between
+    `weapons` (attack with now) and `stowed_weapons` (needs the Shield off)."""
+    bonus = int(actor.get("shield_ac_bonus", 0) or 0)
+    weapons = list(actor.get("weapons") or [])
+    stowed = list(actor.get("stowed_weapons") or [])
+    if donned:
+        actor["ac"] = int(actor["ac"]) + bonus
+        actor["stowed_weapons"] = stowed + [w for w in weapons if _needs_two_hands(w)]
+        actor["weapons"] = [w for w in weapons if not _needs_two_hands(w)]
+    else:
+        actor["ac"] = int(actor["ac"]) - bonus
+        actor["weapons"] = weapons + stowed
+        actor["stowed_weapons"] = []
+    actor["shield_donned"] = donned
 
 
 # On-hit masteries that put an effect on (or move) the creature that was hit (#27).
@@ -1614,6 +1639,20 @@ def _build_pc_combatant(entry: dict[str, Any], *, state_shape_version: int = STA
         "monster_actions": [],
         "spellcasting": spellcasting,
     }
+    # #132: a PC with a Shield starts with it donned, so its Two-Handed weapons are stowed until it doffs it.
+    # PCs without a Shield carry none of these keys, so their state keeps its shape.
+    shield_bonus = int(sb.get("shield_ac_bonus", 0) or 0)
+    if shield_bonus > 0:
+        comb["shield_ac_bonus"] = shield_bonus
+        if entry.get("shield_donned", True) is False:  # replay of a PC that began the match doffed
+            comb["ac"] = int(comb["ac"]) - shield_bonus
+            comb["stowed_weapons"] = []
+            comb["shield_donned"] = False
+        else:
+            comb["stowed_weapons"] = [w for w in comb["weapons"] if _needs_two_hands(w)]
+            comb["weapons"] = [w for w in comb["weapons"] if not _needs_two_hands(w)]
+            comb["shield_donned"] = True
+
     # #8: only characters with Magic Initiate picks carry the key, so other states keep their shape.
     feat_sc = [copy.deepcopy(b) for b in (sb.get("feat_spellcasting") or []) if isinstance(b, dict)]
     if feat_sc:
@@ -2868,6 +2907,8 @@ def compute_legal_actions(state: dict[str, Any], rules: RulesStore) -> dict[str,
             actions.append("attack")
         if res.get("action") or surge_avail:
             actions.extend(["dodge", "dash", "disengage", "help"])
+            if int(actor.get("shield_ac_bonus", 0) or 0) > 0:  # #132
+                actions.append("don_shield" if not actor.get("shield_donned") else "doff_shield")
         weapons = [w["slug"] for w in actor.get("weapons", [])]
         if not weapons and actor.get("monster_actions"):
             weapons = [str(a.get("name")) for a in actor.get("monster_actions", [])]
@@ -3734,7 +3775,13 @@ def step(
                 weapon = wp
                 break
         if weapon is None:
+            stowed = next((wp for wp in actor.get("stowed_weapons") or [] if strip_prefix(wp.get("slug", "")) == w_slug), None)
+            if stowed is not None and actor.get("shield_donned"):
+                return _invalid(copy.deepcopy(state), _TWO_HANDS_SHIELD_ERROR.format(weapon=stowed.get("name") or w_slug), rules)
             return _invalid(copy.deepcopy(state), f"Combatant '{actor_id}' does not have weapon '{w_slug}'.", rules)
+        # #132 backstop: a donned Shield occupies a hand.
+        if actor.get("shield_donned") and (_needs_two_hands(weapon) or bool(intent.get("two_handed", False))):
+            return _invalid(copy.deepcopy(state), _TWO_HANDS_SHIELD_ERROR.format(weapon=weapon.get("name") or w_slug), rules)
 
         tid = tids[0]
         target = s["combatants"][tid]
@@ -5045,6 +5092,48 @@ def step(
     # ------------------------------------------------------------------
     # 5. `dodge`, `dash`, `disengage`, `help`
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # `doff_shield` / `don_shield` (#132): each takes the Utilize action (SRD 5.2 Shield, Don/Doff).
+    # ------------------------------------------------------------------
+    if intent_type in ("doff_shield", "don_shield"):
+        s["pending_reroll"] = None
+        if actor_id != active_id:
+            return _invalid(copy.deepcopy(state), f"It is {active_id}'s turn, not {actor_id}'s.", rules)
+        if not actor.get("alive") or int(actor.get("hp", 0)) <= 0:
+            return _invalid(copy.deepcopy(state), f"{actor_id} is not conscious.", rules)
+        if _has_modifier_flag(actor, "cannot_act", rules):
+            return _invalid(copy.deepcopy(state), f"{actor_id} is Incapacitated and cannot take actions.", rules)
+        if int(actor.get("shield_ac_bonus", 0) or 0) <= 0:
+            return _invalid(copy.deepcopy(state), f"{actor_id} has no Shield.", rules)
+        want_donned = intent_type == "don_shield"
+        if bool(actor.get("shield_donned")) == want_donned:
+            return _invalid(
+                copy.deepcopy(state), f"{actor['name']}'s Shield is already {'donned' if want_donned else 'doffed'}.", rules
+            )
+        if not _consume_non_magic_action(actor["turn_resources"]):
+            return _invalid(copy.deepcopy(state), f"{actor_id} has no Action remaining this turn (Utilize).", rules)
+        ac_before = int(actor["ac"])
+        _set_shield(actor, want_donned)
+        tracker.emit(
+            "shield_donned" if want_donned else "shield_doffed",
+            actor_id=actor_id,
+            ac_before=ac_before,
+            ac_after=int(actor["ac"]),
+            weapons=[str(w.get("slug")) for w in actor.get("weapons") or []],
+        )
+        verb = "dons" if want_donned else "doffs"
+        tracker.hook(f"{actor['name']} {verb} their Shield (Utilize action): AC {ac_before} -> {actor['ac']}.")
+        s["rng"] = rng.to_dict()
+        return {
+            "status": "ok",
+            "error": None,
+            "events": tracker.events,
+            "state_diff": tracker.build_diff(s),
+            "state": s,
+            "legal_actions": compute_legal_actions(s, rules),
+            "narrative_hooks": tracker.hooks,
+        }
+
     if intent_type in ("dodge", "dash", "disengage", "help"):
         s["pending_reroll"] = None
         if actor_id != active_id:

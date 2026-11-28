@@ -41,8 +41,9 @@ const goblin = committed.find((c) => c.row.id === "2026-11-27-goblin-nl-1");
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
 test("the replay index lists every committed trace and its copies match byte for byte", () => {
-  // #53 moved three arena-1 traces to legacy-engine/ (they stacked creatures on one square), leaving goblin-nl-1 and sonnet-goblin-10.
-  assert.ok(committed.length >= 2);
+  // #53 moved three arena-1 traces to legacy-engine/ (they stacked creatures on one square), and #132 moved
+  // sonnet-goblin-10 (Bram shoots a Shortbow with his Shield donned), leaving goblin-nl-1.
+  assert.ok(committed.length >= 1);
   assert.ok(goblin, "goblin-nl-1 is committed");
   const checked = validateReplayIndex(indexRaw);
   assert.equal(checked.ok, true, checked.errors.join("; "));

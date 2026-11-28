@@ -2,24 +2,6 @@
   "dataset_id": "srd-2024-5.2",
   "replays": [
     {
-      "actions": 47,
-      "bytes": 127812,
-      "composite_score": 87.97,
-      "digest": "6477f1b99d713fe4ac71722dbf159698678762f61cabc389683eb7572024985c",
-      "enemy_driver": "heuristic-tactical",
-      "file": "2026-11-27-arena-1.sonnet-goblin-10.trace.json",
-      "id": "2026-11-27-arena-1.sonnet-goblin-10",
-      "party_driver": "anthropic:claude-sonnet-5-5",
-      "rounds": 8,
-      "scenario_id": "goblin-ambush",
-      "scenario_name": "Goblin Ambush",
-      "seed": 10,
-      "sha256": "e35849a45093cc321f710eeeacd55e2c5ec589dedf7b81f12f5b476073f66cba",
-      "source": "examples/sessions/2026-11-27-arena-1.sonnet-goblin-10.trace.json",
-      "winner": "party",
-      "writeup": "examples/sessions/2026-11-27-arena-1.md"
-    },
-    {
       "actions": 14,
       "bytes": 59768,
       "composite_score": 95.0,

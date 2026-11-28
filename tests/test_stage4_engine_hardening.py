@@ -53,6 +53,7 @@ def _make_fighter(
     weapons: list[str] | None = None,
     mastery_weapons: list[str] | None = None,
     extra_origin_feat: str | None = "alert",
+    shield: bool = True,
 ) -> dict[str, Any]:
     weapons = weapons or ["longsword", "greatsword", "battleaxe"]
     mastery_weapons = mastery_weapons if mastery_weapons is not None else weapons[:4]
@@ -69,7 +70,7 @@ def _make_fighter(
         "base_abilities": {"str": 15, "dex": 14, "con": 14, "int": 8, "wis": 12, "cha": 8},
         "asi_choices": [{"level": 4, "type": "asi", "increases": {"str": 2}}] if level >= 4 else [],
         "fighting_style": "defense",
-        "equipment": {"armor": "chain-mail", "shield": True, "weapons": weapons},
+        "equipment": {"armor": "chain-mail", "shield": shield, "weapons": weapons},
         "weapon_mastery_weapons": mastery_weapons,
         "hp_method": "fixed",
     }
@@ -1022,6 +1023,7 @@ class TestHeroicInspirationAndSpellHooks(unittest.TestCase):
             level=5,
             weapons=["longsword", "greatsword", "battleaxe"],
             mastery_weapons=["longsword", "greatsword", "battleaxe"],
+            shield=False,  # #132: a Greatsword needs both hands
         )
         # Non-Human (Elf) Wizard with ray-of-frost, magic-missile, shield, fireball.
         wiz_spec: dict[str, Any] = {

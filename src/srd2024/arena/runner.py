@@ -1216,9 +1216,18 @@ def _combatant_to_start_entry(comb: dict[str, Any]) -> dict[str, Any]:
         "extra_attacks": int(comb.get("extra_attacks", 1)),
         "features": list(comb.get("features", [])),
         "feats": list(comb.get("feats", [])),
-        "weapon_profiles": copy.deepcopy(comb.get("weapons", [])),
+        # #132: a shielded PC's Two-Handed weapons sit in `stowed_weapons`; the statblock lists every weapon.
+        "weapon_profiles": copy.deepcopy(list(comb.get("weapons", [])) + list(comb.get("stowed_weapons") or [])),
         "spellcasting": copy.deepcopy(comb.get("spellcasting")),
     }
+    # #132: statblock AC includes the Shield; a PC that began this match with it doffed is rebuilt doffed
+    # (entry["shield_donned"] = False below), so add the bonus back here.
+    shield_bonus = int(comb.get("shield_ac_bonus", 0) or 0)
+    shield_doffed = shield_bonus > 0 and not comb.get("shield_donned", True)
+    if shield_bonus > 0:
+        statblock["shield_ac_bonus"] = shield_bonus
+        if shield_doffed:
+            statblock["ac"] = int(comb["ac"]) + shield_bonus
     # #126: Magic Initiate picks (#8). Without them a replay rebuilt the PC with no feat spells and the digest
     # differed. The blocks carry the free casts left at the start of the match; feat_free_casts below restores
     # the same counts (carryover between dungeon rooms).
@@ -1245,6 +1254,8 @@ def _combatant_to_start_entry(comb: dict[str, Any]) -> dict[str, Any]:
     }
     if isinstance(comb.get("death_saves"), dict):
         entry["death_saves"] = copy.deepcopy(comb["death_saves"])
+    if shield_doffed:
+        entry["shield_donned"] = False
     if "alive" in comb:
         entry["alive"] = bool(comb["alive"])
     if isinstance(comb.get("slots_max"), dict) and comb["slots_max"]:
