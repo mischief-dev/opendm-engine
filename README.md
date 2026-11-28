@@ -283,6 +283,8 @@ Play any 5e 2024 (SRD 5.2) scenario directly in the terminal with an ASCII 5-ft 
 
 The same table in a browser: a clickable 5-ft grid (click a square to move, a combatant to target it), the legal action menu, a status sidebar, the combat log, Save / Quit / Export buttons, and an order box when `--nl-driver` is set. It takes the same flags as `play` and runs the same session loop, so traces have the same format and pass `srd-arena replay`.
 
+On a party seat, Party cards, the status panel and token tooltips show each PC's class and level. Clicking a party card or token opens a read-only character sheet (`GET /api/sheet?id=<pc>`; Esc closes it) and never moves or targets. The Short Rest screen between dungeon rooms shows each PC's class, HP bar, conditions, slots, class resources (and which a Short Rest restores), Magic Initiate free casts, and the expected HP from the Hit Dice you pick. Number keys pick Legal Actions rows (type two digits for rows 10+). A DM seat gets none of the party detail.
+
 ```bash
 ./bin/srd-web goblin-ambush --as pc-bram --seed 42 --save /tmp/ckpt.json --out-trace /tmp/web-trace.json
 # srd-web: ... Open this URL (it carries this launch's token):

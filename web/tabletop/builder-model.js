@@ -365,3 +365,89 @@ export function validateShortRestPlan(partySummary, plan) {
   }
   return { ok: errors.length === 0, errors, plan: clean };
 }
+
+// ---- Short Rest intermission rows (#335) ------------------------------------
+
+/**
+ * Expected HP from one Hit Die, matching the engine: each die heals max(1, roll + CON mod).
+ * @returns {number} exact expectation, unrounded
+ */
+export function hitDieExpectation(die, conMod) {
+  const d = Math.max(1, Number(die) || 1);
+  const con = Number(conMod) || 0;
+  let total = 0;
+  for (let r = 1; r <= d; r += 1) total += Math.max(1, r + con);
+  return total / d;
+}
+
+/** HP after spending `n` Hit Dice at their expected value, capped at max HP (rounded down). */
+export function restHpPreview(pc, n) {
+  const hd = pc.hit_dice || {};
+  const spend = Math.max(0, Math.min(Number(hd.remaining) || 0, Number(n) || 0));
+  const gain = spend * hitDieExpectation(hd.die, pc.con_mod);
+  return Math.min(Number(pc.hp_max) || 0, Math.floor((Number(pc.hp) || 0) + gain));
+}
+
+const REST_RESOURCE_NAMES = {
+  second_wind: "Second Wind",
+  action_surge: "Action Surge",
+  lay_on_hands: "Lay on Hands",
+  channel_divinity: "Channel Divinity",
+  arcane_recovery: "Arcane Recovery",
+};
+const RECHARGE_TEXT = {
+  short_rest_one: "Short Rest restores 1",
+  short_rest_all: "Short Rest restores all",
+  long_rest: "Long Rest only",
+};
+
+/**
+ * Read-only facts for one party row on the Short Rest screen, from the carryover `party_summary` entry.
+ * @returns {{ label: string|null, hpRatio: number, conditions: string[], exhaustion: number,
+ *   slots: string, resources: { name: string, text: string, restores: boolean }[], freeCasts: string[],
+ *   perDie: string }}
+ */
+export function restRowModel(pc, classLabel = null) {
+  const hpMax = Math.max(1, Number(pc.hp_max) || 1);
+  const conditions = (Array.isArray(pc.conditions) ? pc.conditions : [])
+    .map((c) => (typeof c === "string" ? c : c && typeof c === "object" ? String(c.condition || "") : ""))
+    .map((c) => c.split(":").pop())
+    .filter(Boolean);
+  const slotsMax = pc.slots_max && typeof pc.slots_max === "object" ? pc.slots_max : {};
+  const slotsNow = pc.slots && typeof pc.slots === "object" ? pc.slots : {};
+  const slots = Object.keys(slotsMax)
+    .sort((a, b) => Number(a) - Number(b))
+    .map((k) => `L${k} ${Number(slotsNow[k] ?? 0)}/${Number(slotsMax[k])}`)
+    .join(" · ");
+  const resources = Object.entries(pc.class_resources || {})
+    .filter(([, r]) => r && typeof r === "object")
+    .map(([k, r]) => {
+      const used = Math.max(0, Number(r.max) - Number(r.remaining));
+      const unit = k === "lay_on_hands" ? " HP" : "";
+      const recharge = RECHARGE_TEXT[r.recharge] || (r.recharge ? String(r.recharge).replaceAll("_", " ") : "");
+      return {
+        name: REST_RESOURCE_NAMES[k] || k.replaceAll("_", " "),
+        text: `${Number(r.remaining)}/${Number(r.max)}${unit} left (${used}${unit} used)${recharge ? ` · ${recharge}` : ""}`,
+        restores: String(r.recharge || "").startsWith("short_rest") && used > 0,
+      };
+    });
+  const freeCasts = [];
+  for (const [list, casts] of Object.entries(pc.feat_free_casts || {})) {
+    for (const [spell, left] of Object.entries(casts || {})) {
+      freeCasts.push(`Magic Initiate (${list}): ${spell.replaceAll("-", " ")} ${Number(left) > 0 ? "unused" : "used"} · Long Rest`);
+    }
+  }
+  const hd = pc.hit_dice || { die: 8 };
+  const exp = hitDieExpectation(hd.die, pc.con_mod);
+  const con = Number(pc.con_mod) || 0;
+  return {
+    label: classLabel,
+    hpRatio: Math.max(0, Math.min(1, (Number(pc.hp) || 0) / hpMax)),
+    conditions,
+    exhaustion: Number(pc.exhaustion_level) || 0,
+    slots,
+    resources,
+    freeCasts,
+    perDie: `≈${exp.toFixed(1)} HP per die (d${hd.die} ${con >= 0 ? "+" : ""}${con} CON, min 1)`,
+  };
+}

@@ -70,8 +70,15 @@ export function validateState(raw) {
     if (raw[key] !== null && raw[key] !== undefined && !isStr(raw[key])) errors.push(`${key} must be a string or null.`);
   }
   if (raw.result !== null && raw.result !== undefined && !isObj(raw.result)) errors.push("result must be an object or null.");
+  if (raw.party_info !== undefined && !checkPartyInfo(raw.party_info)) errors.push("party_info is malformed.");
   if (errors.length) return { ok: false, errors: errors.slice(0, 12), state: null };
   return { ok: true, errors: [], state: raw };
+}
+
+function checkPartyInfo(info) {
+  if (!isObj(info)) return false;
+  const rows = Object.values(info);
+  return rows.length <= MAX_UNITS && rows.every((r) => isObj(r) && isStr(r.label) && isStr(r.class) && isInt(r.level));
 }
 
 function checkMenu(menu) {
@@ -125,7 +132,7 @@ function checkView(view) {
  * their public band instead of numbers.
  * @param {object} view a validated view
  */
-export function boardModel(view) {
+export function boardModel(view, partyInfo = {}) {
   const me = view.self;
   const mySide = me.side === "enemy" ? "enemy" : "party";
   const theirSide = mySide === "party" ? "enemy" : "party";
@@ -135,7 +142,13 @@ export function boardModel(view) {
     ...view.enemies.map((e) => ({ id: e.id, name: e.name, side: theirSide, hpMax: null, ac: null, unit: { ...unitOf(e, e.position, 0, e.alive), hpBand: e.hp_band } })),
   ];
   const labels = tokenLabels(rows.map((r) => r.name));
-  const roster = new Map(rows.map((r, i) => [r.id, { id: r.id, name: r.name, side: r.side, hpMax: r.hpMax, ac: r.ac, label: labels[i] }]));
+  const info = isObj(partyInfo) ? partyInfo : {};
+  const roster = new Map(
+    rows.map((r, i) => {
+      const pc = Object.hasOwn(info, r.id) && isObj(info[r.id]) ? info[r.id] : null;
+      return [r.id, { id: r.id, name: r.name, side: r.side, hpMax: r.hpMax, ac: r.ac, label: labels[i], subtitle: pc ? pc.label : null, hasSheet: !!pc }];
+    }),
+  );
   const frame = { activeId: me.id, units: rows.map((r) => r.unit) };
   return {
     roster,
@@ -528,4 +541,181 @@ export function resolveClickNote({
 
   if (afterAction || decisionChanged || nextState.status === "running") return "";
   return isStr(currentNote) ? currentNote : "";
+}
+
+/**
+ * The party PC (with a sheet) standing on square `sq`, if any. Clicking it opens the read-only sheet instead of
+ * moving or targeting (#335). Only ids in `party_info` count, so a DM seat keeps its normal targeting.
+ */
+export function sheetAt(view, partyInfo, sq) {
+  if (!isObj(partyInfo)) return null;
+  const units = [view.self, ...view.allies];
+  const u = units.find((x) => snap(x.position.x) === sq.x && snap(x.position.y) === sq.y && Object.hasOwn(partyInfo, x.id));
+  return u ? u.id : null;
+}
+
+const ABILITY_NAMES = { str: "STR", dex: "DEX", con: "CON", int: "INT", wis: "WIS", cha: "CHA" };
+const RESOURCE_NAMES = {
+  second_wind: "Second Wind",
+  action_surge: "Action Surge",
+  lay_on_hands: "Lay on Hands",
+  channel_divinity: "Channel Divinity",
+  arcane_recovery: "Arcane Recovery",
+};
+
+/** `fighter-second-wind` -> `Fighter Second Wind`, `skill-insight` -> `Skill Insight`. */
+export function prettySlug(slug) {
+  return String(slug)
+    .split(":")
+    .pop()
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+}
+
+const signed = (n) => (n >= 0 ? `+${n}` : String(n));
+
+/** Validate one `/api/sheet` reply. Returns a list of problems (empty when it's usable). */
+export function validateSheet(raw) {
+  const out = [];
+  if (!isObj(raw)) return ["The sheet reply is not a JSON object."];
+  if (!isStr(raw.id) || !isStr(raw.name) || !isStr(raw.label)) out.push("sheet identity is malformed.");
+  if (!Array.isArray(raw.abilities) || raw.abilities.length !== 6 || !raw.abilities.every((a) => isObj(a) && isStr(a.key) && isInt(a.score) && isInt(a.mod) && isInt(a.save))) {
+    out.push("sheet abilities are malformed.");
+  }
+  for (const k of ["ac", "hp", "hp_max", "speed_ft", "proficiency_bonus"]) if (!isInt(raw[k])) out.push(`sheet ${k} must be an integer.`);
+  for (const k of ["skills", "weapons", "features", "feats", "conditions", "feat_spellcasting"]) if (!Array.isArray(raw[k])) out.push(`sheet ${k} must be a list.`);
+  return out.slice(0, 6);
+}
+
+/**
+ * Sections of a read-only character sheet as plain label/value rows. The view renders them with textContent only.
+ * @returns {{ title: string, rows: { label: string, value: string }[] }[]}
+ */
+export function sheetSections(sh) {
+  const sections = [];
+  const sub = [sh.species, sh.subspecies ? `(${sh.subspecies})` : "", sh.background ? `· ${sh.background}` : ""].filter(Boolean).join(" ");
+  const hp = `${sh.hp}/${sh.hp_max}${sh.temp_hp ? ` (+${sh.temp_hp} temp)` : ""}`;
+  sections.push({
+    title: "Overview",
+    rows: [
+      { label: "Class", value: sh.label },
+      { label: "Origin", value: sub || "—" },
+      { label: "HP", value: hp },
+      { label: "AC", value: sh.ac_breakdown ? `${sh.ac} (${sh.ac_breakdown})` : String(sh.ac) },
+      { label: "Speed", value: `${sh.speed_ft} ft` },
+      { label: "Initiative", value: signed(sh.initiative) },
+      { label: "Proficiency bonus", value: signed(sh.proficiency_bonus) },
+      { label: "Passive Perception", value: String(sh.passive_perception) },
+      ...(sh.darkvision_ft ? [{ label: "Darkvision", value: `${sh.darkvision_ft} ft` }] : []),
+      ...(sh.damage_resistances.length ? [{ label: "Resistances", value: sh.damage_resistances.map(prettySlug).join(", ") }] : []),
+    ],
+  });
+  sections.push({
+    title: "Abilities and saves",
+    rows: sh.abilities.map((a) => ({
+      label: ABILITY_NAMES[a.key] || a.key.toUpperCase(),
+      value: `${a.score} (${signed(a.mod)}) · save ${signed(a.save)}${a.save_proficient ? " ●" : ""}`,
+    })),
+  });
+  sections.push({
+    title: "Skills",
+    rows: sh.skills.map((k) => ({ label: `${prettySlug(k.key)}${k.proficient ? " ●" : ""}`, value: signed(k.bonus) })),
+  });
+  sections.push({
+    title: "Weapons and masteries",
+    rows: [
+      ...sh.weapons.map((w) => ({
+        label: w.name,
+        value: `${signed(w.attack_bonus)} to hit · ${w.damage} · ${w.range}${w.mastery ? ` · mastery: ${prettySlug(w.mastery)}` : ""}${w.properties.length ? ` · ${w.properties.map(prettySlug).join(", ")}` : ""}`,
+      })),
+      ...(sh.extra_attacks > 1 ? [{ label: "Attacks per action", value: String(sh.extra_attacks) }] : []),
+    ],
+  });
+  sections.push({
+    title: "Features, feats and traits",
+    rows: [
+      { label: "Features", value: sh.features.map(prettySlug).join(", ") || "—" },
+      { label: "Feats", value: sh.feats.map(prettySlug).join(", ") || "—" },
+      { label: "Traits", value: sh.traits.map(prettySlug).join(", ") || "—" },
+    ],
+  });
+  const spellRows = [];
+  const sc = sh.spellcasting;
+  if (sc) {
+    spellRows.push({ label: "Class spellcasting", value: `${sc.ability.toUpperCase()} · save DC ${sc.save_dc} · attack ${signed(sc.attack_bonus)}` });
+    const slotKeys = Object.keys(sc.slots_max).sort((a, b) => Number(a) - Number(b));
+    if (slotKeys.length) {
+      const live = sc.slots && typeof sc.slots === "object";
+      spellRows.push({
+        label: live ? "Slots left" : "Slots (max)",
+        value: slotKeys.map((k) => `L${k}: ${live ? `${sc.slots[k] ?? 0}/${sc.slots_max[k]}` : sc.slots_max[k]}`).join(" · "),
+      });
+    }
+    spellRows.push({ label: "Cantrips", value: sc.cantrips.map(prettySlug).join(", ") || "—" });
+    spellRows.push({ label: "Prepared", value: sc.prepared_spells.map(prettySlug).join(", ") || "—" });
+  }
+  for (const b of sh.feat_spellcasting) {
+    const free = Object.entries(b.free_casts_max).map(([k, n]) => `${prettySlug(k)} ${n}/Long Rest`).join(", ");
+    spellRows.push({
+      label: `${prettySlug(b.feat)} (${prettySlug(b.list)})`,
+      value: `${b.ability.toUpperCase()} · save DC ${b.save_dc} · attack ${signed(b.attack_bonus)} · cantrips: ${b.cantrips.map(prettySlug).join(", ")} · spell: ${b.spells.map(prettySlug).join(", ")}${free ? ` · free: ${free}` : ""}`,
+    });
+  }
+  if (spellRows.length) sections.push({ title: "Spells", rows: spellRows });
+  const stateRows = [];
+  for (const [k, r] of Object.entries(sh.resources || {})) {
+    const unit = k === "lay_on_hands" ? " HP" : "";
+    stateRows.push({ label: RESOURCE_NAMES[k] || prettySlug(k), value: r.remaining === null ? `max ${r.max}${unit}` : `${r.remaining}/${r.max}${unit}` });
+  }
+  if (sh.hit_dice) stateRows.push({ label: "Hit Dice", value: `${sh.hit_dice.remaining}/${sh.hit_dice.max} d${sh.hit_dice.die}` });
+  if (sh.heroic_inspiration !== null && sh.heroic_inspiration !== undefined) stateRows.push({ label: "Heroic Inspiration", value: sh.heroic_inspiration ? "yes" : "no" });
+  stateRows.push({ label: "Conditions", value: sh.conditions.map(prettySlug).join(", ") || "none" });
+  if (sh.concentration) stateRows.push({ label: "Concentrating", value: prettySlug(sh.concentration) });
+  if (sh.effects && sh.effects.length) stateRows.push({ label: "Effects", value: sh.effects.map(prettySlug).join(", ") });
+  if (sh.live !== "self") stateRows.push({ label: "Note", value: "Live slots and resources show on this character's own turn." });
+  sections.push({ title: "Conditions and resources", rows: stateRows });
+  return sections;
+}
+
+// ---- number-key action selection (#345) --------------------------------------
+
+export const KEY_BUFFER_MS = 600;
+
+/**
+ * One key press for picking a Legal Actions row by number. Pure: the page owns the timer and the DOM.
+ * - A digit extends the buffer when that still names a row, else starts a new buffer from the digit.
+ * - The buffer is chosen at once when no longer number could follow (e.g. "3" in a 9-row list, "12" in 15 rows);
+ *   otherwise the page waits `KEY_BUFFER_MS` (`wait: true`) or for Enter.
+ * - Enter chooses the buffer if there is one; Escape and other keys only clear it (Esc keeps its normal meaning).
+ * @param {string} buffer digits typed so far
+ * @param {string} key KeyboardEvent.key
+ * @param {number} count number of rows (rows are numbered 1..count)
+ * @returns {{ buffer: string, choose: number | null, wait: boolean, handled: boolean }}
+ */
+export function numberKeyStep(buffer, key, count) {
+  const n = Math.max(0, Math.floor(Number(count) || 0));
+  const idle = { buffer: "", choose: null, wait: false, handled: false };
+  if (/^[0-9]$/.test(key)) {
+    if (n === 0) return idle;
+    const valid = (s) => s !== "" && s[0] !== "0" && Number(s) >= 1 && Number(s) <= n;
+    let next = String(buffer || "") + key;
+    if (!valid(next)) next = key;
+    if (!valid(next)) return { ...idle, handled: true };
+    const longer = Number(next) * 10 <= n;
+    return longer ? { buffer: next, choose: null, wait: true, handled: true } : { buffer: "", choose: Number(next), wait: false, handled: true };
+  }
+  if (key === "Enter" && buffer) {
+    const v = Number(buffer);
+    return { buffer: "", choose: v >= 1 && v <= n ? v : null, wait: false, handled: true };
+  }
+  return idle;
+}
+
+/** Hint shown beside Legal Actions. */
+export function numberKeyHint(count, buffer = "") {
+  if (!count) return "";
+  if (buffer) return `Choosing ${buffer}… (Enter to confirm)`;
+  return count <= 9 ? `Press 1–${count} to choose.` : `Type 1–${count} to choose (Enter confirms a short number).`;
 }

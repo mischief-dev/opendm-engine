@@ -20,11 +20,17 @@ import {
   menuBody,
   moveBodyFromInput,
   newLines,
+  numberKeyHint,
+  numberKeyStep,
+  KEY_BUFFER_MS,
   reachableSquares,
   readToken,
   resolveClickNote,
+  sheetAt,
+  sheetSections,
   squareAt,
   statusText,
+  validateSheet,
   validateState,
 } from "./tabletop-model.js";
 
@@ -43,6 +49,9 @@ let picked = null;
 let pendingMove = null;
 let currentClickNote = "";
 let builderMounted = false;
+let sheetOpener = null;
+let keyBuffer = "";
+let keyTimer = 0;
 
 const ui = buildShell();
 
@@ -201,6 +210,7 @@ function buildShell() {
   const reroll = el("div", { class: "notice info tt-reroll" });
   reroll.hidden = true;
   const menuBox = el("div", { class: "tt-menu" });
+  const keyHint = el("p", { class: "hint tt-keyhint", "aria-live": "polite" });
 
   const sayInput = el("input", { type: "text", maxlength: "300", class: "tt-text", "aria-label": "Say to your side", placeholder: "Say something to your side (sent with your next action)" });
   const sayBtn = el("button", { type: "button", class: "btn", text: "Say" });
@@ -211,7 +221,7 @@ function buildShell() {
   const nlRow = el("div", { class: "rp-row tt-nl" }, [nlInput, nlBtn]);
   nlRow.hidden = true;
 
-  const left = el("div", { class: "rp-left" }, [boardBox, legend, clickNote, targets, reroll, el("h2", { class: "sec-h", text: "Legal actions" }), menuBox, moveRow, sayRow, nlRow]);
+  const left = el("div", { class: "rp-left" }, [boardBox, legend, clickNote, targets, reroll, el("h2", { class: "sec-h", text: "Legal actions" }), keyHint, menuBox, moveRow, sayRow, nlRow]);
 
   const me = el("div", { class: "panel pad tt-me" });
   const roster = el("div", { class: "rp-roster" });
@@ -232,7 +242,8 @@ function buildShell() {
   restBox.hidden = true;
   const combatStage = el("div", { class: "rp-main" }, [left, right]);
   const stage = el("div", { class: "tt-stage" }, [builderBox, restBox, combatStage]);
-  main.replaceChildren(head, status, stage);
+  const sheet = el("dialog", { class: "panel tt-sheet", "aria-labelledby": "tt-sheet-title" });
+  main.replaceChildren(head, status, stage, sheet);
 
   saveBtn.addEventListener("click", () => send("/api/save", { decision: state && state.decision }));
   quitBtn.addEventListener("click", () => send("/api/quit", { decision: state && state.decision }));
@@ -276,7 +287,11 @@ function buildShell() {
     send("/api/nl", { text, decision: state && state.decision });
   }
 
-  return { title, pills, saveBtn, quitBtn, resumeBtn, exportBtn, status, stage, builderBox, restBox, combatStage, boardBox, legend, clickNote, targets, reroll, menuBox, moveRow, moveBtn, moveX, moveY, sayRow, sayBtn, sayInput, nlRow, nlBtn, nlInput, me, roster, talk, log };
+  sheet.addEventListener("close", () => {
+    if (sheetOpener && document.contains(sheetOpener)) sheetOpener.focus();
+    sheetOpener = null;
+  });
+  return { title, pills, saveBtn, quitBtn, resumeBtn, exportBtn, status, stage, builderBox, restBox, combatStage, boardBox, legend, clickNote, targets, reroll, menuBox, moveRow, moveBtn, moveX, moveY, sayRow, sayBtn, sayInput, nlRow, nlBtn, nlInput, me, roster, talk, log, sheet, keyHint };
 }
 
 // ---- painting ----------------------------------------------------------------
@@ -325,6 +340,7 @@ function paint() {
     renderShortRestView(ui.restBox, s, {
       busy,
       onSubmit: (takeRest, plan) => send("/api/short-rest", { take_rest: takeRest, plan }),
+      onOpenSheet: openSheet,
     });
     paintControls();
     return;
@@ -342,7 +358,7 @@ function paintBoardAndStatus() {
     ui.talk.replaceChildren();
     return;
   }
-  const model = boardModel(view);
+  const model = boardModel(view, state.party_info);
   const live = state.status === "awaiting_input";
   const reach = live ? reachableSquares(view, model.bounds) : [];
   const { svg, layer } = createBoard(model.bounds, { bounds: model.battlefieldBounds, terrain: model.terrain });
@@ -357,7 +373,9 @@ function paintBoardAndStatus() {
     el("span", {}, [el("i", { class: "rp-sw-enemy" }), " Enemies"]),
     el("span", {}, [el("i", { class: "tt-sw-reach" }), " Reachable this turn"]),
     ...terrainLegendItems(model.battlefieldBounds, model.terrain),
-    el("span", { text: "Click a square to move, or a combatant to target it." }),
+    el("span", { text: state.party_info && Object.keys(state.party_info).length
+      ? "Click a square to move, an enemy to target it, or a party member for their sheet."
+      : "Click a square to move, or a combatant to target it." }),
   );
   if (picked) {
     const u = model.frame.units.find((x) => x.id === picked);
@@ -367,7 +385,7 @@ function paintBoardAndStatus() {
   ui.boardBox.replaceChildren(svg);
 
   paintMe(view);
-  paintRoster(ui.roster, model.frame, model.roster);
+  paintRoster(ui.roster, model.frame, model.roster, { onSelect: openSheet });
   ui.talk.replaceChildren(
     ...(view.table_talk.length
       ? view.table_talk.slice(-8).map((m) => el("li", {}, [el("b", { text: `R${String(m.round)} ${m.actor_name}: ` }), el("q", { text: m.message })]))
@@ -406,6 +424,7 @@ function paintMe(view) {
   ui.me.replaceChildren(
     ...present(
     el("div", { class: "rp-ut" }, [el("b", { text: me.name }), el("span", { class: "idc", text: `(${me.position.x}, ${me.position.y})` })]),
+    state.party_info && state.party_info[me.id] ? el("div", { class: "rp-sub", text: state.party_info[me.id].label }) : null,
     el("p", { class: "tt-stats", text: `HP ${me.hp}/${me.hp_max}${me.temp_hp ? ` (+${me.temp_hp} temp)` : ""} · AC ${me.ac} · Move ${me.movement_remaining_ft}/${me.speed_ft} ft` }),
     slots ? el("p", { class: "hint", text: `Spell slots ${slots}` }) : null,
     tags,
@@ -428,6 +447,8 @@ function paintControls() {
   for (const c of [ui.moveBtn, ui.moveX, ui.moveY, ui.sayBtn, ui.sayInput, ui.nlBtn, ui.nlInput]) c.disabled = !live;
 
   const menu = live ? s.menu : [];
+  if (!menu.length) clearKeyBuffer();
+  ui.keyHint.textContent = numberKeyHint(menu.length, keyBuffer);
   ui.menuBox.replaceChildren();
   if (!menu.length) {
     ui.menuBox.append(el("p", { class: "hint", text: busy ? "Waiting for the engine…" : s && s.status === "running" ? "AI seats are acting…" : "No actions right now." }));
@@ -477,11 +498,18 @@ function paintTargets() {
 }
 
 function onBoardClick(svg, event, reach) {
-  if (!state || state.status !== "awaiting_input" || busy) return;
+  if (!state || !state.view) return;
   const ctm = svg.getScreenCTM();
   if (!ctm) return;
   const pt = new DOMPoint(event.clientX, event.clientY).matrixTransform(ctm.inverse());
   const sq = squareAt(pt.x, pt.y);
+  // A party token opens its read-only sheet; it never moves or targets (#335).
+  const sheetId = sheetAt(state.view, state.party_info, sq);
+  if (sheetId) {
+    openSheet(sheetId);
+    return;
+  }
+  if (state.status !== "awaiting_input" || busy) return;
   const act = clickAction(state.view, state.menu, sq, reach);
   if (act.type === "move") {
     pendingMove = {
@@ -500,6 +528,89 @@ function onBoardClick(svg, event, reach) {
     setClickNote(act.reason);
     paint();
   }
+}
+
+// ---- number keys pick Legal Actions rows (#345) --------------------------------
+
+function clearKeyBuffer() {
+  window.clearTimeout(keyTimer);
+  keyBuffer = "";
+}
+
+function chooseByNumber(n) {
+  clearKeyBuffer();
+  const item = state && state.menu ? state.menu.find((m) => m.index === n) : null;
+  if (item) send("/api/action", menuBody(item, state.decision)); // same as clicking that row
+  else paintControls();
+}
+
+document.addEventListener("keydown", (event) => {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  const t = event.target;
+  const typing = t instanceof HTMLElement && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
+  const modal = ui.sheet.open || document.querySelector("dialog[open]");
+  const live = state && state.status === "awaiting_input" && !busy && state.menu.length;
+  if (typing || modal || !live) {
+    if (keyBuffer) clearKeyBuffer();
+    return;
+  }
+  const step = numberKeyStep(keyBuffer, event.key, state.menu.length);
+  window.clearTimeout(keyTimer);
+  keyBuffer = step.buffer;
+  if (step.handled) event.preventDefault();
+  if (step.choose !== null) {
+    chooseByNumber(step.choose);
+    return;
+  }
+  if (step.wait) {
+    keyTimer = window.setTimeout(() => {
+      const n = Number(keyBuffer);
+      if (n) chooseByNumber(n);
+    }, KEY_BUFFER_MS);
+  }
+  ui.keyHint.textContent = numberKeyHint(state.menu.length, keyBuffer);
+});
+
+// ---- character sheet (read-only, #335) ---------------------------------------
+
+/** Fetch and show one party PC's sheet. GET only: it never changes the game or the trace. */
+async function openSheet(id) {
+  sheetOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const dlg = ui.sheet;
+  const closeBtn = el("button", { type: "button", class: "btn ghost", text: "Close" });
+  closeBtn.addEventListener("click", () => dlg.close());
+  const head = (title) => el("div", { class: "rp-ut tt-sheet-head" }, [el("h2", { id: "tt-sheet-title", text: title }), closeBtn]);
+  dlg.replaceChildren(head("Character sheet"), el("p", { class: "hint", text: "Loading…" }));
+  if (!dlg.open) dlg.showModal();
+  closeBtn.focus();
+  let res;
+  let data;
+  try {
+    res = await fetch(`/api/sheet?id=${encodeURIComponent(id)}`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+    });
+    data = await res.json();
+  } catch (err) {
+    dlg.replaceChildren(head("Character sheet"), notice("err", "The local server did not answer.", [err && err.message ? err.message : "Network error"]));
+    return;
+  }
+  const problems = res.ok ? validateSheet(data) : [typeof data.error === "string" ? data.error : `HTTP ${res.status}`];
+  if (problems.length) {
+    dlg.replaceChildren(head("Character sheet"), notice("err", "No sheet to show.", problems));
+    return;
+  }
+  const body = el("div", { class: "tt-sheet-body" });
+  for (const sec of sheetSections(data)) {
+    const dl = el("dl", { class: "tt-sheet-dl" });
+    for (const row of sec.rows) dl.append(el("dt", { text: row.label }), el("dd", { text: row.value }));
+    body.append(el("section", {}, [el("h3", { text: sec.title }), dl]));
+  }
+  dlg.replaceChildren(head(`${data.name} · ${data.label}`), el("p", { class: "hint", text: "Read-only. Press Esc to close. ● = proficient." }), body);
+  closeBtn.focus();
 }
 
 function appendLog(lines) {

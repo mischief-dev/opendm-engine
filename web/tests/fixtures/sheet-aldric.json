@@ -1,0 +1,250 @@
+{
+  "id": "pc-aldric",
+  "name": "Aldric",
+  "class": "Paladin",
+  "level": 1,
+  "subclass": null,
+  "label": "Paladin 1",
+  "species": "Human",
+  "subspecies": null,
+  "background": "Acolyte",
+  "size": "Medium",
+  "proficiency_bonus": 2,
+  "abilities": [
+    {
+      "key": "str",
+      "score": 15,
+      "mod": 2,
+      "save": 2,
+      "save_proficient": false
+    },
+    {
+      "key": "dex",
+      "score": 11,
+      "mod": 0,
+      "save": 0,
+      "save_proficient": false
+    },
+    {
+      "key": "con",
+      "score": 12,
+      "mod": 1,
+      "save": 1,
+      "save_proficient": false
+    },
+    {
+      "key": "int",
+      "score": 9,
+      "mod": -1,
+      "save": -1,
+      "save_proficient": false
+    },
+    {
+      "key": "wis",
+      "score": 13,
+      "mod": 1,
+      "save": 3,
+      "save_proficient": true
+    },
+    {
+      "key": "cha",
+      "score": 15,
+      "mod": 2,
+      "save": 4,
+      "save_proficient": true
+    }
+  ],
+  "skills": [
+    {
+      "key": "acrobatics",
+      "bonus": 0,
+      "proficient": false
+    },
+    {
+      "key": "animal-handling",
+      "bonus": 1,
+      "proficient": false
+    },
+    {
+      "key": "arcana",
+      "bonus": -1,
+      "proficient": false
+    },
+    {
+      "key": "athletics",
+      "bonus": 4,
+      "proficient": true
+    },
+    {
+      "key": "deception",
+      "bonus": 2,
+      "proficient": false
+    },
+    {
+      "key": "history",
+      "bonus": -1,
+      "proficient": false
+    },
+    {
+      "key": "insight",
+      "bonus": 3,
+      "proficient": true
+    },
+    {
+      "key": "intimidation",
+      "bonus": 2,
+      "proficient": false
+    },
+    {
+      "key": "investigation",
+      "bonus": -1,
+      "proficient": false
+    },
+    {
+      "key": "medicine",
+      "bonus": 1,
+      "proficient": false
+    },
+    {
+      "key": "nature",
+      "bonus": -1,
+      "proficient": false
+    },
+    {
+      "key": "perception",
+      "bonus": 3,
+      "proficient": true
+    },
+    {
+      "key": "performance",
+      "bonus": 2,
+      "proficient": false
+    },
+    {
+      "key": "persuasion",
+      "bonus": 4,
+      "proficient": true
+    },
+    {
+      "key": "religion",
+      "bonus": 1,
+      "proficient": true
+    },
+    {
+      "key": "sleight-of-hand",
+      "bonus": 0,
+      "proficient": false
+    },
+    {
+      "key": "stealth",
+      "bonus": 0,
+      "proficient": false
+    },
+    {
+      "key": "survival",
+      "bonus": 1,
+      "proficient": false
+    }
+  ],
+  "ac": 18,
+  "ac_breakdown": "Chain Mail (16) + Shield (+2)",
+  "hp": 9,
+  "hp_max": 11,
+  "temp_hp": 0,
+  "speed_ft": 30,
+  "initiative": 2,
+  "passive_perception": 13,
+  "darkvision_ft": 0,
+  "damage_resistances": [],
+  "features": [
+    "paladin-lay-on-hands",
+    "paladin-spellcasting",
+    "paladin-weapon-mastery"
+  ],
+  "feats": [
+    "magic-initiate",
+    "alert"
+  ],
+  "traits": [
+    "resourceful",
+    "skillful",
+    "versatile"
+  ],
+  "extra_attacks": 1,
+  "weapons": [
+    {
+      "name": "Longsword",
+      "attack_bonus": 4,
+      "damage": "1d8+2 slashing",
+      "properties": [
+        "versatile"
+      ],
+      "mastery": "sap",
+      "range": "reach 5 ft"
+    },
+    {
+      "name": "Javelin",
+      "attack_bonus": 4,
+      "damage": "1d6+2 piercing",
+      "properties": [
+        "thrown"
+      ],
+      "mastery": "slow",
+      "range": "reach 5 ft"
+    }
+  ],
+  "spellcasting": {
+    "ability": "cha",
+    "save_dc": 12,
+    "attack_bonus": 4,
+    "cantrips": [],
+    "prepared_spells": [
+      "bless",
+      "divine-smite"
+    ],
+    "slots_max": {
+      "1": 2
+    },
+    "slots": {
+      "1": 1
+    }
+  },
+  "feat_spellcasting": [
+    {
+      "feat": "magic-initiate",
+      "list": "cleric",
+      "ability": "wis",
+      "save_dc": 11,
+      "attack_bonus": 3,
+      "cantrips": [
+        "guidance",
+        "sacred-flame"
+      ],
+      "spells": [
+        "healing-word"
+      ],
+      "free_casts_max": {
+        "healing-word": 1
+      }
+    }
+  ],
+  "resources": {
+    "lay_on_hands": {
+      "remaining": 3,
+      "max": 5
+    }
+  },
+  "hit_dice": {
+    "die": 10,
+    "max": 1,
+    "remaining": 1
+  },
+  "heroic_inspiration": true,
+  "conditions": [
+    "prone"
+  ],
+  "concentration": null,
+  "effects": [],
+  "alive": true,
+  "live": "self"
+}
