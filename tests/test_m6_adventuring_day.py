@@ -29,7 +29,9 @@ from srd2024.arena.dungeon import (
     replay_dungeon,
     resolve_short_rest,
     run_dungeon,
+    run_interactive_dungeon,
     score_dungeon,
+    scrub_dungeon_trace,
 )
 from srd2024.engine.character import compile_character
 from srd2024.engine.combat import in_bounds, is_wall
@@ -526,6 +528,85 @@ class TestM6AdventuringDay(unittest.TestCase):
             rep_payload = json.loads(buf_rep.getvalue())
             self.assertTrue(rep_payload["deterministic_match"])
             self.assertEqual(rep_payload["original_digest"], run_payload["digest"])
+
+    def test_dungeon_trace_records_per_seat_controllers_and_reports_show_them(self) -> None:
+        # Build a tiny 2-PC, 2-room dungeon where one PC is human and one is heuristic-tactical (#122).
+        mini_dungeon = {
+            "id": "seat-check-crypt",
+            "name": "Seat Check Crypt",
+            "tier": 2,
+            "party_level": 5,
+            "allow_short_rest_between_rooms": True,
+            "party": [
+                {"id": "pc-seren", "spec": _SPEC_SEREN_L5},
+                {"id": "pc-seren-2", "spec": {**_SPEC_SEREN_L5, "name": "Seren Twin"}},
+            ],
+            "rooms": [
+                {
+                    "id": "entry",
+                    "name": "Entry",
+                    "max_rounds": 8,
+                    "bounds": {"min_x": 0, "min_y": 0, "max_x": 25, "max_y": 15},
+                    "party_spawns": {"pc-seren": {"x": 5, "y": 5}, "pc-seren-2": {"x": 5, "y": 10}},
+                    "enemies": [{"id": "skel-1", "monster": "skeleton", "position": {"x": 10, "y": 5}}],
+                },
+                {
+                    "id": "sanctum",
+                    "name": "Sanctum",
+                    "max_rounds": 8,
+                    "bounds": {"min_x": 0, "min_y": 0, "max_x": 25, "max_y": 15},
+                    "party_spawns": {"pc-seren": {"x": 5, "y": 5}, "pc-seren-2": {"x": 5, "y": 10}},
+                    "enemies": [{"id": "skel-2", "monster": "skeleton", "position": {"x": 10, "y": 5}}],
+                },
+            ],
+        }
+        fake_secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+        turn_inputs = iter(["say secret " + fake_secret] + ["1", "e"] * 80)
+
+        def _inp(prompt: str) -> str:
+            if "Short rest" in prompt:
+                return "n"
+            return next(turn_inputs, "e")
+
+        trace = run_interactive_dungeon(
+            mini_dungeon,
+            rules=self.rules,
+            play_as="pc-seren",
+            party_agent="heuristic-tactical",
+            enemy_agent="heuristic-tactical",
+            input_fn=_inp,
+            output_fn=lambda _line: None,
+            seed=42,
+        )
+        cfg = trace["config"]
+        self.assertIsInstance(cfg["party_driver"], dict)
+        self.assertEqual(cfg["party_driver"]["pc-seren"], "human")
+        self.assertEqual(cfg["party_driver"]["pc-seren-2"], "heuristic-tactical")
+        self.assertEqual(cfg["enemy_driver"], "heuristic-tactical")
+        self.assertEqual(cfg["seats"]["pc-seren"], "human")
+        self.assertEqual(cfg["seats"]["pc-seren-2"], "heuristic-tactical")
+        self.assertEqual(cfg["seats"]["skel-1"], "heuristic-tactical")
+
+        # Secret entered via say is scrubbed by #140's scrubber and never appears in serialized trace.
+        raw_json = json.dumps(trace)
+        self.assertNotIn(fake_secret, raw_json)
+        self.assertIn("[REDACTED]", raw_json)
+
+        # Eval & replay reports both surface the human seat controller.
+        report_md = render_dungeon_markdown(trace)
+        self.assertIn("human: pc-seren", report_md)
+        self.assertIn("**Seats:**", report_md)
+
+        rep = replay_dungeon(trace, self.rules)
+        self.assertTrue(rep["deterministic_match"], rep.get("diffs"))
+        self.assertEqual(rep["seats"]["pc-seren"], "human")
+        rep_md = render_dungeon_replay_markdown(rep)
+        self.assertIn("human: pc-seren", rep_md)
+        self.assertIn("**Seats:**", rep_md)
+
+        # scrub_dungeon_trace preserves replay & digest parity.
+        scrubbed = scrub_dungeon_trace(copy.deepcopy(trace))
+        self.assertEqual(compute_dungeon_digest(scrubbed), trace["digest"])
 
 
 if __name__ == "__main__":

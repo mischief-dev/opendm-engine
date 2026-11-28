@@ -68,8 +68,11 @@ export function validateState(raw) {
   if (raw.status === "awaiting_input" && (raw.view === null || raw.decision === null || !raw.menu.length)) {
     errors.push("The server is waiting for input but sent no menu.");
   }
-  for (const key of ["error", "notice", "pause_reason"]) {
+  for (const key of ["error", "notice", "pause_reason", "trace_path"]) {
     if (raw[key] !== null && raw[key] !== undefined && !isStr(raw[key])) errors.push(`${key} must be a string or null.`);
+  }
+  if ("trace_autosaved" in raw && typeof raw.trace_autosaved !== "boolean") {
+    errors.push("trace_autosaved must be a boolean.");
   }
   if (raw.result !== null && raw.result !== undefined && !isObj(raw.result)) errors.push("result must be an object or null.");
   if (raw.party_info !== undefined && !checkPartyInfo(raw.party_info)) errors.push("party_info is malformed.");
@@ -450,7 +453,15 @@ export function finishActions(state) {
   if (r && typeof r.composite_score === "number" && Number.isFinite(r.composite_score)) {
     parts.push(`Score ${r.composite_score}`);
   }
-  if (state.trace_written) parts.push("Trace written (--out-trace)");
+  if (state.trace_written) {
+    if (state.trace_autosaved && isStr(state.trace_path) && state.trace_path) {
+      parts.push(`Trace auto-saved (${state.trace_path})`);
+    } else if (isStr(state.trace_path) && state.trace_path) {
+      parts.push(`Trace written (${state.trace_path})`);
+    } else {
+      parts.push("Trace written (--out-trace)");
+    }
+  }
   const canRestart = !(state.features && state.features.restart === false);
   return {
     title,

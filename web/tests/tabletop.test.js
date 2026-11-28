@@ -376,12 +376,20 @@ test("unified finish-screen actions model works for single encounters and multi-
     decision: null,
     menu: [],
     trace_written: true,
-    features: { nl: false, save: false, out_trace: true, resume: false, restart: true },
+    trace_autosaved: true,
+    trace_path: "traces/20261128-210000-ashfall-keep-seed42.trace.json",
+    features: { nl: false, save: false, out_trace: false, resume: false, restart: true },
     result: { winner: "party", rounds: 7, actions: 119, rooms_cleared: 3, total_rooms: 3, composite_score: 91.06 },
   }));
   assert.equal(dung.title, "Dungeon finished · party wins (3/3 rooms cleared)");
-  assert.equal(dung.summary, "7 rounds · 119 actions · Score 91.06 · Trace written (--out-trace)");
+  assert.equal(
+    dung.summary,
+    "7 rounds · 119 actions · Score 91.06 · Trace auto-saved (traces/20261128-210000-ashfall-keep-seed42.trace.json)",
+  );
   assert.deepEqual(dung.actions.map((a) => a.id), ["export", "replay", "play_again"]);
+  assert.equal(validateState(state({ trace_autosaved: true, trace_path: "traces/x.trace.json" })).ok, true);
+  assert.equal(validateState(state({ trace_autosaved: "yes" })).ok, false);
+  assert.equal(validateState(state({ trace_path: 42 })).ok, false);
 
   const noRestart = finishActions(state({
     status: "finished",
