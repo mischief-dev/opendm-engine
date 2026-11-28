@@ -107,3 +107,105 @@ export function stepLabel(replay, index) {
   const step = replay.steps[index - 1];
   return `Round ${step.round} · turn ${step.turnIndex + 1} · step ${index} of ${total}`;
 }
+
+/**
+ * Multi-room dungeon playback state. Rooms are stepped in order; advancing past
+ * the last step of room `r` enters step 0 of room `r + 1`.
+ * @param {number[]} roomFrameCounts frame counts (actions + 1) per room
+ * @returns {{ roomIndex: number, index: number, roomTotals: number[], playing: boolean }}
+ */
+export function initialDungeonPlayer(roomFrameCounts) {
+  const totals = Array.isArray(roomFrameCounts) && roomFrameCounts.length
+    ? roomFrameCounts.map((n) => Math.max(1, n | 0))
+    : [1];
+  return { roomIndex: 0, index: 0, roomTotals: totals, playing: false };
+}
+
+/**
+ * @param {{ roomIndex: number, index: number, roomTotals: number[], playing: boolean }} state
+ * @param {{ type: string, value?: number }} cmd
+ * @param {number[][]} [roomTurns] per-room turnStarts arrays
+ */
+export function reduceDungeonPlayer(state, cmd, roomTurns = []) {
+  const rooms = state.roomTotals;
+  const lastRoom = rooms.length - 1;
+  const curRoom = clampStep(state.roomIndex, rooms.length);
+  const curTotal = rooms[curRoom];
+  const curLast = curTotal - 1;
+  const turns = Array.isArray(roomTurns[curRoom]) ? roomTurns[curRoom] : [0];
+  const at = (roomIndex, index, playing = false) => {
+    const r = clampStep(roomIndex, rooms.length);
+    return { ...state, roomIndex: r, index: clampStep(index, rooms[r]), playing };
+  };
+  const hasMultipleSteps = rooms.length > 1 || curLast > 0;
+  switch (cmd && cmd.type) {
+    case "selectRoom":
+      return at(cmd.value, 0, false);
+    case "first":
+      return at(0, 0, false);
+    case "last":
+      return at(lastRoom, rooms[lastRoom] - 1, false);
+    case "prev":
+      if (state.index > 0) return at(curRoom, state.index - 1, false);
+      if (curRoom > 0) return at(curRoom - 1, rooms[curRoom - 1] - 1, false);
+      return at(0, 0, false);
+    case "next":
+      if (state.index < curLast) return at(curRoom, state.index + 1, false);
+      if (curRoom < lastRoom) return at(curRoom + 1, 0, false);
+      return at(lastRoom, curLast, false);
+    case "seek":
+      return at(curRoom, cmd.value, false);
+    case "prevTurn": {
+      const before = turns.filter((t) => t < state.index);
+      if (before.length) return at(curRoom, before[before.length - 1], false);
+      if (curRoom > 0) {
+        const prevTurns = Array.isArray(roomTurns[curRoom - 1]) && roomTurns[curRoom - 1].length
+          ? roomTurns[curRoom - 1]
+          : [0];
+        return at(curRoom - 1, prevTurns[prevTurns.length - 1], false);
+      }
+      return at(0, 0, false);
+    }
+    case "nextTurn": {
+      const after = turns.find((t) => t > state.index);
+      if (after !== undefined) return at(curRoom, after, false);
+      if (curRoom < lastRoom) return at(curRoom + 1, 0, false);
+      return at(lastRoom, curLast, false);
+    }
+    case "toggle": {
+      if (state.playing) return { ...state, playing: false };
+      const atEnd = curRoom === lastRoom && state.index >= curLast;
+      if (atEnd) return at(0, 0, hasMultipleSteps);
+      return { ...state, playing: hasMultipleSteps };
+    }
+    case "pause":
+      return { ...state, playing: false };
+    case "tick": {
+      if (!state.playing) return state;
+      if (state.index < curLast) {
+        const nextIdx = state.index + 1;
+        const more = nextIdx < curLast || curRoom < lastRoom;
+        return at(curRoom, nextIdx, more);
+      }
+      if (curRoom < lastRoom) {
+        const nextRoom = curRoom + 1;
+        const more = rooms[nextRoom] > 1 || nextRoom < lastRoom;
+        return at(nextRoom, 0, more);
+      }
+      return { ...state, playing: false };
+    }
+    default:
+      return state;
+  }
+}
+
+/**
+ * Position text for a multi-room dungeon scrubber.
+ * @param {{ rooms: Array<{ roomNumber: number, totalRooms: number, replay: object }> }} dungeonReplay
+ * @param {number} roomIndex
+ * @param {number} stepIndex
+ */
+export function dungeonStepLabel(dungeonReplay, roomIndex, stepIndex) {
+  const room = dungeonReplay.rooms[roomIndex] || dungeonReplay.rooms[0];
+  return `Room ${room.roomNumber}/${room.totalRooms} · ${stepLabel(room.replay, stepIndex)}`;
+}
