@@ -1,29 +1,39 @@
 """#115: bench results must not depend on the Python version's float `sum()`.
 
 Python 3.12 made built-in `sum()` of floats compensated (Neumaier), so it can round differently from 3.11's
-left-to-right addition. In crypt-of-ghouls seed 12, round 5, the heuristic's Fireball (4 targets, one
-fire-vulnerable) and Lightning Bolt (5 targets) both score exactly 140 x 0.78 = 109.2. On 3.11, plain `sum()` gave
-Fireball 109.19999999999999, so Lightning Bolt won by one ulp and the match flipped from a loss to a win. Scoring now
-uses `math.fsum` (correctly rounded on every version) and rounds the score before comparing, so a tie keeps the first
-spell in evaluation order everywhere.
+left-to-right addition. In crypt-of-ghouls seed 12, round 5 (engine at the time), the heuristic's Fireball
+(4 targets, one fire-vulnerable) and Lightning Bolt (5 targets) both score exactly 140 x 0.78 = 109.2. On 3.11,
+plain `sum()` gave Fireball 109.19999999999999, so Lightning Bolt won by one ulp and the match flipped from a loss to
+a win. Scoring now uses `math.fsum` (correctly rounded on every version) and rounds the score before comparing, so a
+tie keeps the first spell in evaluation order everywhere.
+
+The tie is pinned as Lyra's exact observation at that decision (tests/fixtures/tie_115_fireball_vs_lightning_obs.json,
+an AI-vs-AI observation), not as a whole match, because later heuristic changes (#117, #130) reshape the match before
+round 5. Before #116 this fixture gives Lightning Bolt on CPython 3.11 and Fireball on 3.14.
 """
 
 from __future__ import annotations
 
 import functools
+import json
 import operator
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from srd2024.arena import HeuristicTacticalDriver, agents, dungeon, load_scenario, run_match
 from srd2024.engine import combat
 from srd2024.engine.store import RulesStore
 
-# Re-pinned by #117: a heuristic turn in this match used to be cut short by the 6-intent cap because its moves
-# counted. The Fireball tie-break and the enemy win are unchanged.
-# Re-pinned for #132: same tie, same Fireball and same enemy win; the final state now carries Dorian's Shield keys
-# (shield_donned, shield_ac_bonus, stowed_weapons), so the digest changed.
-PINNED_DIGEST = "82c574bc885cab1060c80317759794789704c4abb9c74cae4e0169fea7a4c931"
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "tie_115_fireball_vs_lightning_obs.json"
+
+# Whole-match pin for _match() (crypt seed 12, pre-#132 loadout as #149 kept it).
+# Re-pinned by #117: a heuristic turn in this match used to be cut short by the 6-intent cap because its moves counted.
+# Re-pinned for #132 (#149): the final state carries Dorian's Shield keys (shield_donned, shield_ac_bonus,
+# stowed_weapons). Re-pinned for #130: monsters now spend their Dash movement, which reshapes the fight before
+# round 5 (Lyra casts Misty Step there now, so the Fireball/Lightning Bolt tie is covered by FIXTURE). Still an enemy
+# win, and the same on every Python version.
+PINNED_DIGEST = "dd792e8612d2b641dd4bc9ddee7fc82c2d419c57803d56bc1611d2f95fb9a740"
 
 
 def _py311_sum(iterable, start=0):
@@ -31,16 +41,26 @@ def _py311_sum(iterable, start=0):
     return functools.reduce(operator.add, iterable, start)
 
 
+def _py311_sums():
+    return (mock.patch.object(agents, "sum", _py311_sum, create=True),
+            mock.patch.object(combat, "sum", _py311_sum, create=True),
+            mock.patch.object(dungeon, "sum", _py311_sum, create=True))
+
+
 class TestFloatSumDeterminism(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.rules = RulesStore()
+        cls.obs = json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+    def _decide(self) -> dict:
+        return HeuristicTacticalDriver(self.rules).decide(json.loads(json.dumps(self.obs))).intent
 
     def _match(self) -> dict:
         r = self.rules
-        # The pinned tie comes from crypt seed 12 as it played before #132, when Aldric still swung his Greatsword
-        # with his Shield donned. #132 stows the Greatsword while shielded, which changes the fight, so this test
-        # pins that pre-#132 loadout (no Shield logic) to keep exercising the same float-sum tie.
+        # #132 (#149): crypt seed 12 with the pre-#132 loadout (Aldric's Shield logic off), as #149 kept it, so the
+        # whole-match check plays the same fight it did when the tie was found. The tie itself is pinned by the
+        # fixture above; this match pins PINNED_DIGEST.
         scen = load_scenario("crypt-of-ghouls", r)
         for c in scen["combatants"]:
             if c["id"] == "pc-aldric":
@@ -49,19 +69,23 @@ class TestFloatSumDeterminism(unittest.TestCase):
                          enemy_driver=HeuristicTacticalDriver(r), rules=r, seed=12)
 
     def test_exact_tie_resolves_the_same_way_on_every_python(self) -> None:
-        t = self._match()
-        lyra = [a for a in t["actions"] if a["actor_id"] == "pc-lyra" and a["round"] == 5
-                and a["intent"]["type"] == "cast_spell"]
-        self.assertEqual(lyra[0]["intent"]["spell"], "fireball")
-        self.assertEqual((t["winner"], t["digest"]), ("enemy", PINNED_DIGEST))
+        intent = self._decide()
+        self.assertEqual(intent["spell"], "fireball")
+        self.assertEqual(intent["target_ids"], ["ghoul-3", "ghast-2", "ghoul-4", "mummy-1"])
 
-    def test_same_result_with_python_3_11_float_summation(self) -> None:
-        # Without the fix this patch reproduces the 3.11 result (Lightning Bolt, party win) on any version.
-        with mock.patch.object(agents, "sum", _py311_sum, create=True), \
-                mock.patch.object(combat, "sum", _py311_sum, create=True), \
-                mock.patch.object(dungeon, "sum", _py311_sum, create=True):
-            t = self._match()
-        self.assertEqual((t["winner"], t["digest"]), ("enemy", PINNED_DIGEST))
+    def test_same_choice_with_python_3_11_float_summation(self) -> None:
+        # Without the fix this patch reproduces the 3.11 choice (Lightning Bolt) on any version.
+        a, b, c = _py311_sums()
+        with a, b, c:
+            self.assertEqual(self._decide()["spell"], "fireball")
+
+    def test_whole_match_is_unchanged_by_3_11_summation(self) -> None:
+        plain = self._match()
+        self.assertEqual((plain["winner"], plain["digest"]), ("enemy", PINNED_DIGEST))
+        a, b, c = _py311_sums()
+        with a, b, c:
+            legacy = self._match()
+        self.assertEqual((legacy["winner"], legacy["digest"]), ("enemy", PINNED_DIGEST))
 
 
 if __name__ == "__main__":
