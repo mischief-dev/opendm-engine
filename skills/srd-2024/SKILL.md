@@ -219,6 +219,7 @@ Stage 4 extends the 5e 2024 (SRD 5.2) pack with interactive human-in-the-loop ta
   - With no scenario (or with `--builder`) it opens the **Custom Builder**: a party of up to 6 PCs from 12 class presets at L1–10, or custom specs; up to 18 combatants from the 341-monster catalog; parametric maps; and 2024 XP budget feedback.
   - Builder games allow only offline AI drivers (`heuristic-tactical`, `greedy`, `random`) for the other seats.
   - On a party seat, a party card or token opens a read-only character sheet (`GET /api/sheet?id=<pc>`); the Short Rest screen shows each PC's resources and the expected Hit Dice healing; number keys pick Legal Actions rows. A DM seat gets no party sheets (403).
+  - When a match or multi-room dungeon finishes, the finish panel offers three unified actions: **Export trace** (`GET /api/trace`), **Replay** (opens the finished trace directly in the shared `#/replay` viewer), and **Play again** (`POST /api/restart`, re-running the same launch scenario or dungeon cleanly).
 - **Deterministic Simulation Testing (`bin/srd-dst`):** Runs seeded stateful fuzzing across scenarios and adversarial intents, checking universal 5e 2024 invariants after every `step()` (HP/slot bounds, concentration/condition rules, occupancy, immutability, RNG monotonicity, and 100% seed determinism).
 - **AST Mutation Testing (`bin/srd-mutate`):** Runs isolated, non-destructive AST mutation campaigns against `src/srd2024/engine/{dice,character,combat}.py` to measure test suite fault-detection strength without modifying repository files.
 
