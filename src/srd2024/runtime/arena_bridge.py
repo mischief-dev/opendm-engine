@@ -693,7 +693,7 @@ def add_arena_subcommands(
         dest="budget_usd",
         type=float,
         default=None,
-        help="Spend cap in USD for paid LLM contenders, shared through --budget-ledger. Can't be exceeded.",
+        help="Spend cap in USD for paid LLM contenders and a paid --enemy-agent, shared through --budget-ledger. Can't be exceeded.",
     )
     p_bench.add_argument(
         "--budget-ledger",

@@ -1485,6 +1485,22 @@ def _contender_label_and_driver(spec: str | dict[str, Any]) -> tuple[str, str]:
     raise ValueError(f"Unsupported contender spec type: {type(spec).__name__}.")
 
 
+def _tag_enemy_stops(driver: Any) -> None:
+    """Mark ProviderUnavailable / MatchBudgetExceeded raised by the enemy's driver, so the bench can tell the sides apart."""
+    decide = getattr(driver, "decide", None)
+    if decide is None:
+        return
+
+    def tagged(observation: dict[str, Any]) -> Any:
+        try:
+            return decide(observation)
+        except (ProviderUnavailable, MatchBudgetExceeded) as exc:
+            exc.arena_side = "enemy"  # type: ignore[attr-defined]
+            raise
+
+    driver.decide = tagged
+
+
 def run_benchmark(
     *,
     scenarios: list[str | Path] | None = None,
@@ -1514,6 +1530,12 @@ def run_benchmark(
     An unfinished match is dropped, not scored. Every paid match reserves its limit before it starts and settles to
     its metered cost when it ends, finished or aborted (see budget.py). Other contenders carry on. With `budget`,
     each match summary gets `cost_usd`.
+
+    A paid LLM `enemy_agent` is metered the same way. Under `budget` it needs a price (`--price`) and a per-match
+    limit, or the bench refuses to start. Each match then reserves the contender's limit plus the enemy's limit in
+    one reservation, meters each side against its own limit, and settles the sum (`cost_usd`, with the enemy's part
+    in `enemy_cost_usd`). That applies to offline contenders too. If the enemy's provider fails or the enemy goes over
+    its match limit, every remaining contender stops (`enemy_<reason>`), because each of them faces the same enemy.
     """
     scenario_list = list(BUILTIN_SCENARIO_IDS) if scenarios is None else list(scenarios)
     contender_list = (
@@ -1547,6 +1569,22 @@ def run_benchmark(
                 if limit is None:
                     raise ValueError(f"No per-match limit for paid contender {spec!r}; pass --budget-match-usd.")
                 limits[c_label] = limit
+    enemy_price: tuple[float, float] = (0.0, 0.0)
+    enemy_limit: float | None = None
+    if budget is not None:
+        e_spec = enemy_agent if isinstance(enemy_agent, str) else str(_contender_label_and_driver(enemy_agent)[1])
+        e_price = budget.price_for(e_spec)
+        if e_price is None:
+            raise ValueError(
+                f"No price for paid enemy agent {e_spec!r}; pass --price MODEL=IN/OUT (USD per million tokens)."
+            )
+        enemy_price = e_price
+        if e_price[0] > 0 or e_price[1] > 0:
+            enemy_limit = budget.limit_for(e_spec)
+            if enemy_limit is None:
+                raise ValueError(f"No per-match limit for paid enemy agent {e_spec!r}; pass --budget-match-usd.")
+    enemy_paid = enemy_limit is not None
+    enemy_broken: tuple[str, str] | None = None
 
     for contender in contender_list:
         label, driver_str = _contender_label_and_driver(contender)
@@ -1577,28 +1615,41 @@ def run_benchmark(
             sc_wasted_immune = 0
 
             for seed in seed_list:
-                meta = {"contender": label, "scenario_id": sc_id, "seed": int(seed)}
+                if enemy_broken is not None:
+                    stop = enemy_broken
+                    break
+                meta: dict[str, Any] = {"contender": label, "scenario_id": sc_id, "seed": int(seed)}
+                if enemy_paid:
+                    meta["enemy_agent"] = enemy_label
                 rid: str | None = None
                 meter: MatchMeter | None = None
-                if paid:
+                e_meter: MatchMeter | None = None
+                if paid or enemy_paid:
+                    reserve_usd = (limits[label] if paid else 0.0) + (enemy_limit if enemy_paid else 0.0)
                     if ledger_broken is not None:
                         stop = ("ledger_error", ledger_broken)
                         break
                     try:
-                        rid = budget.reserve(meta, limits[label])
+                        rid = budget.reserve(meta, reserve_usd)
                     except LedgerError as exc:
                         ledger_broken = str(exc)
                         stop = ("ledger_error", ledger_broken)
                         break
                     if rid is None:
                         stop = ("budget_cap", f"${budget.committed():.2f} of the ${budget.cap_usd:.2f} cap is spent or "
-                                              f"reserved; the next match needs ${limits[label]:.2f}")
+                                              f"reserved; the next match needs ${reserve_usd:.2f}")
                         break
-                    meter = MatchMeter(price, limits[label])
+                    if paid:
+                        meter = MatchMeter(price, limits[label])
+                    if enemy_paid:
+                        e_meter = MatchMeter(enemy_price, enemy_limit)
                 p_drv = create_driver(contender, rules=rules, seed=seed)
                 if meter is not None:
                     p_drv.meter = meter
                 e_drv = create_driver(enemy_agent, rules=rules, seed=seed + 10000)
+                if e_meter is not None:
+                    e_drv.meter = e_meter
+                _tag_enemy_stops(e_drv)
                 outcome = "finished"
                 try:
                     transcript = run_match(
@@ -1611,18 +1662,28 @@ def run_benchmark(
                         max_actions_per_turn=max_actions_per_turn,
                         max_retries_per_action=max_retries_per_action,
                     )
-                except ProviderUnavailable as exc:
-                    outcome = f"aborted:{exc.reason}"
-                    stop = (exc.reason, scrub_secrets(str(exc)))
-                except MatchBudgetExceeded as exc:
-                    outcome = f"aborted:{exc.reason}"
-                    stop = (exc.reason, str(exc))
+                except (ProviderUnavailable, MatchBudgetExceeded) as exc:
+                    reason = exc.reason
+                    msg = scrub_secrets(str(exc)) if isinstance(exc, ProviderUnavailable) else str(exc)
+                    if getattr(exc, "arena_side", None) == "enemy":
+                        reason = f"enemy_{reason}"
+                        msg = f"enemy agent {enemy_label}: {msg}"
+                        enemy_broken = (reason, msg)
+                    outcome = f"aborted:{reason}"
+                    stop = (reason, msg)
                 finally:
-                    if rid is not None and meter is not None:
+                    if rid is not None:
+                        spent_usd = (meter.spent_usd if meter is not None else 0.0) + (
+                            e_meter.spent_usd if e_meter is not None else 0.0)
+                        record: dict[str, Any] = {**meta, "outcome": outcome}
+                        for side, m in (("", meter), ("enemy_", e_meter)):
+                            if m is not None:
+                                record.update({f"{side}calls": m.calls, f"{side}worst_case_charges": m.worst_case_charges,
+                                               f"{side}clamped_charges": m.clamped_charges})
+                        if e_meter is not None:
+                            record["enemy_metered_usd"] = round(e_meter.spent_usd, 6)
                         try:
-                            budget.settle(rid, meter.spent_usd, {**meta, "outcome": outcome, "calls": meter.calls,
-                                                                 "worst_case_charges": meter.worst_case_charges,
-                                                                 "clamped_charges": meter.clamped_charges})
+                            budget.settle(rid, spent_usd, record)
                         except LedgerError as exc:
                             ledger_broken = str(exc)
                             stop = stop or ("ledger_error", ledger_broken)
@@ -1678,9 +1739,11 @@ def run_benchmark(
                     "digest": transcript["digest"],
                 }
                 if budget is not None:
-                    match_summary["cost_usd"] = (
-                        round(min(meter.spent_usd, limits[label]), 6) if meter is not None else 0.0
-                    )
+                    party_cost = min(meter.spent_usd, limits[label]) if meter is not None else 0.0
+                    enemy_cost = min(e_meter.spent_usd, enemy_limit) if e_meter is not None else 0.0
+                    match_summary["cost_usd"] = round(party_cost + enemy_cost, 6)
+                    if e_meter is not None:
+                        match_summary["enemy_cost_usd"] = round(enemy_cost, 6)
                 if include_traces:
                     match_summary["transcript"] = transcript
                 all_match_summaries.append(match_summary)
@@ -1758,6 +1821,8 @@ def run_benchmark(
             ledger_broken = ledger_broken or str(exc)
         report["budget"] = {"cap_usd": budget.cap_usd, "match_limit_usd": dict(limits),
                             "spent_usd_ledger_total": spent, "committed_usd_ledger_total": committed}
+        if enemy_paid:
+            report["budget"]["enemy_match_limit_usd"] = enemy_limit
         if ledger_broken is not None:
             report["budget"]["ledger_error"] = ledger_broken
     return report
