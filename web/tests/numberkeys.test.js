@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { numberKeyHint, numberKeyStep } from "../tabletop/tabletop-model.js";
+import { cancelsNumberBuffer, numberKeyAllowed, numberKeyHint, numberKeyStep } from "../tabletop/tabletop-model.js";
 
 const press = (keys, count) => {
   let buffer = "";
@@ -56,4 +56,54 @@ test("hint text", () => {
   assert.equal(numberKeyHint(6), "Press 1–6 to choose.");
   assert.match(numberKeyHint(12), /^Type 1–12 to choose/);
   assert.match(numberKeyHint(12, "1"), /^Choosing 1…/);
+});
+
+// #113 MF1: a buffered digit must never fire after the player moved on.
+const LIVE = { activeTag: "BODY", editable: false, dialogOpen: false, status: "awaiting_input", busy: false, menuLength: 15 };
+
+test("numberKeyAllowed: baseline is allowed", () => {
+  assert.equal(numberKeyAllowed(LIVE), true);
+});
+
+test("numberKeyAllowed: focus in an input, textarea, select or editable blocks keys and the send", () => {
+  for (const tag of ["INPUT", "TEXTAREA", "SELECT", "input"]) assert.equal(numberKeyAllowed({ ...LIVE, activeTag: tag }), false, tag);
+  assert.equal(numberKeyAllowed({ ...LIVE, activeTag: "DIV", editable: true }), false);
+  assert.equal(numberKeyAllowed({ ...LIVE, activeTag: "BUTTON" }), true, "a focused action button is fine");
+});
+
+test("numberKeyAllowed: an open dialog (the sheet) blocks keys and the send", () => {
+  assert.equal(numberKeyAllowed({ ...LIVE, dialogOpen: true }), false);
+});
+
+test("numberKeyAllowed: off-turn, busy or no menu blocks", () => {
+  assert.equal(numberKeyAllowed({ ...LIVE, status: "running" }), false);
+  assert.equal(numberKeyAllowed({ ...LIVE, busy: true }), false);
+  assert.equal(numberKeyAllowed({ ...LIVE, menuLength: 0 }), false);
+});
+
+test("cancelsNumberBuffer: dialog opening cancels", () => {
+  assert.equal(cancelsNumberBuffer("dialog-open"), true);
+});
+
+test("cancelsNumberBuffer: focus entering a field cancels, focus on a button does not", () => {
+  assert.equal(cancelsNumberBuffer("focusin", { targetTag: "INPUT" }), true);
+  assert.equal(cancelsNumberBuffer("focusin", { targetTag: "TEXTAREA" }), true);
+  assert.equal(cancelsNumberBuffer("focusin", { targetTag: "DIV", editable: true }), true);
+  assert.equal(cancelsNumberBuffer("focusin", { targetTag: "BUTTON" }), false);
+});
+
+test("cancelsNumberBuffer: any pointer press cancels (clicking a party card or the Say box)", () => {
+  assert.equal(cancelsNumberBuffer("pointerdown", { targetTag: "LI" }), true);
+  assert.equal(cancelsNumberBuffer("keydown"), false);
+});
+
+test("CTO repro: press 1, then click into the Say box -> nothing is sent", () => {
+  // The page: keydown buffers "1" (15 rows, so it waits); the Say click is a pointerdown + focusin on INPUT.
+  let buffer = numberKeyStep("", "1", 15).buffer;
+  assert.equal(buffer, "1");
+  if (cancelsNumberBuffer("pointerdown", { targetTag: "INPUT" })) buffer = "";
+  // Even if the timer had already been queued, the pre-send check refuses with focus in the input.
+  const sendAllowed = buffer !== "" && numberKeyAllowed({ ...LIVE, activeTag: "INPUT" });
+  assert.equal(buffer, "");
+  assert.equal(sendAllowed, false);
 });

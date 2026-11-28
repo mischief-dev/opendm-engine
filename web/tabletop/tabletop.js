@@ -20,6 +20,8 @@ import {
   menuBody,
   moveBodyFromInput,
   newLines,
+  cancelsNumberBuffer,
+  numberKeyAllowed,
   numberKeyHint,
   numberKeyStep,
   KEY_BUFFER_MS,
@@ -537,20 +539,45 @@ function clearKeyBuffer() {
   keyBuffer = "";
 }
 
+function keyCtx(el) {
+  const node = el instanceof HTMLElement ? el : null;
+  return {
+    activeTag: node ? node.tagName : "",
+    editable: node ? node.isContentEditable : false,
+    dialogOpen: ui.sheet.open || !!document.querySelector("dialog[open]"),
+    status: state ? state.status : "",
+    busy,
+    menuLength: state && state.menu ? state.menu.length : 0,
+  };
+}
+
 function chooseByNumber(n) {
   clearKeyBuffer();
+  // #113 MF1: re-check right before sending; focus or a dialog may have changed since the key press.
+  if (!numberKeyAllowed(keyCtx(document.activeElement))) {
+    paintControls();
+    return;
+  }
   const item = state && state.menu ? state.menu.find((m) => m.index === n) : null;
   if (item) send("/api/action", menuBody(item, state.decision)); // same as clicking that row
   else paintControls();
 }
 
+function cancelKeyBuffer(kind, target) {
+  if (!keyBuffer) return;
+  const node = target instanceof HTMLElement ? target : null;
+  if (cancelsNumberBuffer(kind, { targetTag: node ? node.tagName : "", editable: node ? node.isContentEditable : false })) {
+    clearKeyBuffer();
+    ui.keyHint.textContent = numberKeyHint(state && state.menu ? state.menu.length : 0, "");
+  }
+}
+
+document.addEventListener("focusin", (event) => cancelKeyBuffer("focusin", event.target));
+document.addEventListener("pointerdown", (event) => cancelKeyBuffer("pointerdown", event.target), true);
+
 document.addEventListener("keydown", (event) => {
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
-  const t = event.target;
-  const typing = t instanceof HTMLElement && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
-  const modal = ui.sheet.open || document.querySelector("dialog[open]");
-  const live = state && state.status === "awaiting_input" && !busy && state.menu.length;
-  if (typing || modal || !live) {
+  if (!numberKeyAllowed(keyCtx(event.target))) {
     if (keyBuffer) clearKeyBuffer();
     return;
   }
@@ -575,6 +602,7 @@ document.addEventListener("keydown", (event) => {
 
 /** Fetch and show one party PC's sheet. GET only: it never changes the game or the trace. */
 async function openSheet(id) {
+  cancelKeyBuffer("dialog-open", null); // #113 MF1
   sheetOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const dlg = ui.sheet;
   const closeBtn = el("button", { type: "button", class: "btn ghost", text: "Close" });

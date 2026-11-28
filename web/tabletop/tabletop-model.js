@@ -719,3 +719,27 @@ export function numberKeyHint(count, buffer = "") {
   if (buffer) return `Choosing ${buffer}… (Enter to confirm)`;
   return count <= 9 ? `Press 1–${count} to choose.` : `Type 1–${count} to choose (Enter confirms a short number).`;
 }
+
+const TYPING_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+
+/**
+ * Whether number keys may act right now (#345, #113 MF1). Checked on each key press and again right before a
+ * buffered choice is sent, so a choice never fires after focus moved into a field or a dialog opened.
+ * @param {{ activeTag?: string, editable?: boolean, dialogOpen?: boolean, status?: string, busy?: boolean, menuLength?: number }} ctx
+ */
+export function numberKeyAllowed(ctx) {
+  const typing = !!ctx.editable || TYPING_TAGS.has(String(ctx.activeTag || "").toUpperCase());
+  return !typing && !ctx.dialogOpen && ctx.status === "awaiting_input" && !ctx.busy && (Number(ctx.menuLength) || 0) > 0;
+}
+
+/**
+ * Whether a page event cancels a pending number-key buffer (#113 MF1): a dialog or sheet opening, focus entering
+ * a field, or any pointer press (the player is doing something else now).
+ * @param {"dialog-open" | "focusin" | "pointerdown" | string} kind
+ * @param {{ targetTag?: string, editable?: boolean }} [ctx]
+ */
+export function cancelsNumberBuffer(kind, ctx = {}) {
+  if (kind === "dialog-open" || kind === "pointerdown") return true;
+  if (kind === "focusin") return !!ctx.editable || TYPING_TAGS.has(String(ctx.targetTag || "").toUpperCase());
+  return false;
+}
