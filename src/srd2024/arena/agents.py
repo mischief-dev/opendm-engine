@@ -83,6 +83,43 @@ def nl_trace_fields(decision: Any) -> dict[str, Any]:
     return out
 
 
+# Fail-closed trace scrub (#139). Every string in a transcript or checkpoint is scrubbed except these subtrees.
+# They are what replay re-executes or the digest covers, and they hold engine output, not free text.
+TRACE_KEEP_TOP = frozenset({"initial_state", "final_state", "scorecard", "digest"})
+CHECKPOINT_KEEP_TOP = frozenset({"scenario", "initial_state", "state", "recharge_rng", "cooldowns", "recharge_events"})
+_TRACE_KEEP_ACTION = frozenset({"intent", "events", "state_diff"})
+
+
+def _scrub_deep(value: Any) -> Any:
+    if isinstance(value, str):
+        return scrub_secrets(value)
+    if isinstance(value, list):
+        return [_scrub_deep(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _scrub_deep(v) for k, v in value.items()}
+    return value
+
+
+def scrub_trace_text(record: dict[str, Any], keep: frozenset[str] = TRACE_KEEP_TOP) -> dict[str, Any]:
+    """Scrub every free-text string in a transcript or checkpoint, in place, when it's written (#139).
+
+    New fields are covered by default. The skipped parts are `keep` at the top level and, on each action, the
+    `intent` (replay re-runs it), `events` and `state_diff`. These are engine output, not player or model text.
+    """
+    for key in list(record):
+        if key in keep:
+            continue
+        if key == "actions" and isinstance(record[key], list):
+            record[key] = [
+                {k: (v if k in _TRACE_KEEP_ACTION else _scrub_deep(v)) for k, v in a.items()}
+                if isinstance(a, dict) else _scrub_deep(a)
+                for a in record[key]
+            ]
+        else:
+            record[key] = _scrub_deep(record[key])
+    return record
+
+
 class AgentDriver(Protocol):
     """Protocol implemented by all offline and live LLM Arena drivers."""
 
@@ -3398,8 +3435,29 @@ _SECRET_TEXT_RE = re.compile(
     r"|\bsk-[A-Za-z0-9_\-]{8,}"
     r"|\bAIza[0-9A-Za-z_\-]{10,}"
     r"|[?&](?:key|api_key|apikey|token|access_token|secret)=[^&\s]+"
+    # #139: well-known token shapes that carry no "key=" label.
+    r"|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"  # GitHub
+    r"|\bgithub_pat_[A-Za-z0-9_]{20,}"
+    r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"  # AWS access key id
+    r"|\bxox[abpors]-[A-Za-z0-9\-]{10,}"  # Slack
+    r"|\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"  # JWT
     r")"
 )
+# Generic high-entropy run (#139): 32+ token characters mixing upper case, lower case and digits. Hex runs (digests,
+# ids) are excluded, and so are lowercase slugs.
+_HIGH_ENTROPY_RE = re.compile(r"(?<![A-Za-z0-9+/_\-])[A-Za-z0-9+/_\-]{32,}(?![A-Za-z0-9+/_\-])")
+
+
+def _redact_high_entropy(text: str) -> str:
+    def repl(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        if re.fullmatch(r"[0-9a-fA-F]+", tok):
+            return tok
+        if re.search(r"[A-Z]", tok) and re.search(r"[a-z]", tok) and re.search(r"[0-9]", tok):
+            return "[REDACTED]"
+        return tok
+
+    return _HIGH_ENTROPY_RE.sub(repl, text)
 
 
 def _secret_forms(secret: str) -> list[str]:
@@ -3430,7 +3488,7 @@ def scrub_secrets(text: str, secrets: list[str] | None = None) -> str:
         for form in sorted(forms, key=len, reverse=True):
             if form in out:
                 out = out.replace(form, "[REDACTED]")
-    return _SECRET_TEXT_RE.sub("[REDACTED]", out)
+    return _redact_high_entropy(_SECRET_TEXT_RE.sub("[REDACTED]", out))
 
 
 def _json_nesting_exceeds(text: str, limit: int = _MAX_JSON_DEPTH) -> bool:
@@ -4356,6 +4414,7 @@ def create_driver(
 __all__ = [
     "AgentDecision",
     "nl_trace_fields",
+    "scrub_trace_text",
     "AgentDriver",
     "AnthropicDriver",
     "ClaudeCodeDriver",

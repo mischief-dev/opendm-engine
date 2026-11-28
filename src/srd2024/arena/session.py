@@ -25,7 +25,15 @@ from srd2024.engine.combat import step
 from srd2024.engine.dice import DeterministicRNG
 from srd2024.engine.store import RulesStore
 
-from .agents import AgentDriver, BaseLLMDriver, create_driver, nl_trace_fields, scrub_secrets
+from .agents import (
+    CHECKPOINT_KEEP_TOP,
+    AgentDriver,
+    BaseLLMDriver,
+    create_driver,
+    nl_trace_fields,
+    scrub_secrets,
+    scrub_trace_text,
+)
 from .human import HumanDriver, HumanSessionPause
 from .runner import (
     _arena_intent_rejection,
@@ -269,7 +277,7 @@ def _build_checkpoint_payload(
     turn_recharge_checked: bool,
     pause_reason: str,
 ) -> dict[str, Any]:
-    return {
+    payload = {
         "schema_version": "4",
         "kind": "arena_session_checkpoint",
         "scenario": copy.deepcopy(compiled),
@@ -290,6 +298,7 @@ def _build_checkpoint_payload(
         "turn_recharge_checked": bool(turn_recharge_checked),
         "pause_reason": str(pause_reason),
     }
+    return scrub_trace_text(payload, keep=CHECKPOINT_KEEP_TOP)  # #139: a checkpoint holds the same free text
 
 
 def run_interactive_session(
@@ -357,7 +366,8 @@ def run_interactive_session(
         recent_hooks: list[str] = list(ckpt.get("recent_hooks") or [])
         actions: list[dict[str, Any]] = copy.deepcopy(ckpt.get("actions") or [])
         violations: list[dict[str, Any]] = copy.deepcopy(ckpt.get("violations") or [])
-        rejected_inputs: list[dict[str, Any]] = copy.deepcopy(ckpt.get("rejected_inputs") or [])
+        # #139: a checkpoint saved before #136 holds unscrubbed rows (the final trace pass scrubs them again).
+        rejected_inputs: list[dict[str, Any]] = _scrub_rejected_rows(copy.deepcopy(ckpt.get("rejected_inputs") or []))
         turn_counter = int(ckpt.get("turn_counter", 0))
         action_seq = int(ckpt.get("action_seq", len(actions)))
         resume_action_index = int(ckpt.get("turn_action_index", 0))
@@ -776,6 +786,8 @@ def run_interactive_session(
 
                     talk_raw = getattr(decision, "table_talk", None)
                     talk_clean = talk_raw.strip() if isinstance(talk_raw, str) and talk_raw.strip() else None
+                    if talk_clean is not None:  # scrubbed before it reaches allies, the HUD or the trace (#139)
+                        talk_clean = scrub_secrets(talk_clean) or None
                     if talk_clean is not None:
                         blackboard.setdefault(side, []).append(
                             {
@@ -808,7 +820,7 @@ def run_interactive_session(
                             "auto_end_turn": False,
                             "forced_fallback": False,
                             "intent": intent,
-                            "rationale": str(getattr(decision, "rationale", "") or ""),
+                            "rationale": scrub_secrets(str(getattr(decision, "rationale", "") or "")),
                             "table_talk": talk_clean,
                             "events": res.get("events") or [],
                             "state_diff": res.get("state_diff") or {},
@@ -964,6 +976,7 @@ def run_interactive_session(
         "blackboard": blackboard,
     }
 
+    scrub_trace_text(transcript)  # #139: fail-closed, before scoring and the digest
     transcript["scorecard"] = score_match(transcript, rules, side="party")
     transcript["digest"] = compute_transcript_digest(transcript)
 
