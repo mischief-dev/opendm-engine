@@ -17,3 +17,6 @@ dist/*.sqlite-shm
 
 # Pages staging tree (scripts/check_site.sh)
 _site/
+
+# Auto-saved local srd-web dungeon traces (#121, never committed or published)
+traces/

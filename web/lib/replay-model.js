@@ -71,6 +71,16 @@ function validateEncounterTrace(trace) {
   const sc = trace.scenario;
   if (!isObj(sc) || !isStr(sc.id) || !isStr(sc.name)) fail("scenario.id and scenario.name must be strings.");
   if (!isObj(trace.config) || !isInt(trace.config.seed)) fail("config.seed must be an integer.");
+  if (isObj(trace.config) && trace.config.seats != null) {
+    if (!isObj(trace.config.seats)) fail("config.seats must be an object.");
+    else {
+      const seatEntries = Object.entries(trace.config.seats);
+      if (seatEntries.length > LIMITS.combatants * 2) fail("config.seats has too many entries.");
+      for (const [id, ctrl] of seatEntries) {
+        if (!safeKey(id) || !isStr(ctrl) || !ctrl.trim()) fail(`config.seats.${show(id)} must be a non-empty string.`);
+      }
+    }
+  }
   if (!isStr(trace.winner)) fail("winner must be a string.");
   if (!isInt(trace.rounds) || trace.rounds < 0) fail("rounds must be a non-negative integer.");
   if (!isStr(trace.digest) || !HEX64.test(trace.digest)) fail("digest must be a 64-character hex string.");
@@ -144,6 +154,16 @@ function validateDungeonTrace(trace) {
   if (isObj(dg) && dg.tier != null && !isInt(dg.tier)) fail("dungeon.tier must be an integer.");
   if (isObj(dg) && dg.party_level != null && !isInt(dg.party_level)) fail("dungeon.party_level must be an integer.");
   if (!isObj(trace.config) || !isInt(trace.config.seed)) fail("config.seed must be an integer.");
+  if (isObj(trace.config) && trace.config.seats != null) {
+    if (!isObj(trace.config.seats)) fail("config.seats must be an object.");
+    else {
+      const seatEntries = Object.entries(trace.config.seats);
+      if (seatEntries.length > LIMITS.combatants * 2) fail("config.seats has too many entries.");
+      for (const [id, ctrl] of seatEntries) {
+        if (!safeKey(id) || !isStr(ctrl) || !ctrl.trim()) fail(`config.seats.${show(id)} must be a non-empty string.`);
+      }
+    }
+  }
   if (!isStr(trace.winner)) fail("winner must be a string.");
   if (!isInt(trace.total_rooms) || trace.total_rooms < 1 || trace.total_rooms > LIMITS.rooms) {
     fail(`total_rooms must be an integer in 1..${LIMITS.rooms}.`);
@@ -599,6 +619,8 @@ function buildDungeonReplay(trace) {
         digest: trace.digest,
         partyDriver: driverLabel(trace.config.party_driver),
         enemyDriver: driverLabel(trace.config.enemy_driver),
+        seats: isObj(trace.config.seats) ? { ...trace.config.seats } : null,
+        partySeats: partySeatsOf(trace.config.party_driver, trace.config.seats, rooms[0].replay.roster),
         allowShortRest: Boolean(trace.config.allow_short_rest),
         score: {
           side: isStr(sc.side) ? sc.side : "party",
@@ -652,6 +674,11 @@ function metaOf(trace) {
     digest: trace.digest,
     partyDriver: driverLabel(trace.config.party_driver),
     enemyDriver: driverLabel(trace.config.enemy_driver),
+    partySeats: partySeatsOf(
+      trace.config.party_driver,
+      trace.config.seats,
+      Object.values(trace.initial_state.combatants).map((r) => ({ id: r.id, name: r.name, side: r.side })),
+    ),
     score: {
       side: isStr(sc.side) ? sc.side : null,
       composite: num(sc.composite_score),
@@ -674,6 +701,42 @@ export function driverLabel(value) {
   if (isStr(value)) return value;
   if (isObj(value)) return [...new Set(Object.values(value).map(String))].sort().join(" + ");
   return "unknown";
+}
+
+function partySeatsOf(partyDriver, seats, roster) {
+  const party = (roster || []).filter((r) => r.side === "party");
+  const out = [];
+  for (const r of party) {
+    let controller = null;
+    if (isObj(seats) && Object.hasOwn(seats, r.id) && isStr(seats[r.id])) controller = seats[r.id];
+    else if (isObj(partyDriver) && Object.hasOwn(partyDriver, r.id) && isStr(partyDriver[r.id])) controller = partyDriver[r.id];
+    else if (isStr(partyDriver) && partyDriver) controller = partyDriver;
+    if (controller) out.push({ id: r.id, name: r.name, controller });
+  }
+  return out;
+}
+
+/**
+ * Format per-seat party controllers for replay headers (#122).
+ * Returns "" when all party PCs share one non-human controller; otherwise lists
+ * each controller group with PC names (human seats first).
+ * @param {Array<{ id: string, name: string, controller: string }>} partySeats
+ * @returns {string}
+ */
+export function formatPartySeats(partySeats) {
+  if (!Array.isArray(partySeats) || !partySeats.length) return "";
+  const groups = new Map();
+  for (const seat of partySeats) {
+    if (!groups.has(seat.controller)) groups.set(seat.controller, []);
+    groups.get(seat.controller).push(seat.name || seat.id);
+  }
+  if (groups.size === 1 && !groups.has("human")) return "";
+  const ordered = [...groups.entries()].sort(([a], [b]) => {
+    if (a === "human" && b !== "human") return -1;
+    if (b === "human" && a !== "human") return 1;
+    return a.localeCompare(b);
+  });
+  return ordered.map(([ctrl, names]) => `${ctrl}: ${names.join(", ")}`).join(" · ");
 }
 
 /**

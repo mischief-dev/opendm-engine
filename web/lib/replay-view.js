@@ -8,7 +8,7 @@
  */
 
 import { createBoard, el, logLine, notice, paintBoard, paintRoster, terrainLegendItems } from "./board-view.js";
-import { MAX_LOCAL_BYTES, boardBounds, buildReplay, parseTraceText, validateReplayIndex } from "./replay-model.js";
+import { MAX_LOCAL_BYTES, boardBounds, buildReplay, formatPartySeats, parseTraceText, validateReplayIndex } from "./replay-model.js";
 import {
   PLAY_INTERVAL_MS,
   dungeonStepLabel,
@@ -428,7 +428,8 @@ function summaryBadges(replay, source) {
   const digest = el("code", { class: "idc", title: m.digest, text: `digest ${m.digest.slice(0, 12)}…` });
   row.append(digest);
   const facts = el("p", { class: "g-status" });
-  facts.append(`Party: ${m.partyDriver} · Enemies: ${m.enemyDriver} · `);
+  const seatNote = formatPartySeats(m.partySeats);
+  facts.append(`Party: ${seatNote || m.partyDriver} · Enemies: ${m.enemyDriver} · `);
   if (source.kind === "built-in") {
     facts.append(`Built-in: ${source.row.id}`);
     if (source.row.writeup) {
@@ -735,7 +736,8 @@ function dungeonSummaryBadges(dungeon, source) {
   if (m.violations) row.append(el("span", { class: "pill omit", text: `${m.violations} rejected ${m.violations === 1 ? "attempt" : "attempts"}` }));
   row.append(el("code", { class: "idc", title: m.digest, text: `digest ${m.digest.slice(0, 12)}…` }));
   const facts = el("p", { class: "g-status" });
-  facts.append(`Dungeon (${m.roomsPlayed} of ${m.totalRooms} rooms recorded) · Party: ${m.partyDriver} · Enemies: ${m.enemyDriver} · `);
+  const seatNote = formatPartySeats(m.partySeats);
+  facts.append(`Dungeon (${m.roomsPlayed} of ${m.totalRooms} rooms recorded) · Party: ${seatNote || m.partyDriver} · Enemies: ${m.enemyDriver} · `);
   if (source.kind === "built-in") {
     facts.append(`Built-in: ${source.row.id}`);
     if (source.row.writeup) {

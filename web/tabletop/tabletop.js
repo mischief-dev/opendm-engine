@@ -324,7 +324,9 @@ function paint() {
       el("span", { class: "pill", text: `${String(s.result.rounds)} rounds · ${String(s.result.actions)} actions` }),
     );
     if (typeof s.result.composite_score === "number") ui.pills.append(el("span", { class: "pill", text: `Score ${s.result.composite_score}` }));
-    if (s.trace_written) ui.pills.append(el("span", { class: "pill full", text: "Trace written (--out-trace)" }));
+    if (s.trace_written) {
+      ui.pills.append(el("span", { class: "pill full", text: s.trace_autosaved ? "Trace auto-saved" : "Trace written (--out-trace)" }));
+    }
   }
   if (s.checkpoint_written) ui.pills.append(el("span", { class: "pill", text: "Checkpoint saved" }));
   const isBuilder = s.status === "builder";

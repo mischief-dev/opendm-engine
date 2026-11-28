@@ -69,6 +69,7 @@ DEFAULT_WAIT_S = 20.0
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WEB_ROOT = REPO_ROOT / "web"
+DEFAULT_AUTO_TRACE_DIR = REPO_ROOT / "traces"
 
 # URL path -> file under web/. Nothing else is served.
 STATIC_FILES: dict[str, str] = {
@@ -154,6 +155,7 @@ class TabletopConfig:
     save_path: Path | None = None
     resume_path: Path | None = None
     out_trace: Path | None = None
+    auto_trace_dir: Path | None = None
     force: bool = False
     builder_mode: bool = False
     dungeon: str | dict[str, Any] | None = None
@@ -514,6 +516,8 @@ class TabletopSession:
         self.notice: str | None = None
         self.pause_reason: str | None = None
         self.trace_written = False
+        self.trace_autosaved = False
+        self.trace_path: str | None = None
         self._trace_owned_by_launch = False
         self.checkpoint_written = False
         self._resume_from: Path | None = config.resume_path
@@ -844,6 +848,12 @@ class TabletopSession:
 
             winner = "party" if rooms_cleared == total_rooms else last_winner
             final_party_state = dungeon_mod._format_final_party_state(party_carryover)
+            party_driver_cfg, enemy_driver_cfg, seats_cfg = dungeon_mod.build_dungeon_seat_controllers(
+                compiled,
+                room_traces,
+                fallback_party=cfg.party_agent,
+                fallback_enemy=cfg.enemy_agent,
+            )
             result: dict[str, Any] = {
                 "schema_version": dungeon_mod.DUNGEON_SCHEMA_VERSION,
                 "kind": "dungeon_trace",
@@ -857,8 +867,9 @@ class TabletopSession:
                 },
                 "config": {
                     "seed": int(cfg.seed),
-                    "party_driver": str(cfg.party_agent),
-                    "enemy_driver": str(cfg.enemy_agent),
+                    "party_driver": party_driver_cfg,
+                    "enemy_driver": enemy_driver_cfg,
+                    "seats": seats_cfg,
                     "allow_short_rest": effective_allow_rest,
                     "max_actions_per_turn": int(cfg.max_actions_per_turn),
                     "max_retries_per_action": int(cfg.max_retries_per_action),
@@ -870,6 +881,7 @@ class TabletopSession:
                 "rests": rests,
                 "final_party_state": final_party_state,
             }
+            dungeon_mod.scrub_dungeon_trace(result)
             result["scorecard"] = dungeon_mod.score_dungeon(result, self.rules)
             result["digest"] = dungeon_mod.compute_dungeon_digest(result)
         except KeyboardInterrupt:
@@ -913,20 +925,54 @@ class TabletopSession:
         self._output(f"[Session paused — checkpoint saved to {path}]")
         return True
 
+    def _display_trace_path(self, path: Path) -> str:
+        try:
+            rel = path.resolve().relative_to(REPO_ROOT.resolve())
+            return rel.as_posix()
+        except ValueError:
+            return path.name
+
+    def _next_auto_trace_path(self, transcript: dict[str, Any]) -> Path:
+        base_dir = self.config.auto_trace_dir or DEFAULT_AUTO_TRACE_DIR
+        dg = transcript.get("dungeon") or {}
+        raw_id = str(dg.get("id") or self._scenario_id or "dungeon")
+        safe_id = re.sub(r"[^A-Za-z0-9._-]", "-", raw_id).strip("-") or "dungeon"
+        seed = int((transcript.get("config") or {}).get("seed", self.config.seed))
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+        stem = f"{stamp}-{safe_id}-seed{seed}"
+        candidate = base_dir / f"{stem}.trace.json"
+        suffix = 2
+        while candidate.exists():
+            candidate = base_dir / f"{stem}-{suffix}.trace.json"
+            suffix += 1
+        return candidate
+
     def _write_trace(self, transcript: dict[str, Any]) -> str | None:
         path = self.config.out_trace
+        autosave = False
         if path is None:
-            return None
+            if transcript.get("kind") != "dungeon_trace":
+                return None
+            from srd2024.arena import dungeon as dungeon_mod
+
+            dungeon_mod.scrub_dungeon_trace(transcript)
+            path = self._next_auto_trace_path(transcript)
+            autosave = True
         try:
-            if path.exists() and not (self.config.force or self._trace_owned_by_launch):
+            if not autosave and path.exists() and not (self.config.force or self._trace_owned_by_launch):
                 raise FileExistsError(f"Refusing to overwrite '{path}'. Pass --force to replace it.")
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(transcript, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         except OSError as exc:
             return f"Trace not written: {exc}. Use Export to download it."
         self.trace_written = True
-        self._trace_owned_by_launch = True
-        self._output(f"[Trace written to {path}]")
+        self.trace_autosaved = autosave
+        self.trace_path = scrub_secrets(self._display_trace_path(path))
+        if not autosave:
+            self._trace_owned_by_launch = True
+            self._output(f"[Trace written to {path}]")
+        else:
+            self._output(f"[Trace auto-saved to {self.trace_path}]")
         return None
 
     # ---- request-thread API --------------------------------------------------
@@ -974,6 +1020,8 @@ class TabletopSession:
             self.notice = None
             self.pause_reason = None
             self.trace_written = False
+            self.trace_autosaved = False
+            self.trace_path = None
             self.checkpoint_written = False
             self._view = None
             self._menu = []
@@ -1050,6 +1098,9 @@ class TabletopSession:
             self._last_rest_record = None
             self.dungeon_progress = None
             self.transcript = None
+            self.trace_written = False
+            self.trace_autosaved = False
+            self.trace_path = None
             self.error = None
             self.notice = None
             self.pause_reason = None
@@ -1142,6 +1193,8 @@ class TabletopSession:
                 "log_next": lines[-1]["seq"] if lines else since,
                 "result": result,
                 "trace_written": self.trace_written,
+                "trace_autosaved": self.trace_autosaved,
+                "trace_path": self.trace_path,
                 "checkpoint_written": self.checkpoint_written,
                 "pause_reason": self.pause_reason,
                 "notice": self.notice,

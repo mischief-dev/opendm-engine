@@ -9,6 +9,7 @@ import {
   boardBounds,
   buildReplay,
   describeEvent,
+  formatPartySeats,
   hpBand,
   occupancy,
   parseTraceText,
@@ -561,4 +562,33 @@ test("malformed schema_version 5 dungeon traces fail closed", () => {
   expectDungeonFail((t) => {
     t.rests[0].per_pc = JSON.parse('{"__proto__": {"hp_before": 10, "hp_after": 10, "hit_dice_spent": 0, "hit_dice_remaining": 5}}');
   }, /unsafe combatant id/);
+  expectDungeonFail((t) => { t.config.seats = "bad"; }, /config\.seats must be an object/);
+  expectDungeonFail((t) => {
+    t.config.seats = JSON.parse('{"__proto__": "human"}');
+  }, /config\.seats/);
+  expectDungeonFail((t) => { t.config.seats = { "pc-aldric": "" }; }, /config\.seats/);
+});
+
+test("dungeon trace config.seats surfaces human seat controllers in #/replay (#122)", () => {
+  const withSeats = clone(ashfallTrace);
+  withSeats.config.party_driver = {
+    "pc-aldric": "human",
+    "pc-kaelen": "heuristic-tactical",
+    "pc-seren": "heuristic-tactical",
+    "pc-dorian": "heuristic-tactical",
+    "pc-lyra": "heuristic-tactical",
+  };
+  withSeats.config.seats = {
+    ...withSeats.config.party_driver,
+    "r1-ghoul-1": "heuristic-tactical",
+  };
+  const built = buildReplay(withSeats);
+  assert.equal(built.ok, true, built.errors.join("; "));
+  assert.equal(built.replay.meta.seats["pc-aldric"], "human");
+  const aldric = built.replay.meta.partySeats.find((s) => s.id === "pc-aldric");
+  assert.equal(aldric.controller, "human");
+  const formatted = formatPartySeats(built.replay.meta.partySeats);
+  assert.match(formatted, /^human: Aldric Vance · heuristic-tactical: /);
+  // Uniform non-human party returns empty string so legacy concise label stays intact.
+  assert.equal(formatPartySeats([{ id: "pc-1", name: "A", controller: "heuristic-tactical" }]), "");
 });

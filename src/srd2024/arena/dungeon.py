@@ -29,7 +29,7 @@ from srd2024.engine.combat import in_bounds, is_wall, validate_bounds, validate_
 from srd2024.engine.dice import DeterministicRNG
 from srd2024.engine.store import RulesStore, strip_prefix
 
-from .agents import AgentDriver
+from .agents import AgentDriver, scrub_trace_text
 from .runner import STATE_SHAPE_VERSION, _describe_driver_config, replay_match, run_match
 from .scenarios import (
     _SPEC_ALDRIC_L5,
@@ -55,6 +55,98 @@ DUNGEON_SCORE_WEIGHTS: dict[str, float] = {
 
 # Conditions that persist across rooms (unless cured); combat-duration conditions clear.
 _PERSISTENT_BETWEEN_ROOMS_CONDITIONS: frozenset[str] = frozenset({"poisoned"})
+
+# Top-level dungeon_trace subtrees skipped by scrub_dungeon_trace (#121, reusing #140 scrub_trace_text).
+# Individual rooms are scrubbed separately via scrub_trace_text() with its default TRACE_KEEP_TOP.
+_DUNGEON_SCRUB_KEEP_TOP: frozenset[str] = frozenset(
+    {"rooms", "rests", "final_party_state", "scorecard", "digest"}
+)
+
+
+def scrub_dungeon_trace(trace: dict[str, Any]) -> dict[str, Any]:
+    """Scrub free-text strings across a dungeon_trace and every embedded room using #140's scrubber."""
+    scrub_trace_text(trace, keep=_DUNGEON_SCRUB_KEEP_TOP)
+    for room in trace.get("rooms") or []:
+        if isinstance(room, dict):
+            scrub_trace_text(room)
+    return trace
+
+
+def _collapse_seat_controllers(
+    mapping: dict[str, str],
+    fallback: Any,
+) -> str | dict[str, str]:
+    """Return a single string when all seats share one controller, else the per-seat dict."""
+    if not mapping:
+        described = _describe_driver_config(fallback) if not isinstance(fallback, str) else fallback
+        return described if isinstance(described, (str, dict)) else str(described)
+    unique = set(mapping.values())
+    if len(unique) == 1:
+        return next(iter(unique))
+    return dict(mapping)
+
+
+def build_dungeon_seat_controllers(
+    compiled_dungeon: dict[str, Any],
+    rooms_traces: list[dict[str, Any]],
+    *,
+    fallback_party: Any = "heuristic-tactical",
+    fallback_enemy: Any = "heuristic-tactical",
+) -> tuple[str | dict[str, str], str | dict[str, str], dict[str, str]]:
+    """Derive top-level `party_driver`, `enemy_driver`, and per-seat `seats` map (#122)."""
+    party_ids = [str(p["id"]) for p in (compiled_dungeon.get("party") or []) if isinstance(p, dict) and p.get("id")]
+    party_seats: dict[str, str] = {}
+    enemy_seats: dict[str, str] = {}
+
+    fallback_party_desc = (
+        fallback_party if isinstance(fallback_party, (str, dict)) else _describe_driver_config(fallback_party)
+    )
+    fallback_enemy_desc = (
+        fallback_enemy if isinstance(fallback_enemy, (str, dict)) else _describe_driver_config(fallback_enemy)
+    )
+
+    for room in rooms_traces:
+        rcfg = room.get("config") or {}
+        r_party = rcfg.get("party_driver")
+        r_enemy = rcfg.get("enemy_driver")
+        r_meta = room.get("scenario") or {}
+        r_party_ids = list(r_meta.get("party_ids") or party_ids)
+        r_enemy_ids = list(r_meta.get("enemy_ids") or [])
+
+        if isinstance(r_party, dict):
+            for cid, ctrl in r_party.items():
+                party_seats.setdefault(str(cid), str(ctrl))
+        elif isinstance(r_party, str) and r_party:
+            for cid in r_party_ids:
+                party_seats.setdefault(str(cid), r_party)
+
+        if isinstance(r_enemy, dict):
+            for cid, ctrl in r_enemy.items():
+                enemy_seats.setdefault(str(cid), str(ctrl))
+        elif isinstance(r_enemy, str) and r_enemy:
+            for cid in r_enemy_ids:
+                enemy_seats.setdefault(str(cid), r_enemy)
+
+    # Ensure every compiled party PC has an entry even if 0 rooms ran or a PC died before later rooms.
+    for cid in party_ids:
+        if cid not in party_seats:
+            if isinstance(fallback_party_desc, dict):
+                party_seats[cid] = str(fallback_party_desc.get(cid, "heuristic-tactical"))
+            else:
+                party_seats[cid] = str(fallback_party_desc)
+
+    ordered_party_seats = {cid: party_seats[cid] for cid in party_ids if cid in party_seats}
+    for cid, ctrl in party_seats.items():
+        if cid not in ordered_party_seats:
+            ordered_party_seats[cid] = ctrl
+
+    seats: dict[str, str] = {}
+    seats.update(ordered_party_seats)
+    seats.update(enemy_seats)
+
+    party_driver = _collapse_seat_controllers(ordered_party_seats, fallback_party_desc)
+    enemy_driver = _collapse_seat_controllers(enemy_seats, fallback_enemy_desc)
+    return party_driver, enemy_driver, seats
 
 # ----------------------------------------------------------------------
 # Verified L5 Paladin Spec (`_SPEC_SEREN_L5`, M6-DUNGEON-SPEC §3.1)
@@ -1558,6 +1650,12 @@ def run_dungeon(
 
     winner = "party" if rooms_cleared == total_rooms else last_winner
     final_party_state = _format_final_party_state(party_carryover)
+    party_driver_cfg, enemy_driver_cfg, seats_cfg = build_dungeon_seat_controllers(
+        compiled,
+        rooms_traces,
+        fallback_party=party_driver,
+        fallback_enemy=enemy_driver,
+    )
 
     trace: dict[str, Any] = {
         "schema_version": DUNGEON_SCHEMA_VERSION,
@@ -1572,8 +1670,9 @@ def run_dungeon(
         },
         "config": {
             "seed": int(seed),
-            "party_driver": _describe_driver_config(party_driver),
-            "enemy_driver": _describe_driver_config(enemy_driver),
+            "party_driver": party_driver_cfg,
+            "enemy_driver": enemy_driver_cfg,
+            "seats": seats_cfg,
             "allow_short_rest": effective_allow_rest,
             "max_actions_per_turn": int(max_actions_per_turn),
             "max_retries_per_action": int(max_retries_per_action),
@@ -1585,6 +1684,7 @@ def run_dungeon(
         "rests": rests_records,
         "final_party_state": final_party_state,
     }
+    scrub_dungeon_trace(trace)
     trace["scorecard"] = score_dungeon(trace, rules)
     trace["digest"] = compute_dungeon_digest(trace)
     return trace
@@ -1777,6 +1877,9 @@ def replay_dungeon(
         "replay_status": "match" if deterministic_match else "mismatch",
         "dungeon_id": dungeon_id,
         "seed": seed,
+        "party_driver": copy.deepcopy(cfg.get("party_driver")),
+        "enemy_driver": copy.deepcopy(cfg.get("enemy_driver")),
+        "seats": copy.deepcopy(cfg.get("seats")) if isinstance(cfg.get("seats"), dict) else None,
         "deterministic_match": deterministic_match,
         "original_digest": original_digest,
         "replayed_digest": replayed_digest,
@@ -1952,6 +2055,12 @@ def run_interactive_dungeon(
 
     winner = "party" if rooms_cleared == total_rooms else last_winner
     final_party_state = _format_final_party_state(party_carryover)
+    party_driver_cfg, enemy_driver_cfg, seats_cfg = build_dungeon_seat_controllers(
+        compiled,
+        rooms_traces,
+        fallback_party=party_agent,
+        fallback_enemy=enemy_agent,
+    )
 
     trace: dict[str, Any] = {
         "schema_version": DUNGEON_SCHEMA_VERSION,
@@ -1966,8 +2075,9 @@ def run_interactive_dungeon(
         },
         "config": {
             "seed": int(seed),
-            "party_driver": str(party_agent),
-            "enemy_driver": str(enemy_agent),
+            "party_driver": party_driver_cfg,
+            "enemy_driver": enemy_driver_cfg,
+            "seats": seats_cfg,
             "allow_short_rest": effective_allow_rest,
             "max_actions_per_turn": int(max_actions_per_turn),
             "max_retries_per_action": int(max_retries_per_action),
@@ -1979,6 +2089,7 @@ def run_interactive_dungeon(
         "rests": rests_records,
         "final_party_state": final_party_state,
     }
+    scrub_dungeon_trace(trace)
     trace["scorecard"] = score_dungeon(trace, rules)
     trace["digest"] = compute_dungeon_digest(trace)
 
@@ -2026,6 +2137,48 @@ def render_dungeons_markdown(dungeons: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _format_driver_value(value: Any) -> str:
+    """Format a driver string or per-seat controller map cleanly for Markdown reports."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict) and value:
+        by_ctrl: dict[str, list[str]] = {}
+        for cid, ctrl in value.items():
+            by_ctrl.setdefault(str(ctrl), []).append(str(cid))
+        ordered = sorted(by_ctrl.items(), key=lambda kv: (0 if kv[0] == "human" else 1, kv[0]))
+        return "; ".join(f"{ctrl}: {', '.join(cids)}" for ctrl, cids in ordered)
+    return "unknown"
+
+
+def _format_seats_line(cfg: dict[str, Any], party_ids: list[str] | None = None) -> str | None:
+    """Render a compact per-seat controller breakdown for reports (#122)."""
+    seats = cfg.get("seats")
+    if not isinstance(seats, dict) or not seats:
+        p = cfg.get("party_driver")
+        e = cfg.get("enemy_driver")
+        if isinstance(p, dict) or isinstance(e, dict):
+            parts = []
+            if isinstance(p, dict):
+                parts.append(f"Party ({_format_driver_value(p)})")
+            if isinstance(e, dict):
+                parts.append(f"Enemies ({_format_driver_value(e)})")
+            return "; ".join(parts) if parts else None
+        return None
+    pids = set(party_ids or [])
+    party_map = {k: str(v) for k, v in seats.items() if (k in pids if pids else k.startswith("pc-"))}
+    enemy_map = {k: str(v) for k, v in seats.items() if k not in party_map}
+    parts: list[str] = []
+    if party_map:
+        parts.append(f"Party ({_format_driver_value(party_map)})")
+    if enemy_map:
+        unique_e = set(enemy_map.values())
+        if len(unique_e) == 1:
+            parts.append(f"Enemies ({next(iter(unique_e))})")
+        else:
+            parts.append(f"Enemies ({_format_driver_value(enemy_map)})")
+    return "; ".join(parts) if parts else None
+
+
 def render_dungeon_markdown(dungeon_trace: dict[str, Any]) -> str:
     """Render a `dungeon_trace` (`schema_version: '5'`) as a structured Markdown report."""
     d_meta = dungeon_trace.get("dungeon") or {}
@@ -2034,6 +2187,8 @@ def render_dungeon_markdown(dungeon_trace: dict[str, Any]) -> str:
     rooms = dungeon_trace.get("rooms") or []
     rests = dungeon_trace.get("rests") or []
     final_party = dungeon_trace.get("final_party_state") or {}
+    party_ids = list(final_party.keys())
+    seats_line = _format_seats_line(cfg, party_ids)
 
     lines: list[str] = [
         f"# Dungeon Report: {d_meta.get('name', d_meta.get('id', 'Dungeon'))}",
@@ -2041,8 +2196,13 @@ def render_dungeon_markdown(dungeon_trace: dict[str, Any]) -> str:
         f"- **Dungeon ID:** `{d_meta.get('id', '')}` (Tier {d_meta.get('tier', 2)}, L{d_meta.get('party_level', 5)})",
         f"- **Outcome:** **{str(dungeon_trace.get('winner', '')).upper()}** "
         f"({dungeon_trace.get('rooms_cleared', 0)}/{dungeon_trace.get('total_rooms', len(rooms))} rooms cleared)",
-        f"- **Drivers:** Party `{cfg.get('party_driver', '')}` vs. Enemy `{cfg.get('enemy_driver', '')}` "
+        f"- **Drivers:** Party `{_format_driver_value(cfg.get('party_driver', ''))}` vs. "
+        f"Enemy `{_format_driver_value(cfg.get('enemy_driver', ''))}` "
         f"| **Seed:** `{cfg.get('seed', 0)}` | **Short Rests:** {'Enabled' if cfg.get('allow_short_rest', True) else 'Disabled'}",
+    ]
+    if seats_line:
+        lines.append(f"- **Seats:** {seats_line}")
+    lines.extend([
         f"- **Digest:** `{str(dungeon_trace.get('digest', ''))[:16]}...`",
         "",
         "## 5-Dimension Dungeon Scorecard",
@@ -2060,7 +2220,7 @@ def render_dungeon_markdown(dungeon_trace: dict[str, Any]) -> str:
         "",
         "| Room | Winner | Rounds | Room Composite | Digest |",
         "|---|---|---:|---:|---|",
-    ]
+    ])
     for idx, rm in enumerate(rooms, start=1):
         r_meta = rm.get("scenario") or {}
         r_sc = rm.get("scorecard") or {}
@@ -2140,11 +2300,27 @@ def render_dungeon_replay_markdown(result: dict[str, Any]) -> str:
         f"# Dungeon Replay Verification: {verdict}",
         "",
         f"- **Dungeon ID:** `{result.get('dungeon_id', '')}` | **Seed:** `{result.get('seed', 0)}`",
+    ]
+    if result.get("party_driver") is not None or result.get("enemy_driver") is not None:
+        lines.append(
+            f"- **Drivers:** Party `{_format_driver_value(result.get('party_driver'))}` vs. "
+            f"Enemy `{_format_driver_value(result.get('enemy_driver'))}`"
+        )
+    seats_line = _format_seats_line(
+        {
+            "party_driver": result.get("party_driver"),
+            "enemy_driver": result.get("enemy_driver"),
+            "seats": result.get("seats"),
+        }
+    )
+    if seats_line:
+        lines.append(f"- **Seats:** {seats_line}")
+    lines.extend([
         f"- **Original Digest:** `{result.get('original_digest', '')}`",
         f"- **Replayed Digest:** `{result.get('replayed_digest', '')}`",
         f"- **Rooms Verified:** {len(result.get('room_results') or [])} "
         f"| **Short Rests Verified:** {len(result.get('rest_matches') or [])}",
-    ]
+    ])
     diffs = result.get("diffs") or []
     if diffs:
         lines.extend(["", "## Diffs", ""])
@@ -2159,6 +2335,7 @@ __all__ = [
     "DUNGEON_SCORE_WEIGHTS",
     "_SPEC_SEREN_L5",
     "auto_short_rest_plan",
+    "build_dungeon_seat_controllers",
     "build_room_scenario",
     "compute_dungeon_digest",
     "extract_party_carryover",
@@ -2173,4 +2350,5 @@ __all__ = [
     "run_dungeon",
     "run_interactive_dungeon",
     "score_dungeon",
+    "scrub_dungeon_trace",
 ]
