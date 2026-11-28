@@ -56,6 +56,8 @@ export function validateState(raw) {
   if (!STATUSES.has(raw.status)) return fail(`Unknown session status ${JSON.stringify(String(raw.status)).slice(0, 40)}.`);
   if (!isObj(raw.features) || !["nl", "save", "out_trace", "resume"].every((k) => typeof raw.features[k] === "boolean")) {
     errors.push("features is malformed.");
+  } else if ("restart" in raw.features && typeof raw.features.restart !== "boolean") {
+    errors.push("features.restart must be a boolean.");
   }
   if (!Array.isArray(raw.log) || !raw.log.every((l) => isObj(l) && isInt(l.seq) && isStr(l.text))) errors.push("log is malformed.");
   if (!isInt(raw.log_next)) errors.push("log_next must be an integer.");
@@ -426,6 +428,47 @@ export function statusText(state) {
     default:
       return "Session error";
   }
+}
+
+/**
+ * Pure model for the unified finish screen on `bin/srd-web` (#134 Scope 2).
+ * Returns null unless the session is finished. Otherwise returns summary copy
+ * and the exact three unified actions: Export trace, Replay, and Play again.
+ * @param {object | null} state
+ */
+export function finishActions(state) {
+  if (!state || state.status !== "finished") return null;
+  const r = isObj(state.result) ? state.result : null;
+  const isDungeon = r != null && isInt(r.rooms_cleared) && isInt(r.total_rooms);
+  const winner = r && isStr(r.winner) ? r.winner : "unknown";
+  const title = isDungeon
+    ? `Dungeon finished · ${winner} wins (${r.rooms_cleared}/${r.total_rooms} rooms cleared)`
+    : `Match finished · ${winner} wins`;
+  const parts = [];
+  if (r && isInt(r.rounds)) parts.push(`${r.rounds} ${r.rounds === 1 ? "round" : "rounds"}`);
+  if (r && isInt(r.actions)) parts.push(`${r.actions} ${r.actions === 1 ? "action" : "actions"}`);
+  if (r && typeof r.composite_score === "number" && Number.isFinite(r.composite_score)) {
+    parts.push(`Score ${r.composite_score}`);
+  }
+  if (state.trace_written) parts.push("Trace written (--out-trace)");
+  const canRestart = !(state.features && state.features.restart === false);
+  return {
+    title,
+    summary: parts.join(" · "),
+    actions: [
+      { id: "export", label: "Export trace", enabled: true },
+      { id: "replay", label: "Replay", enabled: true },
+      { id: "play_again", label: "Play again", enabled: canRestart },
+    ],
+  };
+}
+
+/**
+ * True when the tabletop URL hash points at the local `#/replay` view.
+ * @param {string} hash
+ */
+export function isReplayHash(hash) {
+  return String(hash || "").replace(/\/+$/, "") === "#/replay";
 }
 
 /** Stable identifier for the active human turn (`"<round>:<actor_id>"`), or null if no view. */
