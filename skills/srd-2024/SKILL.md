@@ -177,6 +177,7 @@ Both `bin/srd-arena <subcommand>` and `bin/srd arena <subcommand>` expose identi
 
   Healing at full HP, duplicate buffs, a bare Action Surge, and talk on idle turns earn nothing.
 - Save any match transcript via `--out-trace <path>` and verify deterministic replay via `bin/srd-arena replay <trace.json>` (dungeons: `--out-trace` on `dungeon`, then `dungeon-replay`). **Judge it by `deterministic_match` (and exit code 0), not by `status` or the digests:** a replay that diverges still reports `"status": "ok"`, and the two digests can match for a tampered trace. Only `deterministic_match: false` (exit 1, plus a `diffs` list naming the action) catches the difference.
+- **Per-turn intent cap:** a turn takes at most `max_actions_per_turn` intents (default 6) before an automatic `end_turn`. Since #117, accepted `move` intents don't count toward it (the trace's `config.action_cap_counts_moves` is `false`). Moves are bounded separately by `MAX_MOVE_SEGMENTS_PER_TURN` (12), so two moves plus Extra Attack plus Action Surge fit in one turn. A trace without the key (recorded before #117) replays with the old rule, where every intent counts.
 - **Paid benches are capped, and the cap fails closed.**
   - `bench --budget-usd N` needs `--budget-ledger PATH`. Create the ledger once with `--budget-ledger-init`, and share it across parallel benches.
   - Every paid match reserves its per-match limit (`--budget-match-usd`, else a per-model default) before it starts: the contender's limit, plus the enemy's if `--enemy-agent` is a paid LLM.
@@ -218,6 +219,7 @@ Stage 4 extends the 5e 2024 (SRD 5.2) pack with interactive human-in-the-loop ta
   - With no scenario (or with `--builder`) it opens the **Custom Builder**: a party of up to 6 PCs from 12 class presets at L1–10, or custom specs; up to 18 combatants from the 341-monster catalog; parametric maps; and 2024 XP budget feedback.
   - Builder games allow only offline AI drivers (`heuristic-tactical`, `greedy`, `random`) for the other seats.
   - On a party seat, a party card or token opens a read-only character sheet (`GET /api/sheet?id=<pc>`); the Short Rest screen shows each PC's resources and the expected Hit Dice healing; number keys pick Legal Actions rows. A DM seat gets no party sheets (403).
+  - When a match or multi-room dungeon finishes, the finish panel offers three unified actions: **Export trace** (`GET /api/trace`), **Replay** (opens the finished trace directly in the shared `#/replay` viewer), and **Play again** (`POST /api/restart`, re-running the same launch scenario or dungeon cleanly).
 - **Deterministic Simulation Testing (`bin/srd-dst`):** Runs seeded stateful fuzzing across scenarios and adversarial intents, checking universal 5e 2024 invariants after every `step()` (HP/slot bounds, concentration/condition rules, occupancy, immutability, RNG monotonicity, and 100% seed determinism).
 - **AST Mutation Testing (`bin/srd-mutate`):** Runs isolated, non-destructive AST mutation campaigns against `src/srd2024/engine/{dice,character,combat}.py` to measure test suite fault-detection strength without modifying repository files.
 

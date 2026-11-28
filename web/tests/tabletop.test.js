@@ -7,7 +7,9 @@ import {
   boardModel,
   clickAction,
   downloadName,
+  finishActions,
   groupMenu,
+  isReplayHash,
   itemsTargeting,
   logKind,
   menuBody,
@@ -339,7 +341,59 @@ test("the tabletop is plain modules with no HTML injection or inline styles, and
   assert.match(ui, /Authorization: `Bearer \$\{token\}`/);
   assert.match(ui, /history\.replaceState/);
   assert.match(ui, /from "\.\.\/lib\/board-view\.js"/);
+  assert.match(ui, /from "\.\.\/lib\/replay-view\.js"/);
+  assert.match(ui, /\/api\/restart/);
+  assert.match(ui, /#\/replay/);
   const sites = readFileSync(new URL("../../scripts/site_files.py", import.meta.url), "utf8");
   assert.doesNotMatch(sites, /tabletop/);
   assert.doesNotMatch(sites, /"web\/\*\*|"web\/\*"/);
+});
+
+test("unified finish-screen actions model works for single encounters and multi-room dungeons (#134)", () => {
+  assert.equal(finishActions(null), null);
+  assert.equal(finishActions(state({ status: "awaiting_input" })), null);
+  assert.equal(finishActions(state({ status: "short_rest", decision: null, menu: [] })), null);
+  assert.equal(validateState(state({ features: { nl: false, save: true, out_trace: false, resume: false, restart: true } })).ok, true);
+  assert.equal(validateState(state({ features: { nl: false, save: true, out_trace: false, resume: false, restart: "yes" } })).ok, false);
+
+  const enc = finishActions(state({
+    status: "finished",
+    decision: null,
+    menu: [],
+    features: { nl: false, save: false, out_trace: false, resume: false, restart: true },
+    result: { winner: "party", rounds: 3, actions: 24, composite_score: 91.5 },
+  }));
+  assert.match(enc.title, /^Match finished · party wins$/);
+  assert.equal(enc.summary, "3 rounds · 24 actions · Score 91.5");
+  assert.deepEqual(enc.actions, [
+    { id: "export", label: "Export trace", enabled: true },
+    { id: "replay", label: "Replay", enabled: true },
+    { id: "play_again", label: "Play again", enabled: true },
+  ]);
+
+  const dung = finishActions(state({
+    status: "finished",
+    decision: null,
+    menu: [],
+    trace_written: true,
+    features: { nl: false, save: false, out_trace: true, resume: false, restart: true },
+    result: { winner: "party", rounds: 7, actions: 119, rooms_cleared: 3, total_rooms: 3, composite_score: 91.06 },
+  }));
+  assert.equal(dung.title, "Dungeon finished · party wins (3/3 rooms cleared)");
+  assert.equal(dung.summary, "7 rounds · 119 actions · Score 91.06 · Trace written (--out-trace)");
+  assert.deepEqual(dung.actions.map((a) => a.id), ["export", "replay", "play_again"]);
+
+  const noRestart = finishActions(state({
+    status: "finished",
+    decision: null,
+    menu: [],
+    features: { nl: false, save: false, out_trace: false, resume: false, restart: false },
+    result: { winner: "enemy", rounds: 2, actions: 10 },
+  }));
+  assert.equal(noRestart.actions.find((a) => a.id === "play_again").enabled, false);
+
+  assert.equal(isReplayHash("#/replay"), true);
+  assert.equal(isReplayHash("#/replay/"), true);
+  assert.equal(isReplayHash(""), false);
+  assert.equal(isReplayHash("#token=abc"), false);
 });

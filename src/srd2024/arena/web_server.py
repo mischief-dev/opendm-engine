@@ -82,6 +82,9 @@ STATIC_FILES: dict[str, str] = {
     "/styles.css": "styles.css",
     "/lib/board-view.js": "lib/board-view.js",
     "/lib/replay-model.js": "lib/replay-model.js",
+    "/lib/replay-player.js": "lib/replay-player.js",
+    "/lib/replay-view.js": "lib/replay-view.js",
+    "/lib/router.js": "lib/router.js",
     "/lib/attribution.js": "lib/attribution.js",
 }
 _MIME = {
@@ -511,6 +514,7 @@ class TabletopSession:
         self.notice: str | None = None
         self.pause_reason: str | None = None
         self.trace_written = False
+        self._trace_owned_by_launch = False
         self.checkpoint_written = False
         self._resume_from: Path | None = config.resume_path
         self._scenario_name = "Custom Builder" if config.builder_mode else ""
@@ -914,13 +918,14 @@ class TabletopSession:
         if path is None:
             return None
         try:
-            if path.exists() and not self.config.force:
+            if path.exists() and not (self.config.force or self._trace_owned_by_launch):
                 raise FileExistsError(f"Refusing to overwrite '{path}'. Pass --force to replace it.")
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(transcript, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         except OSError as exc:
             return f"Trace not written: {exc}. Use Export to download it."
         self.trace_written = True
+        self._trace_owned_by_launch = True
         self._output(f"[Trace written to {path}]")
         return None
 
@@ -936,6 +941,44 @@ class TabletopSession:
             self.status = "running"
             self.pause_reason = None
             self.notice = None
+            self._thread = threading.Thread(target=self._run, name="srd-web-session", daemon=True)
+            self._thread.start()
+            self._wait_quiet(wait_s)
+            return self.snapshot(since=mark)
+
+    def restart(self, wait_s: float = DEFAULT_WAIT_S) -> dict[str, Any]:
+        """Start a fresh run of the current scenario or dungeon after finish/pause/error."""
+        with self._cv:
+            if self.status not in ("finished", "paused", "error"):
+                raise ApiError(409, f"The session is {self.status}; finish or quit before playing again.")
+            if self.config.scenario is None and self.config.dungeon is None and self.config.resume_path is None:
+                raise ApiError(409, "No scenario or dungeon is configured to play again.")
+            prev_thread = self._thread
+        if prev_thread is not None and prev_thread.is_alive():
+            prev_thread.join(timeout=2.0)
+        with self._cv:
+            if self.status not in ("finished", "paused", "error"):
+                raise ApiError(409, f"The session is {self.status}; finish or quit before playing again.")
+            self._resume_from = (
+                None
+                if (self.config.scenario is not None or self.config.dungeon is not None)
+                else self.config.resume_path
+            )
+            self._abort = False
+            self._pending = None
+            self._pending_rest = None
+            self._last_rest_record = None
+            self.dungeon_progress = None
+            self.transcript = None
+            self.error = None
+            self.notice = None
+            self.pause_reason = None
+            self.trace_written = False
+            self.checkpoint_written = False
+            self._view = None
+            self._menu = []
+            mark = self._log_seq
+            self.status = "running"
             self._thread = threading.Thread(target=self._run, name="srd-web-session", daemon=True)
             self._thread.start()
             self._wait_quiet(wait_s)
@@ -1079,6 +1122,12 @@ class TabletopSession:
                     "save": self.config.save_path is not None,
                     "out_trace": self.config.out_trace is not None,
                     "resume": self.status == "paused" and self.checkpoint_written,
+                    "restart": self.status in ("finished", "paused", "error")
+                    and (
+                        self.config.scenario is not None
+                        or self.config.dungeon is not None
+                        or self.config.resume_path is not None
+                    ),
                 },
                 "decision": self._decision_id if live else None,
                 "view": copy.deepcopy(self._view),
@@ -1512,6 +1561,11 @@ class _Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, "start takes no fields; scenario, seat, seed and agents come from the command line.")
             self._json(200, {"ok": True, "error": None, "state": session.start()})
             return
+        if path == "/api/restart":
+            if set(body) - {"decision"}:
+                raise ApiError(400, "restart takes no fields; scenario, seat, seed and agents stay fixed.")
+            self._json(200, {"ok": True, "error": None, "state": session.restart()})
+            return
         if path == "/api/action":
             decision_id, menu, view = session.current_menu()
             line = action_to_line(body, menu, view)
@@ -1542,9 +1596,9 @@ class _Handler(BaseHTTPRequestHandler):
         raise ApiError(404, "Not found.")  # pragma: no cover
 
 
-_GET_API_PATHS = {"/api/state", "/api/trace", "/api/builder/catalog", "/api/builder/monsters"}
+_GET_API_PATHS = {"/api/state", "/api/trace", "/api/sheet", "/api/builder/catalog", "/api/builder/monsters"}
 _BUILDER_POST_PATHS = {"/api/builder/validate-pc", "/api/builder/budget", "/api/builder/launch"}
-_API_PATHS = {"/api/start", "/api/action", "/api/nl", "/api/save", "/api/quit", "/api/short-rest", *_BUILDER_POST_PATHS}
+_API_PATHS = {"/api/start", "/api/restart", "/api/action", "/api/nl", "/api/save", "/api/quit", "/api/short-rest", *_BUILDER_POST_PATHS}
 _ALL_API_PATHS = _GET_API_PATHS | _API_PATHS
 
 
