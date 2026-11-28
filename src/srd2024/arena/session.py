@@ -77,6 +77,20 @@ def _is_driver_instance(obj: Any) -> bool:
     return callable(getattr(obj, "decide", None)) and hasattr(obj, "name")
 
 
+def _scrub_rejected_rows(rows: Any) -> list[dict[str, Any]]:
+    """Redact secret-looking text in drained `rejected_inputs` rows, whatever driver produced them."""
+    out: list[dict[str, Any]] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        clean = dict(row)
+        for key in ("input", "reason"):
+            if isinstance(clean.get(key), str):
+                clean[key] = scrub_secrets(clean[key])
+        out.append(clean)
+    return out
+
+
 def _serialize_driver_spec(spec: Any) -> Any:
     if isinstance(spec, (str, dict)):
         return copy.deepcopy(spec)
@@ -633,7 +647,7 @@ def run_interactive_session(
                     finally:
                         drain_fn = getattr(driver, "drain_rejected_inputs", None)
                         if callable(drain_fn):
-                            rejected_inputs.extend(drain_fn())
+                            rejected_inputs.extend(_scrub_rejected_rows(drain_fn()))
                     raw_intent = getattr(decision, "intent", None)
                     if not isinstance(raw_intent, dict) or not raw_intent.get("type"):
                         raise ValueError("Driver decision intent must be a dict with a non-empty 'type'.")
