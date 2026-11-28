@@ -38,9 +38,10 @@ jobs:
         run: echo "d5432491790141da046b1197353705db03264f40b5727f3b4b591f5aba193e30  web/vendor/markdown-it/markdown-it.esm.min.mjs" | sha256sum -c -
 
   gitleaks:
-    # Full-history scan when this workflow runs for a push to main.
-    # Pull requests use the same checkout and command over the history
-    # GitHub fetched for that event.
+    # Push to main: scan main's full history (`--log-opts=HEAD`).
+    # Pull request: scan only the PR's commits (`base..head`).
+    # Not gitleaks' default `--all`: with fetch-depth 0 that scans every
+    # fetched branch, so one branch's finding failed every PR (#135/#136).
     if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
@@ -60,6 +61,17 @@ jobs:
           install -m 0755 gitleaks "$RUNNER_TEMP/gitleaks"
           "$RUNNER_TEMP/gitleaks" version
 
-      - name: Scan the whole git history
+      - name: Scan the git history in scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          "$RUNNER_TEMP/gitleaks" git . --verbose --redact
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            log_opts="$BASE_SHA..$HEAD_SHA"
+          else
+            log_opts="HEAD"
+          fi
+          echo "gitleaks log-opts: $log_opts"
+          "$RUNNER_TEMP/gitleaks" git . --verbose --redact --log-opts="$log_opts"

@@ -37,6 +37,7 @@ from srd2024.engine.combat import (
 from srd2024.engine.store import RulesStore, strip_prefix
 
 from .agents import (
+    scrub_secrets,
     _FENCE_RE,
     _MAX_DECISION_TEXT,
     AgentDecision,
@@ -1636,11 +1637,12 @@ class HumanDriver:
         *,
         nl: bool = False,
     ) -> None:
+        # Scrubbed like `player_input` (#111): a key pasted at the prompt must not land in a shared trace.
         row: dict[str, Any] = {
             "round": observation.get("round"),
             "actor_id": actor_id,
-            "input": text,
-            "reason": reason,
+            "input": scrub_secrets(text),
+            "reason": scrub_secrets(reason),
         }
         if nl and self._nl_driver is not None:
             row["nl_driver"] = self._nl_driver.name
@@ -1797,14 +1799,14 @@ class HumanDriver:
                         nl=True,
                     )
                     self._output_fn(
-                        f"Natural-language translation failed: {exc}. "
+                        f"Natural-language translation failed: {scrub_secrets(str(exc))}. "
                         f"Try rephrasing or pick a menu option (1-{len(menu)})."
                     )
                     continue
                 if isinstance(nl_dec, NLClarification):
                     # No action: the line wasn't an order, was ambiguous, or asked for something impossible.
                     self._record_rejected(observation, actor_id, text, f"No action taken: {nl_dec.message}", nl=True)
-                    self._output_fn(f"[NL] No action taken. {nl_dec.message}")
+                    self._output_fn(f"[NL] No action taken. {scrub_secrets(nl_dec.message)}")
                     continue
                 self._output_fn(
                     f"[NL -> Intent] {json.dumps(nl_dec.intent, separators=(',', ':'))}"
