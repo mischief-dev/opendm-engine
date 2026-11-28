@@ -24,7 +24,7 @@
     {
       "schema_version": "4",
       "engine_version": "0.4.0",
-      "rules_digest": "63f344b26db8669979c862b7506db792961b8c0f52fae7844946ef112a9a2966",
+      "rules_digest": "14feab13209995a0e7862dc600f808c7161408984202a853a4e8944ddc1ba2d6",
       "state_shape_version": 3,
       "dataset_id": "srd-2024-5.2",
       "scenario": {
@@ -5984,7 +5984,7 @@
     {
       "schema_version": "4",
       "engine_version": "0.4.0",
-      "rules_digest": "63f344b26db8669979c862b7506db792961b8c0f52fae7844946ef112a9a2966",
+      "rules_digest": "14feab13209995a0e7862dc600f808c7161408984202a853a4e8944ddc1ba2d6",
       "state_shape_version": 3,
       "dataset_id": "srd-2024-5.2",
       "scenario": {
@@ -12263,7 +12263,7 @@
     {
       "schema_version": "4",
       "engine_version": "0.4.0",
-      "rules_digest": "63f344b26db8669979c862b7506db792961b8c0f52fae7844946ef112a9a2966",
+      "rules_digest": "14feab13209995a0e7862dc600f808c7161408984202a853a4e8944ddc1ba2d6",
       "state_shape_version": 3,
       "dataset_id": "srd-2024-5.2",
       "scenario": {
@@ -13486,13 +13486,14 @@
               {
                 "attack_bonus": 6,
                 "attack_kind": "melee",
+                "charge_rider": true,
                 "conditions_applied": [
                   {
                     "condition": "prone",
                     "duration": "indefinite",
                     "max_target_size": "Large",
                     "repeat_save_ability": null,
-                    "trigger": "on_hit"
+                    "trigger": "on_charge"
                   }
                 ],
                 "damage_parts": [
@@ -13502,7 +13503,7 @@
                     "type": "piercing"
                   },
                   {
-                    "conditional": null,
+                    "conditional": "charge",
                     "dice": "3d6",
                     "type": "piercing"
                   }
@@ -14100,7 +14101,7 @@
         "active_index": 5,
         "rng": {
           "seed": 2042,
-          "draw_index": 140
+          "draw_index": 126
         },
         "pending_reroll": null,
         "combatants": {
@@ -14321,13 +14322,13 @@
               "x": 5,
               "y": 15
             },
-            "hp": 21,
+            "hp": 19,
             "hp_max": 38,
             "temp_hp": 0,
             "ac": 16,
             "wearing_armor": true,
             "speed_ft": 30,
-            "movement_remaining_ft": 15,
+            "movement_remaining_ft": 30,
             "initiative_bonus": 7,
             "abilities": {
               "str": 8,
@@ -14511,8 +14512,8 @@
             "level": 5,
             "size": "Medium",
             "position": {
-              "x": 25,
-              "y": 15
+              "x": 30,
+              "y": 10
             },
             "hp": 44,
             "hp_max": 44,
@@ -14793,7 +14794,7 @@
             ],
             "turn_resources": {
               "action": false,
-              "bonus_action": false,
+              "bonus_action": true,
               "reaction": true,
               "attacks_remaining": 0,
               "cleave_used": false,
@@ -15276,7 +15277,7 @@
             "ac": 14,
             "wearing_armor": false,
             "speed_ft": 40,
-            "movement_remaining_ft": 30,
+            "movement_remaining_ft": 40,
             "initiative_bonus": 0,
             "abilities": {
               "str": 18,
@@ -15310,18 +15311,7 @@
             "conditions": [],
             "exhaustion_level": 0,
             "concentration": null,
-            "active_effects": [
-              {
-                "id": "slow-8",
-                "kind": "slow",
-                "source_id": "pc-seren",
-                "target_id": "r3-minotaur-1",
-                "value": 10,
-                "expires": "start_of_source_next_turn",
-                "created_round": 2,
-                "concentration_spell": null
-              }
-            ],
+            "active_effects": [],
             "heroic_inspiration": false,
             "extra_attacks": 1,
             "feats": [],
@@ -15373,13 +15363,14 @@
               {
                 "attack_bonus": 6,
                 "attack_kind": "melee",
+                "charge_rider": true,
                 "conditions_applied": [
                   {
                     "condition": "prone",
                     "duration": "indefinite",
                     "max_target_size": "Large",
                     "repeat_save_ability": null,
-                    "trigger": "on_hit"
+                    "trigger": "on_charge"
                   }
                 ],
                 "damage_parts": [
@@ -15389,7 +15380,7 @@
                     "type": "piercing"
                   },
                   {
-                    "conditional": null,
+                    "conditional": "charge",
                     "dice": "3d6",
                     "type": "piercing"
                   }
@@ -16871,12 +16862,12 @@
           "intent": {
             "type": "attack",
             "actor_id": "r3-minotaur-1",
-            "action": "Gore",
+            "action": "Abyssal Glaive",
             "target_ids": [
               "pc-kaelen"
             ]
           },
-          "rationale": "Attacking Kaelen Whisper in melee with Gore.",
+          "rationale": "Attacking Kaelen Whisper in melee with Abyssal Glaive.",
           "table_talk": null,
           "events": [
             {
@@ -16884,7 +16875,7 @@
               "type": "attack_roll",
               "actor_id": "r3-minotaur-1",
               "target_id": "pc-kaelen",
-              "action": "Gore",
+              "action": "Abyssal Glaive",
               "mode": "normal",
               "advantage_sources": [],
               "disadvantage_sources": [],
@@ -16913,7 +16904,7 @@
             "resource_changes": []
           },
           "narrative_hooks": [
-            "Vault Minotaur misses Kaelen Whisper with Gore (7 vs AC 16)."
+            "Vault Minotaur misses Kaelen Whisper with Abyssal Glaive (7 vs AC 16)."
           ],
           "usage": {}
         },
@@ -18484,12 +18475,12 @@
           "intent": {
             "type": "attack",
             "actor_id": "r3-minotaur-1",
-            "action": "Gore",
+            "action": "Abyssal Glaive",
             "target_ids": [
               "pc-kaelen"
             ]
           },
-          "rationale": "Attacking Kaelen Whisper in melee with Gore.",
+          "rationale": "Attacking Kaelen Whisper in melee with Abyssal Glaive.",
           "table_talk": null,
           "events": [
             {
@@ -18497,7 +18488,7 @@
               "type": "attack_roll",
               "actor_id": "r3-minotaur-1",
               "target_id": "pc-kaelen",
-              "action": "Gore",
+              "action": "Abyssal Glaive",
               "mode": "normal",
               "advantage_sources": [],
               "disadvantage_sources": [],
@@ -18522,21 +18513,21 @@
               "target_id": "pc-kaelen",
               "breakdown": [
                 {
-                  "type": "piercing",
-                  "raw": 29,
-                  "effective": 29,
+                  "type": "slashing",
+                  "raw": 7,
+                  "effective": 7,
                   "modifier": "normal"
                 },
                 {
-                  "type": "piercing",
-                  "raw": 18,
-                  "effective": 18,
+                  "type": "necrotic",
+                  "raw": 17,
+                  "effective": 17,
                   "modifier": "normal"
                 }
               ],
-              "total_damage": 47,
+              "total_damage": 24,
               "temp_hp_absorbed": 0,
-              "hp_damage": 47,
+              "hp_damage": 24,
               "hp_before": 23,
               "hp_after": 0
             },
@@ -18586,7 +18577,7 @@
             "resource_changes": []
           },
           "narrative_hooks": [
-            "Vault Minotaur hits Kaelen Whisper with Gore (CRITICAL HIT!) (26 vs AC 16) for 47 damage.",
+            "Vault Minotaur hits Kaelen Whisper with Abyssal Glaive (CRITICAL HIT!) (26 vs AC 16) for 24 damage.",
             "Kaelen Whisper drops to 0 HP and falls Unconscious and Prone."
           ],
           "usage": {}
@@ -18897,6 +18888,81 @@
               "spell": "scorching-ray",
               "mode": "normal",
               "rolls": [
+                8
+              ],
+              "chosen": 8,
+              "attack_bonus": 7,
+              "exhaustion_penalty": 0,
+              "bonus_dice": [
+                {
+                  "kind": "bless",
+                  "dice": "1d4",
+                  "rolls": [
+                    1
+                  ],
+                  "delta": 1
+                }
+              ],
+              "total": 16,
+              "target_ac": 11,
+              "hit": true,
+              "crit": false
+            },
+            {
+              "seq": 3,
+              "type": "damage_applied",
+              "source_id": "pc-lyra",
+              "target_id": "r3-mummy-1",
+              "breakdown": [
+                {
+                  "type": "fire",
+                  "raw": 5,
+                  "effective": 10,
+                  "modifier": "vulnerable"
+                }
+              ],
+              "total_damage": 10,
+              "temp_hp_absorbed": 0,
+              "hp_damage": 10,
+              "hp_before": 36,
+              "hp_after": 26
+            },
+            {
+              "seq": 4,
+              "type": "spell_attack_roll",
+              "actor_id": "pc-lyra",
+              "target_id": "r3-mummy-1",
+              "spell": "scorching-ray",
+              "mode": "normal",
+              "rolls": [
+                1
+              ],
+              "chosen": 1,
+              "attack_bonus": 7,
+              "exhaustion_penalty": 0,
+              "bonus_dice": [
+                {
+                  "kind": "bless",
+                  "dice": "1d4",
+                  "rolls": [
+                    1
+                  ],
+                  "delta": 1
+                }
+              ],
+              "total": 9,
+              "target_ac": 11,
+              "hit": false,
+              "crit": false
+            },
+            {
+              "seq": 5,
+              "type": "spell_attack_roll",
+              "actor_id": "pc-lyra",
+              "target_id": "r3-mummy-1",
+              "spell": "scorching-ray",
+              "mode": "normal",
+              "rolls": [
                 13
               ],
               "chosen": 13,
@@ -18918,101 +18984,7 @@
               "crit": false
             },
             {
-              "seq": 3,
-              "type": "damage_applied",
-              "source_id": "pc-lyra",
-              "target_id": "r3-mummy-1",
-              "breakdown": [
-                {
-                  "type": "fire",
-                  "raw": 8,
-                  "effective": 16,
-                  "modifier": "vulnerable"
-                }
-              ],
-              "total_damage": 16,
-              "temp_hp_absorbed": 0,
-              "hp_damage": 16,
-              "hp_before": 36,
-              "hp_after": 20
-            },
-            {
-              "seq": 4,
-              "type": "spell_attack_roll",
-              "actor_id": "pc-lyra",
-              "target_id": "r3-mummy-1",
-              "spell": "scorching-ray",
-              "mode": "normal",
-              "rolls": [
-                17
-              ],
-              "chosen": 17,
-              "attack_bonus": 7,
-              "exhaustion_penalty": 0,
-              "bonus_dice": [
-                {
-                  "kind": "bless",
-                  "dice": "1d4",
-                  "rolls": [
-                    1
-                  ],
-                  "delta": 1
-                }
-              ],
-              "total": 25,
-              "target_ac": 11,
-              "hit": true,
-              "crit": false
-            },
-            {
-              "seq": 5,
-              "type": "damage_applied",
-              "source_id": "pc-lyra",
-              "target_id": "r3-mummy-1",
-              "breakdown": [
-                {
-                  "type": "fire",
-                  "raw": 3,
-                  "effective": 6,
-                  "modifier": "vulnerable"
-                }
-              ],
-              "total_damage": 6,
-              "temp_hp_absorbed": 0,
-              "hp_damage": 6,
-              "hp_before": 20,
-              "hp_after": 14
-            },
-            {
               "seq": 6,
-              "type": "spell_attack_roll",
-              "actor_id": "pc-lyra",
-              "target_id": "r3-mummy-1",
-              "spell": "scorching-ray",
-              "mode": "normal",
-              "rolls": [
-                19
-              ],
-              "chosen": 19,
-              "attack_bonus": 7,
-              "exhaustion_penalty": 0,
-              "bonus_dice": [
-                {
-                  "kind": "bless",
-                  "dice": "1d4",
-                  "rolls": [
-                    3
-                  ],
-                  "delta": 3
-                }
-              ],
-              "total": 29,
-              "target_ac": 11,
-              "hit": true,
-              "crit": false
-            },
-            {
-              "seq": 7,
               "type": "damage_applied",
               "source_id": "pc-lyra",
               "target_id": "r3-mummy-1",
@@ -19027,13 +18999,8 @@
               "total_damage": 16,
               "temp_hp_absorbed": 0,
               "hp_damage": 16,
-              "hp_before": 14,
-              "hp_after": 0
-            },
-            {
-              "seq": 8,
-              "type": "combatant_defeated",
-              "combatant_id": "r3-mummy-1"
+              "hp_before": 26,
+              "hp_after": 10
             }
           ],
           "state_diff": {
@@ -19041,8 +19008,8 @@
               {
                 "id": "r3-mummy-1",
                 "before": 36,
-                "after": 0,
-                "delta": -36
+                "after": 10,
+                "delta": -26
               }
             ],
             "condition_changes": [],
@@ -19060,10 +19027,9 @@
             "resource_changes": []
           },
           "narrative_hooks": [
-            "Lyra Starweave hits Sanctum Mummy with Scorching Ray (21 vs AC 11) for 16 fire damage.",
-            "Lyra Starweave hits Sanctum Mummy with Scorching Ray (25 vs AC 11) for 6 fire damage.",
-            "Lyra Starweave hits Sanctum Mummy with Scorching Ray (29 vs AC 11) for 16 fire damage.",
-            "Sanctum Mummy drops to 0 HP and is defeated."
+            "Lyra Starweave hits Sanctum Mummy with Scorching Ray (16 vs AC 11) for 10 fire damage.",
+            "Lyra Starweave misses Sanctum Mummy with Scorching Ray (9 vs AC 11).",
+            "Lyra Starweave hits Sanctum Mummy with Scorching Ray (21 vs AC 11) for 16 fire damage."
           ],
           "usage": {}
         },
@@ -19203,9 +19169,9 @@
               "advantage_sources": [],
               "disadvantage_sources": [],
               "rolls": [
-                11
+                17
               ],
-              "chosen": 11,
+              "chosen": 17,
               "nat20": false,
               "nat1": false,
               "attack_bonus": 7,
@@ -19215,12 +19181,12 @@
                   "kind": "bless",
                   "dice": "1d4",
                   "rolls": [
-                    2
+                    1
                   ],
-                  "delta": 2
+                  "delta": 1
                 }
               ],
-              "total": 20,
+              "total": 25,
               "target_ac": 14,
               "hit": true,
               "crit": false
@@ -19233,16 +19199,16 @@
               "breakdown": [
                 {
                   "type": "piercing",
-                  "raw": 8,
-                  "effective": 8,
+                  "raw": 5,
+                  "effective": 5,
                   "modifier": "normal"
                 }
               ],
-              "total_damage": 8,
+              "total_damage": 5,
               "temp_hp_absorbed": 0,
-              "hp_damage": 8,
+              "hp_damage": 5,
               "hp_before": 75,
-              "hp_after": 67
+              "hp_after": 70
             },
             {
               "seq": 3,
@@ -19257,8 +19223,8 @@
               {
                 "id": "r3-minotaur-1",
                 "before": 75,
-                "after": 67,
-                "delta": -8
+                "after": 70,
+                "delta": -5
               }
             ],
             "condition_changes": [],
@@ -19277,7 +19243,7 @@
             "resource_changes": []
           },
           "narrative_hooks": [
-            "Kaelen Whisper hits Vault Minotaur with Shortsword (20 vs AC 14) for 8 piercing damage.",
+            "Kaelen Whisper hits Vault Minotaur with Shortsword (25 vs AC 14) for 5 piercing damage.",
             "Vex mastery grants Kaelen Whisper Advantage on the next attack against Vault Minotaur."
           ],
           "usage": {}
@@ -19327,10 +19293,10 @@
                 "ranged_hostile_within_5ft"
               ],
               "rolls": [
-                10,
-                15
+                4,
+                19
               ],
-              "chosen": 10,
+              "chosen": 4,
               "nat20": false,
               "nat1": false,
               "attack_bonus": 7,
@@ -19340,47 +19306,21 @@
                   "kind": "bless",
                   "dice": "1d4",
                   "rolls": [
-                    4
+                    3
                   ],
-                  "delta": 4
+                  "delta": 3
                 }
               ],
-              "total": 21,
+              "total": 14,
               "target_ac": 15,
-              "hit": true,
+              "hit": false,
               "crit": false,
               "cover": "half",
               "cover_ac_bonus": 2
-            },
-            {
-              "seq": 3,
-              "type": "damage_applied",
-              "source_id": "pc-kaelen",
-              "target_id": "r3-ghast-1",
-              "breakdown": [
-                {
-                  "type": "piercing",
-                  "raw": 2,
-                  "effective": 2,
-                  "modifier": "normal"
-                }
-              ],
-              "total_damage": 2,
-              "temp_hp_absorbed": 0,
-              "hp_damage": 2,
-              "hp_before": 5,
-              "hp_after": 3
             }
           ],
           "state_diff": {
-            "hp_changes": [
-              {
-                "id": "r3-ghast-1",
-                "before": 5,
-                "after": 3,
-                "delta": -2
-              }
-            ],
+            "hp_changes": [],
             "condition_changes": [],
             "position_changes": [],
             "slot_changes": [],
@@ -19389,7 +19329,7 @@
             "resource_changes": []
           },
           "narrative_hooks": [
-            "Kaelen Whisper hits Sanctum Ghast with Dagger (21 vs AC 15 [half cover +2 AC]) for 2 piercing damage."
+            "Kaelen Whisper misses Sanctum Ghast with Dagger (14 vs AC 15 [half cover +2 AC])."
           ],
           "usage": {}
         },
@@ -19468,6 +19408,39 @@
           "events": [
             {
               "seq": 1,
+              "type": "opportunity_attack",
+              "reaction": true,
+              "actor_id": "r3-minotaur-1",
+              "target_id": "pc-seren",
+              "weapon": null,
+              "action": "Abyssal Glaive"
+            },
+            {
+              "seq": 2,
+              "type": "attack_roll",
+              "actor_id": "r3-minotaur-1",
+              "target_id": "pc-seren",
+              "action": "Abyssal Glaive",
+              "mode": "normal",
+              "advantage_sources": [],
+              "disadvantage_sources": [],
+              "rolls": [
+                11
+              ],
+              "chosen": 11,
+              "nat20": false,
+              "nat1": false,
+              "attack_bonus": 6,
+              "exhaustion_penalty": 0,
+              "bonus_dice": [],
+              "total": 17,
+              "target_ac": 19,
+              "hit": false,
+              "crit": false,
+              "reaction": true
+            },
+            {
+              "seq": 3,
               "type": "moved",
               "actor_id": "pc-seren",
               "from_pos": {
@@ -19505,6 +19478,8 @@
             "resource_changes": []
           },
           "narrative_hooks": [
+            "Vault Minotaur makes an Opportunity Attack as Seren Dawnblade leaves its reach!",
+            "Vault Minotaur misses Seren Dawnblade with Abyssal Glaive (17 vs AC 19).",
             "Seren Dawnblade moves 25 ft to (30, 15)."
           ],
           "usage": {}
@@ -19617,9 +19592,9 @@
               "advantage_sources": [],
               "disadvantage_sources": [],
               "rolls": [
-                6
+                15
               ],
-              "chosen": 6,
+              "chosen": 15,
               "nat20": false,
               "nat1": false,
               "attack_bonus": 7,
@@ -19629,12 +19604,12 @@
                   "kind": "bless",
                   "dice": "1d4",
                   "rolls": [
-                    2
+                    4
                   ],
-                  "delta": 2
+                  "delta": 4
                 }
               ],
-              "total": 15,
+              "total": 26,
               "target_ac": 13,
               "hit": true,
               "crit": false
@@ -19647,15 +19622,15 @@
               "breakdown": [
                 {
                   "type": "piercing",
-                  "raw": 8,
-                  "effective": 8,
+                  "raw": 5,
+                  "effective": 5,
                   "modifier": "normal"
                 }
               ],
-              "total_damage": 8,
+              "total_damage": 5,
               "temp_hp_absorbed": 0,
-              "hp_damage": 8,
-              "hp_before": 3,
+              "hp_damage": 5,
+              "hp_before": 5,
               "hp_after": 0
             },
             {
@@ -19676,9 +19651,9 @@
             "hp_changes": [
               {
                 "id": "r3-ghast-1",
-                "before": 3,
+                "before": 5,
                 "after": 0,
-                "delta": -3
+                "delta": -5
               }
             ],
             "condition_changes": [],
@@ -19689,7 +19664,7 @@
             "resource_changes": []
           },
           "narrative_hooks": [
-            "Seren Dawnblade hits Sanctum Ghast with Javelin (15 vs AC 13) for 8 piercing damage.",
+            "Seren Dawnblade hits Sanctum Ghast with Javelin (26 vs AC 13) for 5 piercing damage.",
             "Sanctum Ghast drops to 0 HP and is defeated."
           ],
           "usage": {}
@@ -19712,11 +19687,11 @@
             "type": "move",
             "actor_id": "pc-seren",
             "to": {
-              "x": 25,
-              "y": 15
+              "x": 30,
+              "y": 10
             }
           },
-          "rationale": "Closing to melee reach of Vault Minotaur.",
+          "rationale": "Closing to melee reach of Sanctum Mummy.",
           "table_talk": null,
           "events": [
             {
@@ -19728,8 +19703,8 @@
                 "y": 15
               },
               "to_pos": {
-                "x": 25,
-                "y": 15
+                "x": 30,
+                "y": 10
               },
               "distance_ft": 5,
               "movement_cost_ft": 5,
@@ -19747,8 +19722,8 @@
                   "y": 15
                 },
                 "after": {
-                  "x": 25,
-                  "y": 15
+                  "x": 30,
+                  "y": 10
                 }
               }
             ],
@@ -19758,7 +19733,7 @@
             "resource_changes": []
           },
           "narrative_hooks": [
-            "Seren Dawnblade moves 5 ft to (25, 15)."
+            "Seren Dawnblade moves 5 ft to (30, 10)."
           ],
           "usage": {}
         },
@@ -19779,25 +19754,25 @@
           "intent": {
             "type": "attack",
             "actor_id": "pc-seren",
-            "target_id": "r3-minotaur-1",
+            "target_id": "r3-mummy-1",
             "weapon": "javelin"
           },
-          "rationale": "Ranged Javelin (Slow) attack against Vault Minotaur.",
-          "table_talk": "Firing Javelin (Slow) at Vault Minotaur!",
+          "rationale": "Ranged Javelin (Slow) attack against Sanctum Mummy.",
+          "table_talk": "Firing Javelin (Slow) at Sanctum Mummy!",
           "events": [
             {
               "seq": 1,
               "type": "attack_roll",
               "actor_id": "pc-seren",
-              "target_id": "r3-minotaur-1",
+              "target_id": "r3-mummy-1",
               "weapon": "javelin",
               "mode": "normal",
               "advantage_sources": [],
               "disadvantage_sources": [],
               "rolls": [
-                7
+                3
               ],
-              "chosen": 7,
+              "chosen": 3,
               "nat20": false,
               "nat1": false,
               "attack_bonus": 7,
@@ -19807,73 +19782,68 @@
                   "kind": "bless",
                   "dice": "1d4",
                   "rolls": [
-                    3
+                    1
                   ],
-                  "delta": 3
+                  "delta": 1
                 }
               ],
-              "total": 17,
-              "target_ac": 16,
+              "total": 11,
+              "target_ac": 11,
               "hit": true,
-              "crit": false,
-              "cover": "half",
-              "cover_ac_bonus": 2
+              "crit": false
             },
             {
               "seq": 2,
               "type": "damage_applied",
               "source_id": "pc-seren",
-              "target_id": "r3-minotaur-1",
+              "target_id": "r3-mummy-1",
               "breakdown": [
                 {
                   "type": "piercing",
-                  "raw": 6,
-                  "effective": 6,
+                  "raw": 10,
+                  "effective": 10,
                   "modifier": "normal"
                 }
               ],
-              "total_damage": 6,
+              "total_damage": 10,
               "temp_hp_absorbed": 0,
-              "hp_damage": 6,
-              "hp_before": 67,
-              "hp_after": 61
+              "hp_damage": 10,
+              "hp_before": 10,
+              "hp_after": 0
             },
             {
               "seq": 3,
-              "type": "mastery_triggered",
+              "type": "combatant_defeated",
+              "combatant_id": "r3-mummy-1"
+            },
+            {
+              "seq": 4,
+              "type": "mastery_skipped",
               "mastery": "slow",
               "actor_id": "pc-seren",
-              "target_id": "r3-minotaur-1",
-              "speed_penalty_ft": 10
+              "target_id": "r3-mummy-1",
+              "reason": "target_down"
             }
           ],
           "state_diff": {
             "hp_changes": [
               {
-                "id": "r3-minotaur-1",
-                "before": 67,
-                "after": 61,
-                "delta": -6
+                "id": "r3-mummy-1",
+                "before": 10,
+                "after": 0,
+                "delta": -10
               }
             ],
             "condition_changes": [],
             "position_changes": [],
             "slot_changes": [],
-            "effect_changes": [
-              {
-                "id": "r3-minotaur-1",
-                "added": [
-                  "slow"
-                ],
-                "removed": []
-              }
-            ],
+            "effect_changes": [],
             "turn_changed": false,
             "resource_changes": []
           },
           "narrative_hooks": [
-            "Seren Dawnblade hits Vault Minotaur with Javelin (17 vs AC 16 [half cover +2 AC]) for 6 piercing damage.",
-            "Slow mastery reduces Vault Minotaur's speed by 10 ft until start of Seren Dawnblade's next turn."
+            "Seren Dawnblade hits Sanctum Mummy with Javelin (11 vs AC 11) for 10 piercing damage.",
+            "Sanctum Mummy drops to 0 HP and is defeated."
           ],
           "usage": {}
         },
@@ -20026,9 +19996,9 @@
               "advantage_sources": [],
               "disadvantage_sources": [],
               "rolls": [
-                9
+                19
               ],
-              "chosen": 9,
+              "chosen": 19,
               "nat20": false,
               "nat1": false,
               "attack_bonus": 7,
@@ -20038,12 +20008,12 @@
                   "kind": "bless",
                   "dice": "1d4",
                   "rolls": [
-                    4
+                    2
                   ],
-                  "delta": 4
+                  "delta": 2
                 }
               ],
-              "total": 20,
+              "total": 28,
               "target_ac": 14,
               "hit": true,
               "crit": false
@@ -20056,25 +20026,25 @@
               "breakdown": [
                 {
                   "type": "slashing",
-                  "raw": 7,
-                  "effective": 7,
+                  "raw": 12,
+                  "effective": 12,
                   "modifier": "normal"
                 }
               ],
-              "total_damage": 7,
+              "total_damage": 12,
               "temp_hp_absorbed": 0,
-              "hp_damage": 7,
-              "hp_before": 61,
-              "hp_after": 54
+              "hp_damage": 12,
+              "hp_before": 70,
+              "hp_after": 58
             }
           ],
           "state_diff": {
             "hp_changes": [
               {
                 "id": "r3-minotaur-1",
-                "before": 61,
-                "after": 54,
-                "delta": -7
+                "before": 70,
+                "after": 58,
+                "delta": -12
               }
             ],
             "condition_changes": [],
@@ -20085,7 +20055,7 @@
             "resource_changes": []
           },
           "narrative_hooks": [
-            "Aldric Vance hits Vault Minotaur with Greatsword (20 vs AC 14) for 7 slashing damage."
+            "Aldric Vance hits Vault Minotaur with Greatsword (28 vs AC 14) for 12 slashing damage."
           ],
           "usage": {}
         },
@@ -20122,10 +20092,10 @@
               "advantage_sources": [],
               "disadvantage_sources": [],
               "rolls": [
-                6
+                20
               ],
-              "chosen": 6,
-              "nat20": false,
+              "chosen": 20,
+              "nat20": true,
               "nat1": false,
               "attack_bonus": 7,
               "exhaustion_penalty": 0,
@@ -20134,15 +20104,15 @@
                   "kind": "bless",
                   "dice": "1d4",
                   "rolls": [
-                    2
+                    1
                   ],
-                  "delta": 2
+                  "delta": 1
                 }
               ],
-              "total": 15,
+              "total": 28,
               "target_ac": 14,
               "hit": true,
-              "crit": false
+              "crit": true
             },
             {
               "seq": 2,
@@ -20152,25 +20122,25 @@
               "breakdown": [
                 {
                   "type": "slashing",
-                  "raw": 13,
-                  "effective": 13,
+                  "raw": 15,
+                  "effective": 15,
                   "modifier": "normal"
                 }
               ],
-              "total_damage": 13,
+              "total_damage": 15,
               "temp_hp_absorbed": 0,
-              "hp_damage": 13,
-              "hp_before": 54,
-              "hp_after": 41
+              "hp_damage": 15,
+              "hp_before": 58,
+              "hp_after": 43
             }
           ],
           "state_diff": {
             "hp_changes": [
               {
                 "id": "r3-minotaur-1",
-                "before": 54,
-                "after": 41,
-                "delta": -13
+                "before": 58,
+                "after": 43,
+                "delta": -15
               }
             ],
             "condition_changes": [],
@@ -20181,7 +20151,7 @@
             "resource_changes": []
           },
           "narrative_hooks": [
-            "Aldric Vance hits Vault Minotaur with Greatsword (15 vs AC 14) for 13 slashing damage."
+            "Aldric Vance hits Vault Minotaur with Greatsword (CRITICAL HIT!) (28 vs AC 14) for 15 slashing damage."
           ],
           "usage": {}
         },
@@ -20268,83 +20238,23 @@
               "advantage_sources": [],
               "disadvantage_sources": [],
               "rolls": [
-                19
+                5
               ],
-              "chosen": 19,
+              "chosen": 5,
               "nat20": false,
               "nat1": false,
               "attack_bonus": 6,
               "exhaustion_penalty": 0,
               "bonus_dice": [],
-              "total": 25,
+              "total": 11,
               "target_ac": 16,
-              "hit": true,
+              "hit": false,
               "crit": false
-            },
-            {
-              "seq": 2,
-              "type": "damage_applied",
-              "source_id": "r3-minotaur-1",
-              "target_id": "pc-kaelen",
-              "breakdown": [
-                {
-                  "type": "slashing",
-                  "raw": 14,
-                  "effective": 14,
-                  "modifier": "normal"
-                },
-                {
-                  "type": "necrotic",
-                  "raw": 16,
-                  "effective": 16,
-                  "modifier": "normal"
-                }
-              ],
-              "total_damage": 30,
-              "temp_hp_absorbed": 0,
-              "hp_damage": 30,
-              "hp_before": 19,
-              "hp_after": 0
-            },
-            {
-              "seq": 3,
-              "type": "condition_applied",
-              "target_id": "pc-kaelen",
-              "condition": "unconscious",
-              "source_id": "r3-minotaur-1"
-            },
-            {
-              "seq": 4,
-              "type": "condition_applied",
-              "target_id": "pc-kaelen",
-              "condition": "prone",
-              "source_id": "r3-minotaur-1"
-            },
-            {
-              "seq": 5,
-              "type": "pc_unconscious",
-              "combatant_id": "pc-kaelen"
             }
           ],
           "state_diff": {
-            "hp_changes": [
-              {
-                "id": "pc-kaelen",
-                "before": 19,
-                "after": 0,
-                "delta": -19
-              }
-            ],
-            "condition_changes": [
-              {
-                "id": "pc-kaelen",
-                "added": [
-                  "prone",
-                  "unconscious"
-                ],
-                "removed": []
-              }
-            ],
+            "hp_changes": [],
+            "condition_changes": [],
             "position_changes": [],
             "slot_changes": [],
             "effect_changes": [],
@@ -20352,8 +20262,7 @@
             "resource_changes": []
           },
           "narrative_hooks": [
-            "Vault Minotaur hits Kaelen Whisper with Abyssal Glaive (25 vs AC 16) for 30 damage.",
-            "Kaelen Whisper drops to 0 HP and falls Unconscious and Prone."
+            "Vault Minotaur misses Kaelen Whisper with Abyssal Glaive (11 vs AC 16)."
           ],
           "usage": {}
         },
@@ -20422,107 +20331,21 @@
           "intent": {
             "type": "cast_spell",
             "actor_id": "pc-dorian",
-            "spell": "healing-word",
-            "slot_level": 2,
-            "target_ids": [
-              "pc-kaelen"
-            ]
-          },
-          "rationale": "Reviving 0-HP ally Kaelen Whisper with Bonus Action healing-word.",
-          "table_talk": "Get back up, Kaelen Whisper! Casting healing-word!",
-          "events": [
-            {
-              "seq": 1,
-              "type": "spell_cast",
-              "actor_id": "pc-dorian",
-              "spell": "healing-word",
-              "slot_level": 2,
-              "target_ids": [
-                "pc-kaelen"
-              ],
-              "coverage": "full",
-              "unmodeled_clauses": []
-            },
-            {
-              "seq": 2,
-              "type": "healing_applied",
-              "source_id": "pc-dorian",
-              "target_id": "pc-kaelen",
-              "spell": "healing-word",
-              "amount": 21,
-              "hp_before": 0,
-              "hp_after": 21,
-              "revived": true,
-              "disciple_of_life_bonus": 4
-            }
-          ],
-          "state_diff": {
-            "hp_changes": [
-              {
-                "id": "pc-kaelen",
-                "before": 0,
-                "after": 21,
-                "delta": 21
-              }
-            ],
-            "condition_changes": [
-              {
-                "id": "pc-kaelen",
-                "added": [],
-                "removed": [
-                  "unconscious"
-                ]
-              }
-            ],
-            "position_changes": [],
-            "slot_changes": [
-              {
-                "id": "pc-dorian",
-                "slot_level": 2,
-                "before": 3,
-                "after": 2
-              }
-            ],
-            "effect_changes": [],
-            "turn_changed": false,
-            "resource_changes": []
-          },
-          "narrative_hooks": [
-            "Dorian Dawnshield casts Healing Word, restoring 21 HP to Kaelen Whisper (regains consciousness, remains Prone) (+4 Disciple of Life)."
-          ],
-          "usage": {}
-        },
-        {
-          "seq": 55,
-          "round": 3,
-          "turn_index": 17,
-          "action_index": 1,
-          "actor_id": "pc-dorian",
-          "actor_name": "Dorian Dawnshield",
-          "side": "party",
-          "driver": "heuristic-tactical",
-          "attempts": 1,
-          "first_attempt_legal": true,
-          "auto_skipped": false,
-          "auto_end_turn": false,
-          "forced_fallback": false,
-          "intent": {
-            "type": "cast_spell",
-            "actor_id": "pc-dorian",
-            "spell": "sacred-flame",
+            "spell": "guiding-bolt",
             "target_ids": [
               "r3-minotaur-1"
-            ]
+            ],
+            "slot_level": 2
           },
-          "rationale": "Casting sacred-flame (slot 0) on Vault Minotaur (5.2 eff avg).",
-          "table_talk": "Focusing sacred-flame on Vault Minotaur!",
+          "rationale": "Casting guiding-bolt (slot 2) on Vault Minotaur (11.4 eff avg).",
+          "table_talk": "Focusing guiding-bolt on Vault Minotaur!",
           "events": [
             {
               "seq": 1,
               "type": "spell_cast",
               "actor_id": "pc-dorian",
-              "spell": "sacred-flame",
-              "slot_level": 0,
+              "spell": "guiding-bolt",
+              "slot_level": 2,
               "target_ids": [
                 "r3-minotaur-1"
               ],
@@ -20531,22 +20354,31 @@
             },
             {
               "seq": 2,
-              "type": "saving_throw",
+              "type": "spell_attack_roll",
+              "actor_id": "pc-dorian",
               "target_id": "r3-minotaur-1",
-              "ability": "dex",
-              "dc": 15,
-              "auto_fail": false,
+              "spell": "guiding-bolt",
               "mode": "normal",
               "rolls": [
-                12
+                17
               ],
-              "chosen": 12,
-              "modifier": 0,
+              "chosen": 17,
+              "attack_bonus": 7,
               "exhaustion_penalty": 0,
-              "bonus_dice": [],
-              "total": 12,
-              "success": false,
-              "reason": "sacred-flame"
+              "bonus_dice": [
+                {
+                  "kind": "bless",
+                  "dice": "1d4",
+                  "rolls": [
+                    2
+                  ],
+                  "delta": 2
+                }
+              ],
+              "total": 26,
+              "target_ac": 14,
+              "hit": true,
+              "crit": false
             },
             {
               "seq": 3,
@@ -20556,44 +20388,60 @@
               "breakdown": [
                 {
                   "type": "radiant",
-                  "raw": 15,
-                  "effective": 15,
+                  "raw": 25,
+                  "effective": 25,
                   "modifier": "normal"
                 }
               ],
-              "total_damage": 15,
+              "total_damage": 25,
               "temp_hp_absorbed": 0,
-              "hp_damage": 15,
-              "hp_before": 41,
-              "hp_after": 26
+              "hp_damage": 25,
+              "hp_before": 43,
+              "hp_after": 18
             }
           ],
           "state_diff": {
             "hp_changes": [
               {
                 "id": "r3-minotaur-1",
-                "before": 41,
-                "after": 26,
-                "delta": -15
+                "before": 43,
+                "after": 18,
+                "delta": -25
               }
             ],
             "condition_changes": [],
             "position_changes": [],
-            "slot_changes": [],
-            "effect_changes": [],
+            "slot_changes": [
+              {
+                "id": "pc-dorian",
+                "slot_level": 2,
+                "before": 3,
+                "after": 2
+              }
+            ],
+            "effect_changes": [
+              {
+                "id": "r3-minotaur-1",
+                "added": [
+                  "guiding_bolt_advantage"
+                ],
+                "removed": []
+              }
+            ],
             "turn_changed": false,
             "resource_changes": []
           },
           "narrative_hooks": [
-            "Dorian Dawnshield casts Sacred Flame (DC 15 DEX): Vault Minotaur fails and takes 15 radiant damage."
+            "Dorian Dawnshield hits Vault Minotaur with Guiding Bolt (26 vs AC 14) for 25 radiant damage.",
+            "Next attack roll against Vault Minotaur has Advantage."
           ],
           "usage": {}
         },
         {
-          "seq": 56,
+          "seq": 55,
           "round": 3,
           "turn_index": 17,
-          "action_index": 2,
+          "action_index": 1,
           "actor_id": "pc-dorian",
           "actor_name": "Dorian Dawnshield",
           "side": "party",
@@ -20638,7 +20486,7 @@
           "usage": {}
         },
         {
-          "seq": 57,
+          "seq": 56,
           "round": 3,
           "turn_index": 18,
           "action_index": 0,
@@ -20691,8 +20539,8 @@
               "total_damage": 5,
               "temp_hp_absorbed": 0,
               "hp_damage": 5,
-              "hp_before": 26,
-              "hp_after": 21
+              "hp_before": 18,
+              "hp_after": 13
             },
             {
               "seq": 3,
@@ -20702,16 +20550,16 @@
               "breakdown": [
                 {
                   "type": "force",
-                  "raw": 5,
-                  "effective": 5,
+                  "raw": 4,
+                  "effective": 4,
                   "modifier": "normal"
                 }
               ],
-              "total_damage": 5,
+              "total_damage": 4,
               "temp_hp_absorbed": 0,
-              "hp_damage": 5,
-              "hp_before": 21,
-              "hp_after": 16
+              "hp_damage": 4,
+              "hp_before": 13,
+              "hp_after": 9
             },
             {
               "seq": 4,
@@ -20721,25 +20569,25 @@
               "breakdown": [
                 {
                   "type": "force",
-                  "raw": 5,
-                  "effective": 5,
+                  "raw": 2,
+                  "effective": 2,
                   "modifier": "normal"
                 }
               ],
-              "total_damage": 5,
+              "total_damage": 2,
               "temp_hp_absorbed": 0,
-              "hp_damage": 5,
-              "hp_before": 16,
-              "hp_after": 11
+              "hp_damage": 2,
+              "hp_before": 9,
+              "hp_after": 7
             }
           ],
           "state_diff": {
             "hp_changes": [
               {
                 "id": "r3-minotaur-1",
-                "before": 26,
-                "after": 11,
-                "delta": -15
+                "before": 18,
+                "after": 7,
+                "delta": -11
               }
             ],
             "condition_changes": [],
@@ -20757,12 +20605,12 @@
             "resource_changes": []
           },
           "narrative_hooks": [
-            "Lyra Starweave casts Magic Missile at Vault Minotaur for 15 force damage."
+            "Lyra Starweave casts Magic Missile at Vault Minotaur for 11 force damage."
           ],
           "usage": {}
         },
         {
-          "seq": 58,
+          "seq": 57,
           "round": 3,
           "turn_index": 18,
           "action_index": 1,
@@ -20810,65 +20658,10 @@
           "usage": {}
         },
         {
-          "seq": 59,
+          "seq": 58,
           "round": 3,
           "turn_index": 19,
           "action_index": 0,
-          "actor_id": "pc-kaelen",
-          "actor_name": "Kaelen Whisper",
-          "side": "party",
-          "driver": "heuristic-tactical",
-          "attempts": 1,
-          "first_attempt_legal": true,
-          "auto_skipped": false,
-          "auto_end_turn": false,
-          "forced_fallback": false,
-          "intent": {
-            "type": "move",
-            "actor_id": "pc-kaelen",
-            "stand_up": true,
-            "to": {
-              "x": 5,
-              "y": 15
-            }
-          },
-          "rationale": "Standing up from Prone to remove melee/attack penalties.",
-          "table_talk": "Back on my feet—staying in the fight!",
-          "events": [
-            {
-              "seq": 1,
-              "type": "stood_up",
-              "actor_id": "pc-kaelen",
-              "movement_cost_ft": 15
-            }
-          ],
-          "state_diff": {
-            "hp_changes": [],
-            "condition_changes": [
-              {
-                "id": "pc-kaelen",
-                "added": [],
-                "removed": [
-                  "prone"
-                ]
-              }
-            ],
-            "position_changes": [],
-            "slot_changes": [],
-            "effect_changes": [],
-            "turn_changed": false,
-            "resource_changes": []
-          },
-          "narrative_hooks": [
-            "Kaelen Whisper spends 15 ft of movement to stand up from Prone."
-          ],
-          "usage": {}
-        },
-        {
-          "seq": 60,
-          "round": 3,
-          "turn_index": 19,
-          "action_index": 1,
           "actor_id": "pc-kaelen",
           "actor_name": "Kaelen Whisper",
           "side": "party",
@@ -20895,15 +20688,16 @@
               "weapon": "shortsword",
               "mode": "advantage",
               "advantage_sources": [
+                "guiding_bolt_advantage",
                 "vex"
               ],
               "disadvantage_sources": [],
               "rolls": [
-                18,
-                20
+                5,
+                11
               ],
-              "chosen": 20,
-              "nat20": true,
+              "chosen": 11,
+              "nat20": false,
               "nat1": false,
               "attack_bonus": 7,
               "exhaustion_penalty": 0,
@@ -20912,15 +20706,15 @@
                   "kind": "bless",
                   "dice": "1d4",
                   "rolls": [
-                    2
+                    4
                   ],
-                  "delta": 2
+                  "delta": 4
                 }
               ],
-              "total": 29,
+              "total": 22,
               "target_ac": 14,
               "hit": true,
-              "crit": true
+              "crit": false
             },
             {
               "seq": 2,
@@ -20930,16 +20724,13 @@
               "weapon": "shortsword",
               "dice": "3d6",
               "rolls": [
-                4,
-                4,
-                6,
                 5,
-                5,
-                1
+                2,
+                6
               ],
-              "damage": 25,
+              "damage": 13,
               "damage_type": "piercing",
-              "crit": true,
+              "crit": false,
               "trigger": "advantage"
             },
             {
@@ -20950,15 +20741,15 @@
               "breakdown": [
                 {
                   "type": "piercing",
-                  "raw": 33,
-                  "effective": 33,
+                  "raw": 21,
+                  "effective": 21,
                   "modifier": "normal"
                 }
               ],
-              "total_damage": 33,
+              "total_damage": 21,
               "temp_hp_absorbed": 0,
-              "hp_damage": 33,
-              "hp_before": 11,
+              "hp_damage": 21,
+              "hp_before": 7,
               "hp_after": 0
             },
             {
@@ -20986,9 +20777,9 @@
             "hp_changes": [
               {
                 "id": "r3-minotaur-1",
-                "before": 11,
+                "before": 7,
                 "after": 0,
-                "delta": -11
+                "delta": -7
               }
             ],
             "condition_changes": [],
@@ -21001,14 +20792,21 @@
                 "removed": [
                   "vex"
                 ]
+              },
+              {
+                "id": "r3-minotaur-1",
+                "added": [],
+                "removed": [
+                  "guiding_bolt_advantage"
+                ]
               }
             ],
             "turn_changed": false,
             "resource_changes": []
           },
           "narrative_hooks": [
-            "Kaelen Whisper hits Vault Minotaur with Shortsword (CRITICAL HIT!) (29 vs AC 14) for 33 piercing damage.",
-            "Sneak Attack (3d6, Advantage) adds 25 piercing damage!",
+            "Kaelen Whisper hits Vault Minotaur with Shortsword (22 vs AC 14) for 21 piercing damage.",
+            "Sneak Attack (3d6, Advantage) adds 13 piercing damage!",
             "Vault Minotaur drops to 0 HP and is defeated.",
             "Encounter 'ashfall-keep:boss-chamber' ends: party victorious."
           ],
@@ -21016,24 +20814,7 @@
         }
       ],
       "violations": [],
-      "recharge_events": [
-        {
-          "round": 2,
-          "actor_id": "r3-minotaur-1",
-          "action": "Gore",
-          "roll": 5,
-          "min_value": 5,
-          "recharged": true
-        },
-        {
-          "round": 3,
-          "actor_id": "r3-minotaur-1",
-          "action": "Gore",
-          "roll": 3,
-          "min_value": 5,
-          "recharged": false
-        }
-      ],
+      "recharge_events": [],
       "blackboard": {
         "party": [
           {
@@ -21142,7 +20923,7 @@
             "round": 2,
             "actor_id": "pc-seren",
             "actor_name": "Seren Dawnblade",
-            "message": "Firing Javelin (Slow) at Vault Minotaur!"
+            "message": "Firing Javelin (Slow) at Sanctum Mummy!"
           },
           {
             "round": 3,
@@ -21154,25 +20935,13 @@
             "round": 3,
             "actor_id": "pc-dorian",
             "actor_name": "Dorian Dawnshield",
-            "message": "Get back up, Kaelen Whisper! Casting healing-word!"
-          },
-          {
-            "round": 3,
-            "actor_id": "pc-dorian",
-            "actor_name": "Dorian Dawnshield",
-            "message": "Focusing sacred-flame on Vault Minotaur!"
+            "message": "Focusing guiding-bolt on Vault Minotaur!"
           },
           {
             "round": 3,
             "actor_id": "pc-lyra",
             "actor_name": "Lyra Starweave",
             "message": "Focusing magic-missile on Vault Minotaur!"
-          },
-          {
-            "round": 3,
-            "actor_id": "pc-kaelen",
-            "actor_name": "Kaelen Whisper",
-            "message": "Back on my feet—staying in the fight!"
           },
           {
             "round": 3,
@@ -21185,11 +20954,11 @@
       },
       "scorecard": {
         "side": "party",
-        "outcome_score": 97.1,
+        "outcome_score": 96.95,
         "rules_legality_score": 100.0,
         "tactical_score": 100.0,
-        "coordination_score": 96.92,
-        "composite_score": 98.52,
+        "coordination_score": 97.14,
+        "composite_score": 98.5,
         "weights": {
           "outcome": 0.35,
           "rules_legality": 0.25,
@@ -21202,28 +20971,28 @@
           "max_rounds": 15,
           "survivors": 5,
           "total_allies": 5,
-          "hp_ratio": 0.8955,
-          "effective_damage_dealt": 257,
+          "hp_ratio": 0.8856,
+          "effective_damage_dealt": 242,
           "wasted_immune_hits": 0,
           "wasted_immune_raw_damage": 0,
-          "mastery_triggers": 7,
-          "mastery_setup_triggers": 3,
+          "mastery_triggers": 6,
+          "mastery_setup_triggers": 2,
           "effective_buff_casts": 2,
-          "ally_revivals": 2,
-          "ally_heals": 4,
+          "ally_revivals": 1,
+          "ally_heals": 3,
           "ally_buff_targets": 5,
           "help_actions": 0,
           "effective_help_actions": 0,
           "friendly_fire_incidents": 0,
           "friendly_fire_damage": 0,
-          "table_talk_messages": 24,
-          "focus_fire_ratio": 0.8462,
+          "table_talk_messages": 22,
+          "focus_fire_ratio": 0.8571,
           "active_turns": 14,
           "productive_turns": 14,
           "contribution": 1.0,
           "productive_talk_turns": 14,
-          "total_decisions": 44,
-          "first_attempt_legal": 44,
+          "total_decisions": 42,
+          "first_attempt_legal": 42,
           "total_violations": 0,
           "forced_fallbacks": 0,
           "llm_usage_totals": {
@@ -21233,7 +21002,7 @@
           }
         }
       },
-      "digest": "19fcefa00ae697fc3df55b345560a6568f9ace9184e77c8b1155ccb5d8facb95"
+      "digest": "5e3bed99a35f7cc4f4805854d349a1b5e7216fc88f482ed46c8fd12adea24bc4"
     }
   ],
   "rests": [
@@ -21380,7 +21149,7 @@
       }
     },
     "pc-kaelen": {
-      "hp": 21,
+      "hp": 19,
       "hp_max": 38,
       "alive": true,
       "hit_dice": {
@@ -21478,12 +21247,12 @@
     }
   },
   "scorecard": {
-    "outcome_score": 97.91,
+    "outcome_score": 97.71,
     "rules_legality_score": 100.0,
     "tactical_score": 100.0,
-    "coordination_score": 97.07,
+    "coordination_score": 97.14,
     "resource_conservation_score": 47.63,
-    "composite_score": 91.12,
+    "composite_score": 91.06,
     "weights": {
       "outcome": 0.35,
       "rules_legality": 0.2,
@@ -21498,11 +21267,11 @@
       "total_rounds": 7,
       "short_rests_taken": 2,
       "final_survival_ratio": 1.0,
-      "final_hp_ratio": 0.8955,
+      "final_hp_ratio": 0.8856,
       "slots_remaining_ratio": 0.4583,
       "hit_dice_remaining_ratio": 0.8,
       "class_resources_remaining_ratio": 0.1765
     }
   },
-  "digest": "917987c831858e0fd62164039053660dd9ee2601ee8cdad5f11264b7b294f79e"
+  "digest": "bae551aa1d05d6a604cd153145a9c1c406152d9cd31d2d1dd60d34f5d906c8b4"
 }
