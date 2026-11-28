@@ -471,8 +471,10 @@ class WebHumanDriver(HumanDriver):
         self._session._publish_decision(observation, menu)
         return super().decide(observation)
 
-    def _record_rejected(self, observation: dict[str, Any], actor_id: str, text: str, reason: str) -> None:
-        super()._record_rejected(observation, actor_id, text, reason)
+    def _record_rejected(
+        self, observation: dict[str, Any], actor_id: str, text: str, reason: str, *, nl: bool = False
+    ) -> None:
+        super()._record_rejected(observation, actor_id, text, reason, nl=nl)
         self._session._note_rejection(reason)
 
 

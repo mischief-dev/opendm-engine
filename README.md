@@ -181,6 +181,11 @@ bin/srd-arena bench ... --budget-usd 150 --budget-ledger runs/ledger.jsonl      
   Console logins. `anthropic:<model>` calls the Messages API, which bills API credits even with an `ant` sign-in, so
   under a cap it needs `--price`.
 
+An LLM `--enemy-agent` is metered the same way. Under a cap it needs a price and a per-match limit, or the bench
+refuses to start. Each match reserves the contender's limit plus the enemy's in one reservation, and every match pays
+for the enemy, offline contenders included. If the enemy's provider fails or the enemy goes over its match limit,
+every remaining contender stops (`enemy_out_of_credits`, `enemy_match_budget`, ...).
+
 A contender stops cleanly, with its finished matches kept and listed under "Stopped Contenders", if:
 - its provider reports no credits or quota (HTTP 402, or a quota or billing error), or a Claude subscription limit, or
 - its API key is missing, or
@@ -257,7 +262,7 @@ Stage 4 adds **interactive human-in-the-loop tabletop play** on top of the Stage
 
 ### 1. Interactive Tabletop Play (`bin/srd-arena play` / `bin/srd arena play`)
 
-Play any 5e 2024 (SRD 5.2) scenario directly in the terminal with an ASCII 5-ft tactical HUD. Opposing observations and the human menu show HP bands only: they do not include the other side's exact HP, temporary HP, AC, save DC, or spell slots. Numbered legal actions, party `table_talk` (`say <msg>`), optional natural-language intent translation (`--nl-driver`), and `replay`-verifiable traces are included. Checkpoints store RNG state and exact HP for the player's own resume; they are not a shareable view, and `--resume` uses the drivers from the current command line rather than whatever the file names. `--save` and `--out-trace` refuse to overwrite an existing file unless `--force` is set. The `human` driver is only available in this interactive play command.
+Play any 5e 2024 (SRD 5.2) scenario directly in the terminal with an ASCII 5-ft tactical HUD. Opposing observations and the human menu show HP bands only: they do not include the other side's exact HP, temporary HP, AC, save DC, or spell slots. Numbered legal actions, party `table_talk` (`say <msg>`), optional natural-language intent translation (`--nl-driver`), and `replay`-verifiable traces are included. On a natural-language turn the trace keeps what the player typed: `player_input` and `nl_driver` on the action (or on the violation, if the engine rejected the translated intent), and `nl_driver` on `rejected_inputs` rows the translator declined. Replay ignores both keys. Checkpoints store RNG state and exact HP for the player's own resume; they are not a shareable view, and `--resume` uses the drivers from the current command line rather than whatever the file names. `--save` and `--out-trace` refuse to overwrite an existing file unless `--force` is set. The `human` driver is only available in this interactive play command.
 
 ```bash
 # Play 1 adventurer alongside AI companions (with live party table_talk)

@@ -179,9 +179,13 @@ Both `bin/srd-arena <subcommand>` and `bin/srd arena <subcommand>` expose identi
 - Save any match transcript via `--out-trace <path>` and verify deterministic replay via `bin/srd-arena replay <trace.json>` (dungeons: `--out-trace` on `dungeon`, then `dungeon-replay`). **Judge it by `deterministic_match` (and exit code 0), not by `status` or the digests:** a replay that diverges still reports `"status": "ok"`, and the two digests can match for a tampered trace. Only `deterministic_match: false` (exit 1, plus a `diffs` list naming the action) catches the difference.
 - **Paid benches are capped, and the cap fails closed.**
   - `bench --budget-usd N` needs `--budget-ledger PATH`. Create the ledger once with `--budget-ledger-init`, and share it across parallel benches.
-  - Every paid match reserves its per-match limit (`--budget-match-usd`, else a per-model default) before it starts.
+  - Every paid match reserves its per-match limit (`--budget-match-usd`, else a per-model default) before it starts: the contender's limit, plus the enemy's if `--enemy-agent` is a paid LLM.
   - A paid contender with no known price needs `--price MODEL=IN/OUT` (USD per million tokens). `claude-code:` is priced at 0.
   - A contender stops cleanly (`aborted_contenders`) when it runs out of credits or budget. Use `--matches-jsonl` to keep finished matches.
+  - A paid LLM `--enemy-agent` is priced and metered too:
+    - It needs a price (`--price MODEL=IN/OUT` if it has no default) and a per-match cap (`--budget-match-usd`, else a per-model default). Without them the bench refuses to start.
+    - A paid match reserves the contender's limit plus the enemy's, in one reservation. Match rows report `cost_usd` and `enemy_cost_usd`.
+    - If the enemy runs out of credits or goes over its match cap, every remaining contender stops with `enemy_<reason>`, and the aborted match is settled in the ledger.
 
 ### 3. Stage 3 MCP Discovery Mode (`--arena` / `SRD2024_ARENA=1`)
 - Launch **`bin/srd-mcp --arena`** (or set `SRD2024_ARENA=1`, or `bin/srd-engine-mcp --arena`) to advertise all **11 MCP tools** (5 Stage 1 + 3 Stage 2 + 3 Stage 3: `srd_arena_scenarios`, `srd_arena_run`, `srd_arena_bench`) plus `srd://arena/scenarios`.
@@ -207,6 +211,7 @@ Stage 4 extends the 5e 2024 (SRD 5.2) pack with interactive human-in-the-loop ta
 - **Interactive Play (`bin/srd-arena play` / `bin/srd arena play`):** Join any built-in or custom scenario with an ASCII 5-ft battlefield HUD. Opposing observations and menus use HP bands and do not include the other side's exact HP, temporary HP, AC, save DC, or spell slots. Numbered legal action menus, tactical shortcuts (`e`, `move <x> <y>`, `stand`, `say <msg>`, `save`, `quit`), and optional natural-language intent translation (`--nl-driver <spec>`). The `human` driver exists only in interactive play. Checkpoints hold RNG state and exact HP for the player's own resume; `--resume` takes drivers from the current command, and `--save` / `--out-trace` will not overwrite a file without `--force`.
   - Control one PC alongside AI companions (`--as pc-bram`), the whole party (`--as party`), the enemy side (`--as dm`), or mix arbitrary seats (`--seat pc-aldric=human --seat pc-lyra=heuristic-tactical`).
   - Pause/resume mid-match with `--save <checkpoint.json>` / `--resume <checkpoint.json>` and export deterministic traces via `--out-trace <trace.json>` (verifiable with `bin/srd-arena replay`).
+  - With `--nl-driver`, the trace keeps what the player typed: `player_input` and `nl_driver` on the action (or on its violation, if the engine rejected the translated intent), and `nl_driver` on `rejected_inputs` rows the translator declined. Replay ignores both.
   - `bin/srd-arena dungeon-play <dungeon>` plays a multi-room dungeon the same way and prompts for Short Rests between rooms.
 - **Browser Tabletop (`bin/srd-web [scenario] [--dungeon D] [--builder]`):** the same seats, drivers, checkpoints and traces as `play`, on a local web page.
   - It binds `127.0.0.1` only. Open the printed URL: every `/api/` call needs the per-launch token in its `#token=` fragment.

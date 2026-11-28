@@ -21,6 +21,7 @@ from __future__ import annotations
 import copy
 from fractions import Fraction
 import heapq
+import math
 import re
 from typing import Any
 
@@ -3231,7 +3232,7 @@ def _melee_reach_and_attack(combatant: dict[str, Any]) -> tuple[int, dict[str, A
             if a.get("kind") != "attack" or str(a.get("attack_kind") or "").lower() != "melee":
                 continue
             reach = int(a.get("reach_ft") or 5)
-            score = sum(avg(str(p.get("dice") or "0")) for p in a.get("damage_parts") or [] if not p.get("conditional"))
+            score = math.fsum(avg(str(p.get("dice") or "0")) for p in a.get("damage_parts") or [] if not p.get("conditional"))
             if score > best[0]:
                 best = (score, reach, a, "action")
     return best[1], best[2], best[3]

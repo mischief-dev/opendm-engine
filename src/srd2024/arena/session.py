@@ -25,7 +25,7 @@ from srd2024.engine.combat import step
 from srd2024.engine.dice import DeterministicRNG
 from srd2024.engine.store import RulesStore
 
-from .agents import AgentDriver, BaseLLMDriver, create_driver, scrub_secrets
+from .agents import AgentDriver, BaseLLMDriver, create_driver, nl_trace_fields, scrub_secrets
 from .human import HumanDriver, HumanSessionPause
 from .runner import (
     _arena_intent_rejection,
@@ -712,6 +712,7 @@ def run_interactive_session(
                             "attempt": attempt,
                             "intent": intent,
                             "error": err_msg,
+                            **nl_trace_fields(decision),
                         }
                     )
                     retry_feedback = scrub_secrets(
@@ -743,6 +744,7 @@ def run_interactive_session(
                                     "attempt": attempt,
                                     "intent": intent,
                                     "error": err_msg,
+                                    **nl_trace_fields(decision),
                                 }
                             )
                             retry_feedback = (
@@ -798,6 +800,7 @@ def run_interactive_session(
                             "state_diff": res.get("state_diff") or {},
                             "narrative_hooks": res.get("narrative_hooks") or [],
                             "usage": usage_dict,
+                            **nl_trace_fields(decision),
                         }
                     )
                     for h in res.get("narrative_hooks") or []:
@@ -824,6 +827,7 @@ def run_interactive_session(
                         "attempt": attempt,
                         "intent": intent,
                         "error": err_msg,
+                        **nl_trace_fields(decision),
                     }
                 )
                 retry_feedback = scrub_secrets(
