@@ -9,6 +9,10 @@ Usage:
     bin/srd-arena run crypt-of-ghouls --seed 8 --out-trace /tmp/crypt-8.json
     python3 scripts/audit_arena_trace.py /tmp/crypt-*.json
 
+Dungeon traces (`kind: "dungeon_trace"`, schema "5", #124) are audited room by room with the same checks, and each
+Short Rest between rooms is checked against the rooms around it (Hit Dice bounds and healing, HP cap, short-rest
+resources, Arcane Recovery, and the next room starting from the post-rest record).
+
 Exit code 1 if any rule has a violation. Reactions are checked: Opportunity Attacks (#38) and Shield's triggers (#33,
 #41): an attack hit that +5 AC would turn into a miss, or being targeted by Magic Missile (Shield is cast before
 the darts, and each dart is `spell_blocked`). An own-turn Shield, or a Shield with neither trigger, is a violation.
@@ -59,7 +63,109 @@ def dice_range(expr: str, crit: bool = False) -> tuple[int, int]:
 
 
 def audit(path: Path) -> None:
+    """Audit one trace file: a single-encounter MatchTranscript, or a dungeon trace (schema "5", #124)."""
     t = json.loads(path.read_text())
+    if is_dungeon_trace(t):
+        audit_dungeon(t, path.stem)
+    else:
+        audit_transcript(t, path.stem)
+
+
+def is_dungeon_trace(t: dict) -> bool:
+    return t.get("kind") == "dungeon_trace" or (str(t.get("schema_version")) == "5" and "rooms" in t)
+
+
+def audit_dungeon(t: dict, label: str) -> None:
+    """Each room is a full MatchTranscript, audited with the same checks; then the Short Rests between rooms."""
+    rooms = list(t.get("rooms") or [])
+    check("Dungeon trace has its rooms", bool(rooms), (label, 0), "no rooms")
+    for i, room in enumerate(rooms):
+        rid = str((room.get("scenario") or {}).get("id") or f"room-{i + 1}").split(":")[-1]
+        audit_transcript(room, f"{label}#room{i + 1}:{rid}")
+    for rest in t.get("rests") or []:
+        audit_rest(rest, rooms, label)
+
+
+def _room_pc(room: dict, key: str, cid: str) -> dict | None:
+    combs = (room.get(key) or {}).get("combatants") or {}
+    if isinstance(combs, list):
+        combs = {c["id"]: c for c in combs}
+    c = combs.get(cid)
+    return c if isinstance(c, dict) else None
+
+
+def audit_rest(rest: dict, rooms: list, label: str) -> None:
+    """Short Rest between rooms (SRD 5.2): Hit Dice spent within what's left, each die heals max(1, roll + CON),
+    HP capped at max, short-rest resources and Arcane Recovery within their limits, and the next room starts from
+    the post-rest record."""
+    i = int(rest.get("after_room_index", -1))
+    where = (f"{label}#rest-after-room{i + 1}", 0)
+    before_room = rooms[i] if 0 <= i < len(rooms) else None
+    after_room = rooms[i + 1] if 0 <= i + 1 < len(rooms) else None
+    check("Short Rest follows a room in the trace", before_room is not None, where, f"after_room_index {i}")
+    if before_room is None:
+        return
+    for cid, pc in (rest.get("per_pc") or {}).items():
+        w = (where[0], cid)
+        prev = _room_pc(before_room, "final_state", cid)
+        check("Short Rest PC is in the room it follows", prev is not None, w, cid)
+        if prev is None:
+            continue
+        hd = prev.get("hit_dice") or {}
+        die = int(hd.get("die", 0) or 0)
+        hd_before = int(hd.get("remaining", 0) or 0)
+        hp_max = int(prev.get("hp_max", 0))
+        con = int((prev.get("ability_mods") or {}).get("con", 0))
+        spent = int(pc.get("hit_dice_spent", 0))
+        rolls = [int(r) for r in pc.get("hit_dice_rolls") or []]
+        hp_before = int(pc.get("hp_before", 0))
+        hp_after = int(pc.get("hp_after", 0))
+        check("Short Rest HP before = the room's final HP", hp_before == int(prev.get("hp", -1)), w,
+              f"{hp_before} vs {prev.get('hp')}")
+        check("Short Rest spends 0..remaining Hit Dice", 0 <= spent <= hd_before, w, f"spent {spent} of {hd_before}")
+        check("Short Rest Hit Dice remaining = before - spent", int(pc.get("hit_dice_remaining", -1)) == hd_before - spent,
+              w, f"{pc.get('hit_dice_remaining')} vs {hd_before} - {spent}")
+        check("Short Rest has one roll per Hit Die, each 1..die", len(rolls) == spent and all(1 <= r <= die for r in rolls),
+              w, f"rolls {rolls} for {spent}d{die}")
+        healed = sum(max(1, r + con) for r in rolls)
+        check("Short Rest HP = min(max, before + sum(max(1, roll + CON)))", hp_after == min(hp_max, hp_before + healed),
+              w, f"{hp_after} vs min({hp_max}, {hp_before} + {healed})")
+        check("Short Rest HP <= max HP", hp_after <= hp_max, w, f"{hp_after} > {hp_max}")
+        res_prev = prev.get("class_resources") or {}
+        for rname, n in (pc.get("resources_recovered") or {}).items():
+            r = res_prev.get(rname) or {}
+            missing = max(0, int(r.get("max", 0)) - int(r.get("remaining", 0)))
+            recharge = str(r.get("recharge") or "")
+            cap = 1 if recharge == "short_rest_one" else (missing if recharge == "short_rest_all" else 0)
+            check("Short Rest restores only short-rest resources, within what was used",
+                  0 < int(n) <= min(cap, missing), w, f"{rname} +{n} (recharge {recharge or '?'}, used {missing})")
+        slots_rec = {int(k): int(v) for k, v in (pc.get("slots_recovered") or {}).items()}
+        if slots_rec:
+            sc = prev.get("spellcasting") or {}
+            pact = bool(sc.get("is_pact_magic"))
+            slots_now = {int(k): int(v) for k, v in (sc.get("slots") or {}).items()}
+            slots_max = {int(k): int(v) for k, v in (prev.get("slots_max") or sc.get("slots") or {}).items()}
+            within_max = all(slots_now.get(k, 0) + v <= slots_max.get(k, 0) for k, v in slots_rec.items())
+            check("Short Rest slot recovery stays within max slots", within_max, w, f"{slots_rec} now {slots_now} max {slots_max}")
+            if not pact:
+                ar = res_prev.get("arcane_recovery") or {}
+                budget = int(ar.get("budget_levels", (int(prev.get("level", 1)) + 1) // 2))
+                top = int(ar.get("max_slot_level", 5))
+                levels = sum(k * v for k, v in slots_rec.items())
+                check("Arcane Recovery: unused, slot levels <= budget, no slot above level 5",
+                      int(ar.get("remaining", 0)) >= 1 and levels <= budget and max(slots_rec) <= min(5, top),
+                      w, f"recovered {slots_rec} = {levels} levels, budget {budget}, remaining {ar.get('remaining')}")
+        nxt = _room_pc(after_room, "initial_state", cid) if after_room is not None else None
+        if nxt is not None:
+            check("Next room starts from the post-rest HP", int(nxt.get("hp", -1)) == hp_after, w,
+                  f"{nxt.get('hp')} vs {hp_after}")
+            nhd = nxt.get("hit_dice") or {}
+            check("Next room starts with the post-rest Hit Dice", int(nhd.get("remaining", -1)) == hd_before - spent, w,
+                  f"{nhd.get('remaining')} vs {hd_before - spent}")
+
+
+def audit_transcript(t: dict, label: str) -> None:
+    """Audit one MatchTranscript (a single encounter, or one dungeon room)."""
     cs = t["initial_state"]["combatants"]
     cs = cs if isinstance(cs, dict) else {c["id"]: c for c in cs}
     side = {i: c["side"] for i, c in cs.items()}
@@ -287,7 +393,7 @@ def audit(path: Path) -> None:
     prev_action_state: tuple[dict, str | None, list[list[dict]]] | None = None
 
     for a in t["actions"]:
-        where = (path.stem, a["seq"])
+        where = (label, a["seq"])
         intent = a["intent"]
         evs = a["events"]
         # Heroic Inspiration reroll (#79): restore pre-miss running state (e.g. undoing Graze damage)
