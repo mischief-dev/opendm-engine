@@ -18,7 +18,7 @@ Compile the `5e-bits/5e-srd-api` 2024 (SRD 5.2) English JSON dataset (`data/raw/
 4. **Three thin surfaces over one read-only query engine**:
    - **MCP server** (stdio JSON-RPC 2.0, 5 orthogonal tools)
    - **CLI** (same 5 subcommands, markdown or JSON output)
-   - **Agent Skill** (`skill/SKILL.md`, progressive disclosure playbook)
+   - **Agent Skill** (`skills/srd-2024/SKILL.md`, progressive disclosure playbook)
 5. **Zero-dependency Python stdlib**: Runs offline immediately with no package manager required.
 
 ---
@@ -51,14 +51,14 @@ Every path has **exactly one owner** so `compiler`, `surface`, and `verifier` ca
 | `src/srd2024/runtime/**` | `surface` | Read-only SQLite query engine, resolved-bundle engine, renderers, CLI, stdio MCP server |
 | `bin/srd` | `surface` | Executable CLI wrapper (`srd2024.runtime.cli:main`) |
 | `bin/srd-mcp` | `surface` | Executable MCP stdio server wrapper (`srd2024.runtime.mcp:main`) |
-| `skill/SKILL.md` | `surface` | Drop-in Agent Skill teaching progressive disclosure & tool usage |
+| `skills/srd-2024/SKILL.md` | `surface` | Drop-in Agent Skill teaching progressive disclosure & tool usage |
 | `README.md` | `surface` *(expands `repo-ops` stub)* | Quickstart, architecture, CLI/MCP/Skill docs, CC-BY-4.0 attribution |
 | `tests/**` | `verifier` | `unittest` verification suite covering build, schema, determinism, graph, bundle, CLI, MCP |
 
 **Hard boundary rules:**
 - `surface` opens `dist/srd2024.sqlite` strictly read-only (`file:<path>?mode=ro`, `uri=True`) against the schema in §5 and NEVER imports from `srd2024.compiler` or writes to `pyproject.toml` / `src/srd2024/__init__.py`.
-- `compiler` writes `dist/*` conforming to §4–§7 and NEVER creates or modifies `src/srd2024/runtime/**`, `bin/srd`, `bin/srd-mcp`, `skill/`, `README.md`, or `tests/`.
-- `verifier` NEVER modifies `data/raw/`, `src/`, `bin/`, `skill/`, or `dist/` (runs determinism/build tests in a temp dir or verifies `dist/` non-destructively).
+- `compiler` writes `dist/*` conforming to §4–§7 and NEVER creates or modifies `src/srd2024/runtime/**`, `bin/srd`, `bin/srd-mcp`, `skills/`, `README.md`, or `tests/`.
+- `verifier` NEVER modifies `data/raw/`, `src/`, `bin/`, `skills/`, or `dist/` (runs determinism/build tests in a temp dir or verifies `dist/` non-destructively).
 
 ---
 
@@ -403,7 +403,7 @@ Both `bin/srd` and `bin/srd-mcp` resolve the SQLite database in this order:
   - `tools/call` → dispatches to query engine, returns `{content: [{type: "text", text: <rendered>}], isError: <bool>}`. Unknown tool or invalid args return JSON-RPC error or `isError: true` cleanly without crashing the server loop.
   - `resources/list` & `resources/read` → lightweight exposure of `srd://meta` (provenance + catalog JSON) and `srd://card/<type>/<slug>` (full card markdown).
 
-### 9.4 Agent Skill (`skill/SKILL.md`)
+### 9.4 Agent Skill (`skills/srd-2024/SKILL.md`)
 - YAML frontmatter (`name: srd-2024`, `description: ...`).
 - Concise, operational guide teaching agents:
   1. **Progressive disclosure**: Start with `srd_list` or `srd_search` (cheap stubs) before fetching full rules.

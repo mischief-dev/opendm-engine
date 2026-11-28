@@ -19,7 +19,7 @@ Covers:
      srd2024.compiler or srd2024.rules_compiler.
    - Every Python module in src/srd2024/arena/** imports strictly Python 3.11+ stdlib or srd2024.
 5. Docs, Attribution & Trademark Hygiene:
-   - skill/SKILL.md and README.md document Stage 3 (srd-arena, srd arena, --arena) while preserving all
+   - skills/srd-2024/SKILL.md and README.md document Stage 3 (srd-arena, srd arena, --arena) while preserving all
      Stage 1+2 checks, verbatim CC-BY-4.0 attribution, and trademark hygiene.
 """
 
@@ -423,7 +423,7 @@ class TestStage3BoundaryHygieneAndDocs(unittest.TestCase):
         def _strip_allowed_urls(text: str) -> str:
             return re.sub(r"https?://\S+", "", text)
 
-        # skill/SKILL.md
+        # skills/srd-2024/SKILL.md
         skill_text = SKILL_PATH.read_text(encoding="utf-8")
         fm, body = split_frontmatter(skill_text)
         self.assertEqual(fm.get("name"), "srd-2024")
@@ -445,11 +445,11 @@ class TestStage3BoundaryHygieneAndDocs(unittest.TestCase):
             "srd_arena_run",
             "srd_arena_bench",
         ):
-            self.assertIn(expected, body, f"skill/SKILL.md missing expected Stage 1/2/3 reference: {expected}")
+            self.assertIn(expected, body, f"skills/srd-2024/SKILL.md missing expected Stage 1/2/3 reference: {expected}")
         self.assertIn(prov["content_license"]["attribution"][:40], skill_text)
         self.assertIsNone(
             trademark_re.search(_strip_allowed_urls(skill_text)),
-            "skill/SKILL.md contains prohibited third-party trademark outside upstream URLs",
+            "skills/srd-2024/SKILL.md contains prohibited third-party trademark outside upstream URLs",
         )
 
         # README.md

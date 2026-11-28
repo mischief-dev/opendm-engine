@@ -33,7 +33,7 @@ MANIFEST_PATH = DIST_DIR / "manifest.json"
 BIN_BUILD = REPO_ROOT / "bin" / "srd-build"
 BIN_SRD = REPO_ROOT / "bin" / "srd"
 BIN_MCP = REPO_ROOT / "bin" / "srd-mcp"
-SKILL_PATH = REPO_ROOT / "skill" / "SKILL.md"
+SKILL_PATH = REPO_ROOT / "skills" / "srd-2024" / "SKILL.md"
 README_PATH = REPO_ROOT / "README.md"
 PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
 
