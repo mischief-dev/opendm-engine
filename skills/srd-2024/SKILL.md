@@ -182,6 +182,7 @@ Both `bin/srd-arena <subcommand>` and `bin/srd arena <subcommand>` expose identi
   - Every paid match reserves its per-match limit (`--budget-match-usd`, else a per-model default) before it starts.
   - A paid contender with no known price needs `--price MODEL=IN/OUT` (USD per million tokens). `claude-code:` is priced at 0.
   - A contender stops cleanly (`aborted_contenders`) when it runs out of credits or budget. Use `--matches-jsonl` to keep finished matches.
+  - A paid LLM `--enemy-agent` is priced and metered too: it needs a price and limit (else the bench refuses to start), each match reserves contender + enemy limits together (`cost_usd`, `enemy_cost_usd`), and an enemy that runs out of credits or budget stops every remaining contender (`enemy_<reason>`).
 
 ### 3. Stage 3 MCP Discovery Mode (`--arena` / `SRD2024_ARENA=1`)
 - Launch **`bin/srd-mcp --arena`** (or set `SRD2024_ARENA=1`, or `bin/srd-engine-mcp --arena`) to advertise all **11 MCP tools** (5 Stage 1 + 3 Stage 2 + 3 Stage 3: `srd_arena_scenarios`, `srd_arena_run`, `srd_arena_bench`) plus `srd://arena/scenarios`.
