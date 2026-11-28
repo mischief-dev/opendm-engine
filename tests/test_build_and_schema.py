@@ -5,7 +5,7 @@ Covers:
 2. Determinism (temp-dir rebuild byte-identical for manifest, cards, web, counts, source_hash).
 3. Graph & schema integrity (FK check, 0 dangling refs, 0 self-edges, >=7,300 edges,
    meta_json preserved, no /api/images/ or REST collection edges, armor-2 clean).
-10. CC-BY-4.0 SRD 5.2 attribution & skill/SKILL.md quality.
+10. CC-BY-4.0 SRD 5.2 attribution & skills/srd-2024/SKILL.md quality.
 """
 
 from __future__ import annotations
@@ -330,7 +330,7 @@ class TestGraphAndSchemaIntegrity(unittest.TestCase):
 
 
 class TestAttributionAndSkill(unittest.TestCase):
-    """Criterion 10: CC-BY-4.0 SRD 5.2 attribution & skill/SKILL.md quality."""
+    """Criterion 10: CC-BY-4.0 SRD 5.2 attribution & skills/srd-2024/SKILL.md quality."""
 
     def test_manifest_attribution_equals_official_statement(self) -> None:
         """manifest.json attribution is the official SRD 5.2 statement."""
@@ -360,17 +360,17 @@ class TestAttributionAndSkill(unittest.TestCase):
         readme_md = README_PATH.read_text(encoding="utf-8")
         self.assertIn(expected_attr, readme_md)
 
-        # 5. skill/SKILL.md
+        # 5. skills/srd-2024/SKILL.md
         self.assertIn(expected_attr, SKILL_PATH.read_text(encoding="utf-8"))
 
     def test_skill_md_quality(self) -> None:
-        self.assertTrue(SKILL_PATH.is_file(), "skill/SKILL.md missing")
+        self.assertTrue(SKILL_PATH.is_file(), "skills/srd-2024/SKILL.md missing")
         skill_text = SKILL_PATH.read_text(encoding="utf-8")
         fm, body = split_frontmatter(skill_text)
         self.assertEqual(fm.get("name"), "srd-2024")
-        self.assertTrue(fm.get("description"), "skill/SKILL.md missing frontmatter description")
+        self.assertTrue(fm.get("description"), "skills/srd-2024/SKILL.md missing frontmatter description")
         for expected_tool in ("srd_search", "srd_get", "srd_list", "srd_graph", "srd_validate"):
-            self.assertIn(expected_tool, body, f"skill/SKILL.md should document {expected_tool}")
+            self.assertIn(expected_tool, body, f"skills/srd-2024/SKILL.md should document {expected_tool}")
         self.assertIn("dist/cards/INDEX.md", body)
 
 

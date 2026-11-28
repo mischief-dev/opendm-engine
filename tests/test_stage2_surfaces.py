@@ -18,7 +18,7 @@ Covers:
    - src/srd2024/runtime/** and src/srd2024/engine/** NEVER import
      srd2024.compiler or srd2024.rules_compiler.
 4. Docs & Skill:
-   - skill/SKILL.md and README.md document Stage 2 tools while preserving all
+   - skills/srd-2024/SKILL.md and README.md document Stage 2 tools while preserving all
      Stage 1 checks and CC-BY-4.0 attribution.
 """
 
@@ -409,7 +409,7 @@ class TestStage2BoundaryHygieneAndDocs(unittest.TestCase):
     def test_skill_and_readme_document_stage2_and_preserve_stage1(self) -> None:
         prov = load_provenance()
 
-        # skill/SKILL.md
+        # skills/srd-2024/SKILL.md
         skill_text = SKILL_PATH.read_text(encoding="utf-8")
         fm, body = split_frontmatter(skill_text)
         self.assertEqual(fm.get("name"), "srd-2024")
@@ -425,7 +425,7 @@ class TestStage2BoundaryHygieneAndDocs(unittest.TestCase):
             "srd_encounter",
             "srd-engine-mcp",
         ):
-            self.assertIn(expected, body, f"skill/SKILL.md should document {expected}")
+            self.assertIn(expected, body, f"skills/srd-2024/SKILL.md should document {expected}")
 
         # README.md
         readme_text = README_PATH.read_text(encoding="utf-8")

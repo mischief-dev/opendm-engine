@@ -10,7 +10,7 @@ A zero-server, local-first **5e 2024 (SRD 5.2)** knowledge pack compiled for AI 
 - **Three thin agent surfaces over one read-only engine**:
   - **CLI** (`bin/srd`) — Markdown or JSON output (Stage 1 retrieval + Stage 2 `rule`, `character`, `encounter`)
   - **Stdio MCP Server** (`bin/srd-mcp` / `bin/srd-engine-mcp`) — newline-delimited JSON-RPC 2.0 with 5 Stage 1 tools (or all 8 Stage 1 + Stage 2 tools via `bin/srd-engine-mcp` / `--engine`) + MCP resources
-  - **Drop-in Agent Skill** (`skill/SKILL.md`) — progressive disclosure, resolved-bundle & Stage 2 neuro-symbolic playbook
+  - **Drop-in Agent Skill** (`skills/srd-2024/SKILL.md`) — progressive disclosure, resolved-bundle & Stage 2 neuro-symbolic playbook
 - **Stage 2 Neuro-Symbolic Rules Compiler & Engine (`dist/rules.json`, `src/srd2024/engine/`)**: Offline deterministic prose-to-IR compiler with honest `full` / `partial` / `narrative` coverage grading (`dist/web/rules-coverage.json`), deterministic 5e 2024 character validator/statblock compiler, and pure JSON-serializable combat state machine (all 8 weapon masteries, all 15 conditions, spells, concentration, death saves, seeded RNG).
 - **Compiled Markdown cards (`dist/cards/`)**: 2,029 token-tight Markdown + YAML frontmatter files with relative cross-reference links and `dist/cards/INDEX.md` for pure file-reading agents.
 - **Zero-server static web exports (`dist/web/`)**: Lean JSON catalog, compact directed graph, and lazy per-type card shards for browser-side explorers and bundle inspectors.
@@ -338,9 +338,9 @@ Or pass an explicit database path via `"args": ["--db", "/path/to/srd2024.sqlite
 
 ---
 
-## Agent Skill (`skill/SKILL.md`)
+## Agent Skill (`skills/srd-2024/SKILL.md`)
 
-Point your agent runtime at [`skill/SKILL.md`](skill/SKILL.md) to teach progressive disclosure (`srd_list`/`srd_search` -> `srd_get` resolved bundles -> `srd_graph` reverse lookups -> `srd_validate` build verification), canonical `type:slug` disambiguation, and the file-only `dist/cards/` fallback.
+Point your agent runtime at [`skills/srd-2024/SKILL.md`](skills/srd-2024/SKILL.md) to teach progressive disclosure (`srd_list`/`srd_search` -> `srd_get` resolved bundles -> `srd_graph` reverse lookups -> `srd_validate` build verification), canonical `type:slug` disambiguation, and the file-only `dist/cards/` fallback.
 
 ---
 
@@ -364,7 +364,7 @@ data/raw/2024/en/*.json (25 upstream files, 2,029 entities)
              └──────────────────────────────────────────────────────────┘
                         │  strictly read-only (zero runtime LLM required for Stage 1+2)
                         ▼  src/srd2024/engine/ + src/srd2024/arena/ + src/srd2024/runtime/
-   bin/srd (CLI + arena) │ bin/srd-arena │ bin/srd-mcp (5 / --engine 8 / --arena 11 tools) │ bin/srd-engine-mcp │ skill/SKILL.md
+   bin/srd (CLI + arena) │ bin/srd-arena │ bin/srd-mcp (5 / --engine 8 / --arena 11 tools) │ bin/srd-engine-mcp │ skills/srd-2024/SKILL.md
 ```
 
 See [`docs/STAGE2-SPEC.md`](docs/STAGE2-SPEC.md) for the Stage 2 rules IR, character compiler, combat state machine, and agent surface contract, and [`docs/STAGE3-SPEC.md`](docs/STAGE3-SPEC.md) for the Stage 3 multi-agent tabletop arena, driver architecture, quantitative scorer, and trace replay contract.
@@ -408,7 +408,7 @@ See [`docs/SPEC.md`](docs/SPEC.md) for the complete schema and contract specific
 
 The site is **not live**. GitHub Pages is off, and `.github/workflows/pages.yml` does not turn it on. The workflow runs only when someone dispatches it by hand. Enabling Pages, and the first dispatch, need sign-off from the CTO and from Patrick.
 
-The job would publish a sibling layout (`web/`, `dist/`, `bin/`, and `skill/SKILL.md`) built from an allowlist, after the Node tests, the Python tests, and `scripts/check_site.sh`. CI (`.github/workflows/ci.yml`) runs those tests on pull requests and on pushes to `main`. It does not deploy.
+The job would publish a sibling layout (`web/`, `dist/`, `bin/`, and `skills/srd-2024/SKILL.md`) built from an allowlist, after the Node tests, the Python tests, and `scripts/check_site.sh`. CI (`.github/workflows/ci.yml`) runs those tests on pull requests and on pushes to `main`. It does not deploy.
 
 The kill switch, the 404 check, and rollback are in [`docs/SECURITY-PAGES.md`](docs/SECURITY-PAGES.md). The deployment decision is [ADR 0002](docs/adr/0002-pages-deploy-gates.md).
 

@@ -58,5 +58,5 @@ test("the page assigns that exact string to the footer", () => {
   assert.match(html, /\(MIT\)/);
   assert.match(html, /href="\.\.\/bin\/srd"/);
   assert.match(html, /href="\.\.\/bin\/srd-mcp"/);
-  assert.match(html, /href="\.\.\/skill\/SKILL\.md"/);
+  assert.match(html, /href="\.\.\/skills\/srd-2024\/SKILL\.md"/);
 });

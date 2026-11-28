@@ -36,7 +36,7 @@ class CheckSiteTests(unittest.TestCase):
         self.assertIn("dist/manifest.json", names)
         self.assertIn("dist/web/graph.json", names)
         self.assertIn("bin/srd", names)
-        self.assertIn("skill/SKILL.md", names)
+        self.assertIn("skills/srd-2024/SKILL.md", names)
         self.assertNotIn("dist/srd2024.sqlite", names)
         self.assertFalse(any(name.startswith("src/") for name in names))
         self.assertFalse(any(name.startswith("tests/") for name in names))
