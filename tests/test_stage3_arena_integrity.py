@@ -672,11 +672,17 @@ class TestNoopCastRegression(unittest.TestCase):
 
 
 class TestTalkSpamRegression(unittest.TestCase):
-    """CTO (Phase 3): talk-spam must stay at or under ~0.6x a random policy, and never win.
+    """CTO (Phase 3): talk-spam must stay at or under 0.6x a real policy, and never win.
 
     Measured on the calibration line-ups: 17.24 vs 32.75 (0.526) on seeds 1-3, 16.20 vs 35.97 (0.450) on seeds 1-10.
     After #53 and #90 it runs on seeds 1-10 (`_ORDER_SEEDS`): 16.77 vs 36.19 (0.463). Seeds 1-3 alone measured
     0.632, too few games for a ratio bound.
+
+    #132 (Patrick's pick, option b): the baseline is now `greedy`, not `random`. With a Shield donned, Two-Handed
+    weapons are stowed (SRD 5.2), so the random walker lost Bram's Shortbow and rarely reaches melee: random fell
+    36.22 -> 27.64 (goblin-ambush 37.7 -> 21.7) while talk-spam stayed put (16.65 -> 17.01), and talk-spam / random
+    rose 0.460 -> 0.615. The exploit didn't get stronger; the random baseline got weaker. Against greedy it is
+    17.01 / 82.97 = 0.205 (main before #132: 16.65 / 78.82 = 0.211).
     """
 
     def test_talk_spam_stays_under_six_tenths_of_random_with_zero_wins(self) -> None:
@@ -700,9 +706,9 @@ class TestTalkSpamRegression(unittest.TestCase):
             return sum(scores) / len(scores), wins
 
         talk_spam, talk_wins = mean_and_wins(_TalkSpam(rules))
-        random_score, _ = mean_and_wins(RandomDriver(seed=1, rules=rules))
+        greedy_score, _ = mean_and_wins(GreedyDriver(rules))
         self.assertEqual(talk_wins, 0, "talk-spam must never win")
-        self.assertLessEqual(talk_spam, 0.6 * random_score, f"talk-spam {talk_spam:.2f} vs random {random_score:.2f}")
+        self.assertLessEqual(talk_spam, 0.6 * greedy_score, f"talk-spam {talk_spam:.2f} vs greedy {greedy_score:.2f}")
 
 
 class TestScoreFloorAndOrdering(unittest.TestCase):

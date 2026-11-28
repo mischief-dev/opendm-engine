@@ -445,8 +445,9 @@ class TestInteractiveSessionsAndSeats(unittest.TestCase):
             else:
                 content = json.dumps(
                     {
-                        "intent": {"type": "attack", "actor_id": "pc-bram", "target_id": "goblin-1", "weapon": "shortbow"},
-                        "rationale": "Loose a shortbow arrow at Goblin Scout A.",
+                        # #132: a Javelin, since Bram's Shortbow is stowed while his Shield is donned.
+                        "intent": {"type": "attack", "actor_id": "pc-bram", "target_id": "goblin-1", "weapon": "javelin"},
+                        "rationale": "Hurl a javelin at Goblin Scout A.",
                         "table_talk": None,
                     }
                 )
@@ -464,7 +465,7 @@ class TestInteractiveSessionsAndSeats(unittest.TestCase):
         # Feed malformed NL command (recovers cleanly), then 2 plain-English commands, then end turn / finish
         script = [
             "garbled gibberish",
-            "I loose a shortbow arrow at Goblin Scout A",
+            "I hurl a javelin at Goblin Scout A",
             "Advance up to Goblin Scout A",
             "e",
         ] + ["1", "e"] * 25
@@ -487,7 +488,7 @@ class TestInteractiveSessionsAndSeats(unittest.TestCase):
 
         # Verify NL-translated intents actually executed in the transcript
         bram_intents = [a["intent"] for a in transcript["actions"] if a["actor_id"] == "pc-bram"]
-        self.assertTrue(any(i.get("type") == "attack" and i.get("weapon") == "shortbow" for i in bram_intents))
+        self.assertTrue(any(i.get("type") == "attack" and i.get("weapon") == "javelin" for i in bram_intents))
         self.assertTrue(any(i.get("type") == "move" and i.get("to") == {"x": 15, "y": 0} for i in bram_intents))
 
         rep = replay_match(transcript, self.rules)
@@ -615,14 +616,16 @@ class TestInteractiveSessionsAndSeats(unittest.TestCase):
         self.assertEqual(rep["diffs"], [])
 
     def test_heroic_inspiration_reroll_on_round2_javelin_miss_talia_hooks_and_replay(self) -> None:
-        # R1: Bram closes to (15,0) [5], attacks Goblin Scout A [1], end [e]; Talia casts Magic Missile at Scout A.
-        # R2: Bram throws Javelin at Goblin Scout B [2] -> misses (9 vs AC 15),
+        # R1: Bram closes to (15,0) [3], attacks Goblin Scout A [1], end [e]; Talia casts Magic Missile at Scout A.
+        # R2: Bram throws Javelin at Goblin Scout B [1] -> misses (9 vs AC 15),
         #     sees Heroic Inspiration option #1 in HUD/menu, types 'r' to reroll; Talia casts Ray of Frost.
         # (Seed 22 since #33: Talia no longer casts Shield on her own turn, which shifted seed 42's dice. Seed 10 since
         # #90: Talia no longer spends her opening turn on Mage Armor with a goblin in range.)
         # The menu script needs the original two-goblin line-up (before the difficulty retune added a Goblin Minion);
         # its replay then rebuilds the scenario from the trace, since the built-in line-up no longer matches.
-        script = ["5", "1", "e", "2", "r", "e"] + ["1", "e"] * 15
+        # #132: Bram's Shortbow is stowed while his Shield is donned, so his menu has two fewer attack rows:
+        # the close-in move is now [3] and the R2 Javelin at Scout B is [1].
+        script = ["3", "1", "e", "1", "r", "e"] + ["1", "e"] * 15
         in_fn, out_fn, outputs = _make_scripted_io(script, fallback="e")
         two_goblins = copy.deepcopy(_BUILTIN_SCENARIOS["goblin-ambush"])
         two_goblins["enemies"] = [e for e in two_goblins["enemies"] if e["id"] in ("goblin-1", "goblin-2")]

@@ -15,13 +15,15 @@ import operator
 import unittest
 from unittest import mock
 
-from srd2024.arena import HeuristicTacticalDriver, agents, dungeon, run_match
+from srd2024.arena import HeuristicTacticalDriver, agents, dungeon, load_scenario, run_match
 from srd2024.engine import combat
 from srd2024.engine.store import RulesStore
 
 # Re-pinned by #117: a heuristic turn in this match used to be cut short by the 6-intent cap because its moves
 # counted. The Fireball tie-break and the enemy win are unchanged.
-PINNED_DIGEST = "c6773d70808c2f550cf8c377e303567aa2a18788b6d0741d51eac8fdf37f8c37"
+# Re-pinned for #132: same tie, same Fireball and same enemy win; the final state now carries Dorian's Shield keys
+# (shield_donned, shield_ac_bonus, stowed_weapons), so the digest changed.
+PINNED_DIGEST = "82c574bc885cab1060c80317759794789704c4abb9c74cae4e0169fea7a4c931"
 
 
 def _py311_sum(iterable, start=0):
@@ -36,7 +38,14 @@ class TestFloatSumDeterminism(unittest.TestCase):
 
     def _match(self) -> dict:
         r = self.rules
-        return run_match("crypt-of-ghouls", party_driver=HeuristicTacticalDriver(r),
+        # The pinned tie comes from crypt seed 12 as it played before #132, when Aldric still swung his Greatsword
+        # with his Shield donned. #132 stows the Greatsword while shielded, which changes the fight, so this test
+        # pins that pre-#132 loadout (no Shield logic) to keep exercising the same float-sum tie.
+        scen = load_scenario("crypt-of-ghouls", r)
+        for c in scen["combatants"]:
+            if c["id"] == "pc-aldric":
+                c["statblock"] = dict(c["statblock"], shield_ac_bonus=0)
+        return run_match(scen, party_driver=HeuristicTacticalDriver(r),
                          enemy_driver=HeuristicTacticalDriver(r), rules=r, seed=12)
 
     def test_exact_tie_resolves_the_same_way_on_every_python(self) -> None:
