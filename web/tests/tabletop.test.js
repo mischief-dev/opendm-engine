@@ -343,6 +343,8 @@ test("the tabletop is plain modules with no HTML injection or inline styles, and
   assert.match(ui, /from "\.\.\/lib\/board-view\.js"/);
   assert.match(ui, /from "\.\.\/lib\/replay-view\.js"/);
   assert.match(ui, /\/api\/restart/);
+  assert.match(ui, /\/api\/builder\/edit/);
+  assert.match(ui, /\/api\/builder\/export/);
   assert.match(ui, /#\/replay/);
   const sites = readFileSync(new URL("../../scripts/site_files.py", import.meta.url), "utf8");
   assert.doesNotMatch(sites, /tabletop/);
@@ -404,4 +406,28 @@ test("unified finish-screen actions model works for single encounters and multi-
   assert.equal(isReplayHash("#/replay/"), true);
   assert.equal(isReplayHash(""), false);
   assert.equal(isReplayHash("#token=abc"), false);
+
+  // Builder runs expose Edit & Rerun on the finish screen and validate edit_builder/save_build/build_written (#133).
+  assert.equal(
+    validateState(state({ features: { nl: false, save: false, out_trace: false, resume: false, edit_builder: true, save_build: true }, build_written: true })).ok,
+    true,
+  );
+  assert.equal(
+    validateState(state({ features: { nl: false, save: false, out_trace: false, resume: false, edit_builder: "yes" } })).ok,
+    false,
+  );
+  assert.equal(validateState(state({ build_written: "yes" })).ok, false);
+
+  const builderDone = finishActions(state({
+    status: "finished",
+    decision: null,
+    menu: [],
+    build_written: true,
+    features: { nl: false, save: false, out_trace: false, resume: false, restart: true, edit_builder: true, save_build: true },
+    result: { winner: "party", rounds: 2, actions: 14, composite_score: 88.0 },
+  }));
+  assert.match(builderDone.summary, /Build saved \(--save-build\)/);
+  assert.deepEqual(builderDone.actions.map((a) => a.id), ["export", "replay", "play_again", "edit_builder"]);
+  assert.equal(builderDone.actions.find((a) => a.id === "edit_builder").label, "Edit & Rerun");
+  assert.equal(downloadName(null, "custom.dungeon.json"), "custom.dungeon.json");
 });

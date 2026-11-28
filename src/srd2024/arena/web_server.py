@@ -51,6 +51,8 @@ from .builder import (
     compile_launch_payload,
     compute_encounter_budget,
     get_builder_catalog,
+    import_builder_json,
+    normalize_builder_payload,
     search_monsters,
     validate_pc_spec,
 )
@@ -156,6 +158,7 @@ class TabletopConfig:
     resume_path: Path | None = None
     out_trace: Path | None = None
     auto_trace_dir: Path | None = None
+    save_build: Path | None = None
     force: bool = False
     builder_mode: bool = False
     dungeon: str | dict[str, Any] | None = None
@@ -519,7 +522,11 @@ class TabletopSession:
         self.trace_autosaved = False
         self.trace_path: str | None = None
         self._trace_owned_by_launch = False
+        self.build_written = False
+        self._build_owned_by_launch = False
         self.checkpoint_written = False
+        self._last_builder_payload: dict[str, Any] | None = None
+        self._last_compiled_build: dict[str, Any] | None = None
         self._resume_from: Path | None = config.resume_path
         self._scenario_name = "Custom Builder" if config.builder_mode else ""
         self._scenario_id = "builder" if config.builder_mode else ""
@@ -975,6 +982,22 @@ class TabletopSession:
             self._output(f"[Trace auto-saved to {self.trace_path}]")
         return None
 
+    def _write_build(self, spec: dict[str, Any]) -> str | None:
+        path = self.config.save_build
+        if path is None:
+            return None
+        try:
+            if path.exists() and not (self.config.force or self._build_owned_by_launch):
+                raise FileExistsError(f"Refusing to overwrite '{path}'. Pass --force to replace it.")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        except OSError as exc:
+            return f"Build not written: {exc}. Use Export JSON to download it."
+        self.build_written = True
+        self._build_owned_by_launch = True
+        self._output(f"[Build written to {path}]")
+        return None
+
     # ---- request-thread API --------------------------------------------------
 
     def start(self, wait_s: float = DEFAULT_WAIT_S) -> dict[str, Any]:
@@ -1061,7 +1084,13 @@ class TabletopSession:
                     error = entry["text"].strip()[len(_REJECTED_PREFIX):].strip()
             return self.snapshot(since=mark), error
 
-    def launch_custom(self, launch_spec: dict[str, Any], wait_s: float = DEFAULT_WAIT_S) -> dict[str, Any]:
+    def launch_custom(
+        self,
+        launch_spec: dict[str, Any],
+        wait_s: float = DEFAULT_WAIT_S,
+        *,
+        builder_payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Start a custom single encounter or 3-room dungeon from the builder lobby."""
         mode = launch_spec["mode"]
         if mode == "dungeon":
@@ -1075,6 +1104,12 @@ class TabletopSession:
         with self._cv:
             if self.status in ("running", "awaiting_input", "short_rest"):
                 raise ApiError(409, f"A session is already active ({self.status}); finish or quit it first.")
+            prev_thread = self._thread
+        if prev_thread is not None and prev_thread.is_alive():
+            prev_thread.join(timeout=2.0)
+        with self._cv:
+            if self.status in ("running", "awaiting_input", "short_rest"):
+                raise ApiError(409, f"A session is already active ({self.status}); finish or quit it first.")
             self.config.builder_mode = False
             self.config.play_as = launch_spec["play_as"]
             self.config.party_agent = launch_spec["party_agent"]
@@ -1082,15 +1117,20 @@ class TabletopSession:
             self.config.seed = int(launch_spec["seed"])
             self.config.allow_short_rest = bool(launch_spec.get("allow_short_rest", True))
             if mode == "dungeon":
+                compiled_spec = copy.deepcopy(launch_spec["dungeon"])
                 self.config.dungeon = launch_spec["dungeon"]
                 self.config.scenario = None
                 self._scenario_name = str(launch_spec["dungeon"]["name"])
                 self._scenario_id = str(launch_spec["dungeon"]["id"])
             else:
+                compiled_spec = copy.deepcopy(launch_spec["scenario"])
                 self.config.scenario = launch_spec["scenario"]
                 self.config.dungeon = None
                 self._scenario_name = str(launch_spec["scenario"]["name"])
                 self._scenario_id = str(launch_spec["scenario"]["id"])
+            self._last_compiled_build = {"mode": mode, "spec": compiled_spec}
+            if builder_payload is not None:
+                self._last_builder_payload = copy.deepcopy(builder_payload)
             self._resume_from = None
             self._abort = False
             self._pending = None
@@ -1104,14 +1144,73 @@ class TabletopSession:
             self.error = None
             self.notice = None
             self.pause_reason = None
+            self.checkpoint_written = False
             self._view = None
             self._menu = []
             mark = self._log_seq
+            build_notice = self._write_build(compiled_spec)
+            if build_notice:
+                self.notice = build_notice
             self.status = "running"
             self._thread = threading.Thread(target=self._run, name="srd-web-session", daemon=True)
             self._thread.start()
             self._wait_quiet(wait_s)
             return self.snapshot(since=mark)
+
+    def edit_builder(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Return to the Custom Builder lobby pre-populated with the last launched payload."""
+        with self._cv:
+            if self.status not in ("finished", "paused", "error"):
+                raise ApiError(409, f"The session is {self.status}; finish or quit before returning to the Builder.")
+            if self._last_builder_payload is None:
+                raise ApiError(409, "No custom Builder payload is stored for this session.")
+            prev_thread = self._thread
+        if prev_thread is not None and prev_thread.is_alive():
+            prev_thread.join(timeout=2.0)
+        with self._cv:
+            if self.status not in ("finished", "paused", "error"):
+                raise ApiError(409, f"The session is {self.status}; finish or quit before returning to the Builder.")
+            if self._last_builder_payload is None:
+                raise ApiError(409, "No custom Builder payload is stored for this session.")
+            draft = normalize_builder_payload(self._last_builder_payload, self.rules)
+            self.config.builder_mode = True
+            self._scenario_name = "Custom Builder"
+            self._scenario_id = "builder"
+            self._resume_from = None
+            self._abort = False
+            self._pending = None
+            self._pending_rest = None
+            self._last_rest_record = None
+            self.dungeon_progress = None
+            self.transcript = None
+            self.error = None
+            self.notice = None
+            self.pause_reason = None
+            self.trace_written = False
+            self.trace_autosaved = False
+            self.trace_path = None
+            self.checkpoint_written = False
+            self._view = None
+            self._menu = []
+            self._party_entries = {}
+            mark = self._log_seq
+            self.status = "builder"
+            return self.snapshot(since=mark), draft
+
+    def builder_draft(self) -> dict[str, Any] | None:
+        with self._cv:
+            payload = copy.deepcopy(self._last_builder_payload)
+        if payload is None:
+            return None
+        return normalize_builder_payload(payload, self.rules)
+
+    def export_build(self) -> tuple[str, dict[str, Any]]:
+        """Return `(mode, spec_dict)` for the most recently launched custom build."""
+        with self._cv:
+            saved = copy.deepcopy(self._last_compiled_build)
+        if saved is None:
+            raise ApiError(409, "No custom build has been launched yet; use POST /api/builder/export with a draft payload.")
+        return str(saved["mode"]), saved["spec"]
 
     def submit_short_rest(
         self,
@@ -1172,6 +1271,7 @@ class TabletopSession:
                     "nl": self.nl_driver is not None,
                     "save": self.config.save_path is not None,
                     "out_trace": self.config.out_trace is not None,
+                    "save_build": self.config.save_build is not None,
                     "resume": self.status == "paused" and self.checkpoint_written,
                     "restart": self.status in ("finished", "paused", "error")
                     and (
@@ -1179,6 +1279,8 @@ class TabletopSession:
                         or self.config.dungeon is not None
                         or self.config.resume_path is not None
                     ),
+                    "edit_builder": self.status in ("finished", "paused", "error")
+                    and self._last_builder_payload is not None,
                 },
                 "decision": self._decision_id if live else None,
                 "view": copy.deepcopy(self._view),
@@ -1195,6 +1297,7 @@ class TabletopSession:
                 "trace_written": self.trace_written,
                 "trace_autosaved": self.trace_autosaved,
                 "trace_path": self.trace_path,
+                "build_written": self.build_written,
                 "checkpoint_written": self.checkpoint_written,
                 "pause_reason": self.pause_reason,
                 "notice": self.notice,
@@ -1501,6 +1604,22 @@ class _Handler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/api/builder/catalog":
             self._json(200, get_builder_catalog(session.rules))
             return
+        if method == "GET" and path == "/api/builder/state":
+            if query:
+                raise ApiError(400, f"Unknown query parameter(s): {', '.join(sorted(query))}.")
+            draft = session.builder_draft()
+            self._json(200, {"has_draft": draft is not None, "builder_state": draft})
+            return
+        if method == "GET" and path == "/api/builder/export":
+            if query:
+                raise ApiError(400, f"Unknown query parameter(s): {', '.join(sorted(query))}.")
+            mode, spec = session.export_build()
+            suffix = "dungeon.json" if mode == "dungeon" else "scenario.json"
+            raw_name = f"{spec.get('id') or 'custom-build'}.{suffix}"
+            name = re.sub(r"[^A-Za-z0-9._-]", "-", raw_name)
+            body = (json.dumps(spec, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            self._send(200, body, "application/json; charset=utf-8", {"Content-Disposition": f'attachment; filename="{name}"'})
+            return
         if method == "GET" and path == "/api/builder/monsters":
             allowed_q = {"cr_min", "cr_max", "type", "coverage", "q", "limit", "offset"}
             unknown_q = set(query) - allowed_q
@@ -1551,7 +1670,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if method != "POST":
             raise ApiError(405 if path in _ALL_API_PATHS else 404, "Method not allowed." if path in _ALL_API_PATHS else "Not found.")
-        if path in _GET_API_PATHS:
+        if path in _GET_API_PATHS and path not in _API_PATHS:
             raise ApiError(405, "Method not allowed.")
         if path not in _API_PATHS:
             raise ApiError(404, "Not found.")
@@ -1581,8 +1700,43 @@ class _Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, exc.args[0] if exc.args else str(exc)) from None
             except ValueError as exc:
                 raise ApiError(422, str(exc)) from None
-            state = session.launch_custom(compiled)
+            state = session.launch_custom(compiled, builder_payload=body)
             self._json(200, {"ok": True, "error": None, "state": state})
+            return
+        if path == "/api/builder/export":
+            try:
+                compiled = compile_launch_payload(body, session.rules)
+            except KeyError as exc:
+                raise ApiError(400, exc.args[0] if exc.args else str(exc)) from None
+            except ValueError as exc:
+                raise ApiError(422, str(exc)) from None
+            mode = compiled["mode"]
+            spec = compiled["dungeon"] if mode == "dungeon" else compiled["scenario"]
+            suffix = "dungeon.json" if mode == "dungeon" else "scenario.json"
+            raw_name = f"{spec.get('id') or 'custom-build'}.{suffix}"
+            name = re.sub(r"[^A-Za-z0-9._-]", "-", raw_name)
+            payload_bytes = (json.dumps(spec, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            self._send(
+                200,
+                payload_bytes,
+                "application/json; charset=utf-8",
+                {"Content-Disposition": f'attachment; filename="{name}"'},
+            )
+            return
+        if path == "/api/builder/import":
+            try:
+                imported = import_builder_json(body, session.rules)
+            except KeyError as exc:
+                raise ApiError(400, exc.args[0] if exc.args else str(exc)) from None
+            except ValueError as exc:
+                raise ApiError(422, str(exc)) from None
+            self._json(200, {"ok": True, "error": None, **imported})
+            return
+        if path == "/api/builder/edit":
+            if set(body) - {"decision"}:
+                raise ApiError(400, "edit takes no fields.")
+            state, draft = session.edit_builder()
+            self._json(200, {"ok": True, "error": None, "state": state, "builder_state": draft})
             return
         if path == "/api/short-rest":
             extra = set(body) - {"take_rest", "plan"}
@@ -1649,8 +1803,23 @@ class _Handler(BaseHTTPRequestHandler):
         raise ApiError(404, "Not found.")  # pragma: no cover
 
 
-_GET_API_PATHS = {"/api/state", "/api/trace", "/api/sheet", "/api/builder/catalog", "/api/builder/monsters"}
-_BUILDER_POST_PATHS = {"/api/builder/validate-pc", "/api/builder/budget", "/api/builder/launch"}
+_GET_API_PATHS = {
+    "/api/state",
+    "/api/trace",
+    "/api/sheet",
+    "/api/builder/catalog",
+    "/api/builder/monsters",
+    "/api/builder/state",
+    "/api/builder/export",
+}
+_BUILDER_POST_PATHS = {
+    "/api/builder/validate-pc",
+    "/api/builder/budget",
+    "/api/builder/launch",
+    "/api/builder/export",
+    "/api/builder/import",
+    "/api/builder/edit",
+}
 _API_PATHS = {"/api/start", "/api/restart", "/api/action", "/api/nl", "/api/save", "/api/quit", "/api/short-rest", *_BUILDER_POST_PATHS}
 _ALL_API_PATHS = _GET_API_PATHS | _API_PATHS
 
@@ -1685,7 +1854,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--save", dest="save_path", default=None, help="Checkpoint path for the Save and Quit buttons (fixed at launch).")
     p.add_argument("--resume", dest="resume_path", default=None, help="Checkpoint JSON to resume.")
     p.add_argument("--out-trace", default=None, help="Write the final MatchTranscript JSON here (fixed at launch).")
-    p.add_argument("--force", action="store_true", default=False, help="Allow overwriting an existing --save or --out-trace file.")
+    p.add_argument(
+        "--save-build",
+        dest="save_build",
+        default=None,
+        help="Write the compiled custom ScenarioSpec or DungeonSpec JSON here when launching from the Builder (fixed at launch).",
+    )
+    p.add_argument("--force", action="store_true", default=False, help="Allow overwriting an existing --save, --out-trace, or --save-build file.")
     p.add_argument("--host", default=BIND_HOST, help="Only 127.0.0.1 is accepted.")
     p.add_argument("--port", type=int, default=0, help="Port on 127.0.0.1 (default 0: pick a free port).")
     return p
@@ -1709,12 +1884,20 @@ def config_from_args(args: argparse.Namespace) -> TabletopConfig:
         raise ValueError("--max-retries must be >= 0.")
     save_path = Path(args.save_path).expanduser() if args.save_path else None
     out_trace = Path(args.out_trace).expanduser() if args.out_trace else None
+    save_build = Path(args.save_build).expanduser() if getattr(args, "save_build", None) else None
     resume_path = Path(args.resume_path).expanduser() if args.resume_path else None
-    for label, path in (("--save", save_path), ("--out-trace", out_trace)):
+    output_paths = [("--save", save_path), ("--out-trace", out_trace), ("--save-build", save_build)]
+    for label, path in output_paths:
         if path is not None and path.exists() and not args.force:
             raise FileExistsError(f"Refusing to overwrite '{path}' ({label}). Pass --force to replace it.")
-    if save_path is not None and out_trace is not None and save_path.resolve() == out_trace.resolve():
-        raise ValueError("--save and --out-trace must be different files.")
+    resolved_outputs: dict[Path, str] = {}
+    for label, path in output_paths:
+        if path is None:
+            continue
+        res = path.resolve()
+        if res in resolved_outputs:
+            raise ValueError(f"{resolved_outputs[res]} and {label} must be different files.")
+        resolved_outputs[res] = label
     if resume_path is not None:
         load_session_checkpoint(resume_path)
     return TabletopConfig(
@@ -1734,6 +1917,7 @@ def config_from_args(args: argparse.Namespace) -> TabletopConfig:
         save_path=save_path,
         resume_path=resume_path,
         out_trace=out_trace,
+        save_build=save_build,
         force=bool(args.force),
         builder_mode=builder_mode,
         dungeon=getattr(args, "dungeon", None) if not builder_mode else None,

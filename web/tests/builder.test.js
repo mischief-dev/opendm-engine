@@ -4,16 +4,20 @@ import test from "node:test";
 
 import {
   DEFAULT_LIMITS,
+  MAX_IMPORT_BYTES,
   XP_TABLE_2024,
   addPartyMember,
   adjustRoomMonster,
   buildLaunchPayload,
+  builderStateFromDraft,
   computeLocalBudget,
   createBuilderState,
+  exportFilename,
   monsterQueryString,
   removePartyMember,
   roomCombatantCount,
   setBuilderMode,
+  validateImportedJsonText,
   validateShortRestPlan,
 } from "../tabletop/builder-model.js";
 import { STATUSES, statusText, validateState } from "../tabletop/tabletop-model.js";
@@ -143,6 +147,92 @@ test("tabletop-model accepts builder and short_rest lifecycle states", () => {
   assert.match(statusText(base), /Builder/);
   assert.equal(validateState({ ...base, status: "short_rest" }).ok, true);
   assert.match(statusText({ ...base, status: "short_rest" }), /Short Rest/);
+});
+
+test("builder exportFilename, import pre-validation, and draft hydration (#133)", () => {
+  assert.equal(exportFilename("Ashfall Keep!", "dungeon"), "ashfall-keep.dungeon.json");
+  assert.equal(exportFilename("  ", "encounter"), "custom-encounter.scenario.json");
+  assert.equal(exportFilename("../../../evil", "encounter"), "evil.scenario.json");
+
+  assert.equal(validateImportedJsonText("").ok, false);
+  assert.equal(validateImportedJsonText("{bad json").ok, false);
+  assert.equal(validateImportedJsonText("[]").ok, false);
+  assert.equal(validateImportedJsonText("42").ok, false);
+  assert.equal(validateImportedJsonText('{"a":"' + "x".repeat(MAX_IMPORT_BYTES) + '"}').ok, false);
+  const okJson = validateImportedJsonText('{"id":"x","party":[],"enemies":[]}');
+  assert.equal(okJson.ok, true);
+  assert.equal(okJson.data.id, "x");
+
+  const cat = sampleCatalog();
+  const draft = {
+    mode: "dungeon",
+    name: "Saved Vault",
+    party: [
+      { id: "pc-aldric", archetype: "fighter", spec: { name: "Aldric", class: "fighter", level: 3 }, validation: { valid: true } },
+    ],
+    rooms: [
+      {
+        id: "room-1",
+        name: "Gate",
+        map_preset: "pillared-crypt",
+        width_ft: 50,
+        height_ft: 35,
+        bounds: { min_x: 0, min_y: 0, max_x: 45, max_y: 30 },
+        terrain: { walls: [[20, 15]], difficult_terrain: [], cover: [] },
+        max_rounds: 10,
+        enemies: [{ monster: "goblin-warrior", name: "Goblin Warrior", cr: 0.25, xp: 50, coverage: "full", count: 2 }],
+      },
+      {
+        id: "room-2",
+        name: "Hall",
+        map_preset: "open-hall",
+        width_ft: 40,
+        height_ft: 30,
+        bounds: null,
+        terrain: null,
+        max_rounds: 12,
+        enemies: [{ monster: "skeleton", name: "Skeleton", cr: 0.25, xp: 50, coverage: "full", count: 1 }],
+      },
+      {
+        id: "room-3",
+        name: "Sanctum",
+        map_preset: "chokepoint-bridge",
+        width_ft: 45,
+        height_ft: 35,
+        bounds: null,
+        terrain: null,
+        max_rounds: 15,
+        enemies: [{ monster: "ghoul", name: "Ghoul", cr: 1, xp: 200, coverage: "full", count: 1 }],
+      },
+    ],
+    play_as: "pc-aldric",
+    party_agent: "heuristic-tactical",
+    enemy_agent: "greedy",
+    seed: 123,
+    allow_short_rest: false,
+  };
+  const hydrated = builderStateFromDraft(draft, cat);
+  assert.equal(hydrated.ok, true);
+  assert.equal(hydrated.state.mode, "dungeon");
+  assert.equal(hydrated.state.name, "Saved Vault");
+  assert.equal(hydrated.state.play_as, "pc-aldric");
+  assert.equal(hydrated.state.enemy_agent, "greedy");
+  assert.equal(hydrated.state.seed, 123);
+  assert.equal(hydrated.state.allow_short_rest, false);
+  assert.deepEqual(hydrated.state.rooms[0].terrain.walls, [[20, 15]]);
+
+  // Hydrated state round-trips cleanly back into buildLaunchPayload.
+  const built = buildLaunchPayload(hydrated.state);
+  assert.equal(built.ok, true);
+  assert.equal(built.payload.mode, "dungeon");
+  assert.equal(built.payload.rooms.length, 3);
+  assert.deepEqual(built.payload.rooms[0].terrain.walls, [[20, 15]]);
+
+  // Invalid play_as falls back safely to "party"; invalid draft fails closed.
+  const fallbackSeat = builderStateFromDraft({ ...draft, play_as: "pc-missing" }, cat);
+  assert.equal(fallbackSeat.ok, true);
+  assert.equal(fallbackSeat.state.play_as, "party");
+  assert.equal(builderStateFromDraft({ mode: "weird", party: [], rooms: [] }, cat).ok, false);
 });
 
 test("builder modules obey strict ADR 0001 CSP and stay off the Pages allowlist", () => {

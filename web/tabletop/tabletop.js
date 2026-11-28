@@ -54,6 +54,7 @@ let picked = null;
 let pendingMove = null;
 let currentClickNote = "";
 let builderMounted = false;
+let pendingBuilderDraft = null;
 let replayHandle = null;
 let replayOpen = false;
 let sheetOpener = null;
@@ -191,8 +192,9 @@ function buildShell() {
   const saveBtn = el("button", { type: "button", class: "btn", text: "Save checkpoint" });
   const quitBtn = el("button", { type: "button", class: "btn", text: "Quit" });
   const resumeBtn = el("button", { type: "button", class: "btn primary", text: "Resume from checkpoint" });
+  const editBuilderBtn = el("button", { type: "button", class: "btn", text: "Edit & Rerun" });
   const exportBtn = el("button", { type: "button", class: "btn primary", text: "Export trace" });
-  const tools = el("div", { class: "rp-row tt-tools" }, [saveBtn, quitBtn, resumeBtn, exportBtn]);
+  const tools = el("div", { class: "rp-row tt-tools" }, [saveBtn, quitBtn, resumeBtn, editBuilderBtn, exportBtn]);
   const head = el("div", { class: "tt-head" }, [el("div", {}, [title, pills]), tools]);
 
   const status = el("div", { class: "rp-status", "aria-live": "polite" });
@@ -259,6 +261,7 @@ function buildShell() {
   saveBtn.addEventListener("click", () => send("/api/save", { decision: state && state.decision }));
   quitBtn.addEventListener("click", () => send("/api/quit", { decision: state && state.decision }));
   resumeBtn.addEventListener("click", () => send("/api/start", {}));
+  editBuilderBtn.addEventListener("click", editBuilder);
   exportBtn.addEventListener("click", exportTrace);
   moveBtn.addEventListener("click", () => {
     const got = moveBodyFromInput(moveX.value, moveY.value, state && state.decision);
@@ -302,7 +305,7 @@ function buildShell() {
     if (sheetOpener && document.contains(sheetOpener)) sheetOpener.focus();
     sheetOpener = null;
   });
-  return { title, pills, saveBtn, quitBtn, resumeBtn, exportBtn, status, stage, finishBox, replayBox, builderBox, restBox, combatStage, boardBox, legend, clickNote, targets, reroll, menuBox, moveRow, moveBtn, moveX, moveY, sayRow, sayBtn, sayInput, nlRow, nlBtn, nlInput, me, roster, talk, log, sheet, keyHint };
+  return { title, pills, saveBtn, quitBtn, resumeBtn, editBuilderBtn, exportBtn, status, stage, finishBox, replayBox, builderBox, restBox, combatStage, boardBox, legend, clickNote, targets, reroll, menuBox, moveRow, moveBtn, moveX, moveY, sayRow, sayBtn, sayInput, nlRow, nlBtn, nlInput, me, roster, talk, log, sheet, keyHint };
 }
 
 // ---- painting ----------------------------------------------------------------
@@ -329,6 +332,7 @@ function paint() {
     }
   }
   if (s.checkpoint_written) ui.pills.append(el("span", { class: "pill", text: "Checkpoint saved" }));
+  if (s.build_written) ui.pills.append(el("span", { class: "pill", text: "Build saved (--save-build)" }));
   const isBuilder = s.status === "builder";
   const isShortRest = s.status === "short_rest";
   const finish = finishActions(s);
@@ -342,8 +346,12 @@ function paint() {
   if (isBuilder) {
     if (!builderMounted) {
       builderMounted = true;
+      const initialDraft = pendingBuilderDraft;
+      pendingBuilderDraft = null;
       mountBuilderView(ui.builderBox, {
         api,
+        initialDraft,
+        exportBuild,
         onLaunched: (nextState, err) => {
           builderMounted = false;
           accept(nextState, err, { afterAction: true });
@@ -380,6 +388,7 @@ function paintFinish(finish) {
     if (act.id === "export") b.addEventListener("click", exportTrace);
     else if (act.id === "replay") b.addEventListener("click", openReplay);
     else if (act.id === "play_again") b.addEventListener("click", playAgain);
+    else if (act.id === "edit_builder") b.addEventListener("click", editBuilder);
     actionsRow.append(b);
   }
   ui.finishBox.replaceChildren(
@@ -486,6 +495,8 @@ function paintControls() {
   ui.quitBtn.disabled = !live;
   ui.resumeBtn.hidden = !f.resume;
   ui.resumeBtn.disabled = busy;
+  ui.editBuilderBtn.hidden = !f.edit_builder || !s || s.status === "finished" || replayOpen;
+  ui.editBuilderBtn.disabled = busy;
   ui.exportBtn.hidden = !s || s.status === "finished" || replayOpen;
   ui.exportBtn.disabled = !s || s.status !== "finished";
   ui.nlRow.hidden = !f.nl;
@@ -772,7 +783,13 @@ async function openReplay() {
   const againBtn = el("button", { type: "button", class: "btn primary", text: "Play again" });
   againBtn.disabled = Boolean(state.features && state.features.restart === false);
   againBtn.addEventListener("click", playAgain);
-  const bar = el("div", { class: "panel pad rp-row tt-replay-bar" }, [backBtn, expBtn, againBtn]);
+  const barButtons = [backBtn, expBtn, againBtn];
+  if (state.features && state.features.edit_builder) {
+    const editBtn = el("button", { type: "button", class: "btn", text: "Edit & Rerun" });
+    editBtn.addEventListener("click", editBuilder);
+    barButtons.push(editBtn);
+  }
+  const bar = el("div", { class: "panel pad rp-row tt-replay-bar" }, barButtons);
   ui.replayBox.replaceChildren(bar, stage);
   if (!isReplayHash(location.hash)) {
     history.pushState(null, "", "#/replay");
@@ -788,6 +805,66 @@ async function playAgain() {
   setClickNote("");
   ui.log.replaceChildren();
   await send("/api/restart", {});
+}
+
+async function editBuilder() {
+  if (busy || !state) return;
+  disposeLocalReplay({ updateHash: true });
+  busy = true;
+  picked = null;
+  pendingMove = null;
+  setClickNote("");
+  paintControls();
+  const got = await api("POST", "/api/builder/edit", {});
+  busy = false;
+  if (got && got.body && got.body.state) {
+    builderMounted = false;
+    pendingBuilderDraft = got.body.builder_state || null;
+    ui.log.replaceChildren();
+    accept(got.body.state, got.body.error, { afterAction: true });
+  } else {
+    paintControls();
+  }
+}
+
+async function exportBuild(payload, fallbackName) {
+  let res;
+  try {
+    res = await fetch("/api/builder/export", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+    });
+  } catch (err) {
+    showError("The local server did not answer.", [err && err.message ? err.message : "Network error"]);
+    return { ok: false, filename: null };
+  }
+  if (!res.ok) {
+    let errText = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data && typeof data.error === "string") errText = data.error;
+    } catch {
+      // ignore non-JSON error body
+    }
+    showError("Could not export custom build.", [errText]);
+    return { ok: false, filename: null };
+  }
+  const filename = downloadName(res.headers.get("Content-Disposition"), fallbackName || "custom-build.json");
+  const blob = await res.blob();
+  const url = URL.createObjectURL(new Blob([blob], { type: "application/json" }));
+  const a = el("a", { href: url, download: filename });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+  return { ok: true, filename };
 }
 
 window.addEventListener("hashchange", () => {

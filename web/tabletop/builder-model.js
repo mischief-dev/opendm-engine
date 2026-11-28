@@ -37,6 +37,7 @@ export const XP_TABLE_2024 = {
 };
 
 export const ALLOWED_DRIVERS = ["heuristic-tactical", "greedy", "random"];
+export const MAX_IMPORT_BYTES = 64 * 1024;
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
 
@@ -324,6 +325,121 @@ export function buildLaunchPayload(bstate) {
     allow_short_rest: Boolean(bstate.allow_short_rest),
   };
   return { ok: true, errors: [], payload };
+}
+
+/**
+ * Safe default download filename for an exported ScenarioSpec or DungeonSpec JSON (#133).
+ */
+export function exportFilename(name, mode) {
+  const fallback = mode === "dungeon" ? "custom-dungeon" : "custom-encounter";
+  const slug = String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  const suffix = mode === "dungeon" ? "dungeon.json" : "scenario.json";
+  return `${slug || fallback}.${suffix}`;
+}
+
+/**
+ * Parse and pre-check uploaded JSON text before sending it to `POST /api/builder/import` (#133).
+ * @param {string} rawText
+ * @returns {{ ok: true, error: null, data: object } | { ok: false, error: string, data: null }}
+ */
+export function validateImportedJsonText(rawText) {
+  if (typeof rawText !== "string" || !rawText.trim()) {
+    return { ok: false, error: "Selected file is empty.", data: null };
+  }
+  const byteLen = new TextEncoder().encode(rawText).length;
+  if (byteLen > MAX_IMPORT_BYTES) {
+    return { ok: false, error: `File exceeds the ${MAX_IMPORT_BYTES}-byte builder import cap.`, data: null };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, error: "Selected file is not valid JSON.", data: null };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "Imported JSON must be an object (ScenarioSpec, DungeonSpec, or Builder payload).", data: null };
+  }
+  return { ok: true, error: null, data: parsed };
+}
+
+/**
+ * Hydrate a live Builder state from a server-normalized draft returned by
+ * `POST /api/builder/import`, `POST /api/builder/edit`, or `GET /api/builder/state` (#133).
+ * @param {object | null} draft
+ * @param {object | null} catalog
+ * @returns {{ ok: true, error: null, state: object } | { ok: false, error: string, state: null }}
+ */
+export function builderStateFromDraft(draft, catalog = null) {
+  if (!draft || typeof draft !== "object" || Array.isArray(draft)) {
+    return { ok: false, error: "Builder draft is malformed.", state: null };
+  }
+  const mode = draft.mode === "dungeon" ? "dungeon" : draft.mode === "encounter" ? "encounter" : null;
+  if (!mode) return { ok: false, error: "Builder draft mode must be 'encounter' or 'dungeon'.", state: null };
+  if (!Array.isArray(draft.party) || !draft.party.length) {
+    return { ok: false, error: "Builder draft must include at least one PC.", state: null };
+  }
+  const expectedRooms = mode === "dungeon" ? 3 : 1;
+  if (!Array.isArray(draft.rooms) || draft.rooms.length !== expectedRooms) {
+    return { ok: false, error: `Mode '${mode}' requires ${expectedRooms} room(s).`, state: null };
+  }
+  const limits = { ...DEFAULT_LIMITS, ...(catalog && catalog.limits ? catalog.limits : {}) };
+  const party = draft.party.map((p, idx) => ({
+    id: String(p.id || `pc-${idx + 1}`),
+    archetype: String(p.archetype || p.spec?.class || "custom"),
+    spec: clone(p.spec),
+    validation: p.validation ? clone(p.validation) : null,
+  }));
+  const partyIds = new Set(party.map((p) => p.id));
+  const rooms = draft.rooms.map((r, idx) => ({
+    id: String(r.id || `room-${idx + 1}`),
+    name: String(r.name || `Room ${idx + 1}`),
+    map_preset: String(r.map_preset || "open-hall"),
+    width_ft: Number(r.width_ft) || 50,
+    height_ft: Number(r.height_ft) || 35,
+    bounds: r.bounds ? clone(r.bounds) : null,
+    terrain: r.terrain ? clone(r.terrain) : null,
+    max_rounds: Number(r.max_rounds) || 12,
+    enemies: Array.isArray(r.enemies)
+      ? r.enemies.map((e) => ({
+          monster: String(e.monster),
+          name: String(e.name || e.monster),
+          cr: e.cr ?? 0,
+          xp: Number(e.xp) || 0,
+          coverage: String(e.coverage || "partial"),
+          count: Math.max(1, Number(e.count) || 1),
+        }))
+      : [],
+  }));
+  const playAs =
+    draft.play_as === "party" || draft.play_as === "dm" || partyIds.has(draft.play_as)
+      ? draft.play_as
+      : "party";
+  const partyAgent = ALLOWED_DRIVERS.includes(draft.party_agent) ? draft.party_agent : "heuristic-tactical";
+  const enemyAgent = ALLOWED_DRIVERS.includes(draft.enemy_agent) ? draft.enemy_agent : "heuristic-tactical";
+  const seed = Number.isInteger(Number(draft.seed)) ? Number(draft.seed) : 42;
+  return {
+    ok: true,
+    error: null,
+    state: {
+      mode,
+      name: String(draft.name || (mode === "dungeon" ? "Custom Dungeon" : "Custom Encounter")),
+      activeRoom: 0,
+      party,
+      rooms,
+      play_as: playAs,
+      party_agent: partyAgent,
+      enemy_agent: enemyAgent,
+      seed,
+      allow_short_rest: draft.allow_short_rest !== undefined ? Boolean(draft.allow_short_rest) : true,
+      limits,
+      nextPcSeq: party.length + 1,
+    },
+  };
 }
 
 /**

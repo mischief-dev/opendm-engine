@@ -1530,6 +1530,390 @@ def compile_launch_payload(
     }
 
 
+# ----------------------------------------------------------------------
+# Export / Import & Builder Draft Hydration (#133)
+# ----------------------------------------------------------------------
+
+
+def _infer_archetype(spec: dict[str, Any]) -> str:
+    cls = strip_prefix(str(spec.get("class") or ""))
+    sub = strip_prefix(str(spec.get("subclass") or "")) if spec.get("subclass") else None
+    if sub:
+        for arch in ALL_ARCHETYPES:
+            defn = _ARCHETYPE_DEFS[arch]
+            if defn["class"] == cls and defn["subclass"] == sub:
+                return arch
+    for arch in ALL_ARCHETYPES:
+        if _ARCHETYPE_DEFS[arch]["class"] == cls:
+            return arch
+    return cls or "custom"
+
+
+def _aggregate_room_enemies(
+    raw_enemies: Any,
+    rules: RulesStore,
+    room_label: str,
+) -> tuple[list[dict[str, Any]], int]:
+    """Validate and aggregate room enemies into enriched builder rows."""
+    if not isinstance(raw_enemies, list) or not raw_enemies:
+        raise ValueError(f"{room_label} must define at least {MIN_ENEMIES_PER_ROOM} enemy.")
+
+    order: list[str] = []
+    counts: dict[str, int] = {}
+    rows: dict[str, dict[str, Any]] = {}
+    total_enemies = 0
+
+    for idx, entry in enumerate(raw_enemies):
+        if not isinstance(entry, dict):
+            raise ValueError(f"{room_label}.enemies[{idx}] must be an object.")
+        raw_slug = entry.get("monster")
+        if not isinstance(raw_slug, str) or not raw_slug.strip():
+            raise ValueError(f"{room_label}.enemies[{idx}] must specify an SRD 'monster' slug.")
+        m_slug = strip_prefix(raw_slug)
+        m_rec = rules.get_monster(m_slug)
+        if m_rec is None:
+            raise ValueError(f"Unknown monster '{raw_slug}' in {room_label}.")
+        count = entry.get("count", 1)
+        if not _is_int(count) or not (1 <= count <= MAX_ENEMIES_PER_ROOM):
+            raise ValueError(f"Enemy count for '{m_slug}' must be 1..{MAX_ENEMIES_PER_ROOM}.")
+        total_enemies += int(count)
+        if m_slug not in counts:
+            order.append(m_slug)
+            counts[m_slug] = 0
+            rows[m_slug] = _monster_catalog_row(m_slug, m_rec)
+        counts[m_slug] += int(count)
+
+    if not (MIN_ENEMIES_PER_ROOM <= total_enemies <= MAX_ENEMIES_PER_ROOM):
+        raise ValueError(
+            f"{room_label} must have between {MIN_ENEMIES_PER_ROOM} and {MAX_ENEMIES_PER_ROOM} enemies (got {total_enemies})."
+        )
+
+    out: list[dict[str, Any]] = []
+    for m_slug in order:
+        cat = rows[m_slug]
+        out.append(
+            {
+                "monster": m_slug,
+                "name": cat["name"],
+                "cr": cat["cr"],
+                "xp": cat["xp"],
+                "coverage": cat["coverage"],
+                "count": counts[m_slug],
+            }
+        )
+    return out, total_enemies
+
+
+def _derive_bounds_from_positions(positions: list[dict[str, Any]]) -> dict[str, int]:
+    pts: list[tuple[int, int]] = []
+    for p in positions:
+        if isinstance(p, dict) and _is_int(p.get("x")) and _is_int(p.get("y")):
+            pts.append((int(p["x"]), int(p["y"])))
+    if not pts:
+        return {"min_x": 0, "min_y": 0, "max_x": 45, "max_y": 30}
+    min_x = min(0, _snap5(min(x for x, _ in pts)))
+    min_y = min(0, _snap5(min(y for _, y in pts)))
+    max_x = max(min_x + 35, _snap5(max(x for x, _ in pts)) + 5)
+    max_y = max(min_y + 25, _snap5(max(y for _, y in pts)) + 5)
+    return {"min_x": min_x, "min_y": min_y, "max_x": max_x, "max_y": max_y}
+
+
+def _validate_optional_positions(
+    positions: list[tuple[str, Any]],
+    bounds: dict[str, int],
+    terrain: dict[str, Any],
+) -> None:
+    occupied: set[tuple[int, int]] = set()
+    for label, pos in positions:
+        if pos is None:
+            continue
+        if not isinstance(pos, dict) or not (_is_int(pos.get("x")) and _is_int(pos.get("y"))):
+            raise ValueError(f"{label} position must have integer x and y.")
+        p = {"x": int(pos["x"]), "y": int(pos["y"])}
+        if p["x"] % 5 or p["y"] % 5:
+            raise ValueError(f"{label} position ({p['x']}, {p['y']}) must be 5-ft aligned.")
+        if not in_bounds(p, bounds):
+            raise ValueError(f"{label} position ({p['x']}, {p['y']}) is outside room bounds.")
+        if is_wall(p, terrain):
+            raise ValueError(f"{label} position ({p['x']}, {p['y']}) cannot be on a wall.")
+        key = (p["x"], p["y"])
+        if key in occupied:
+            raise ValueError(f"{label} overlaps another combatant at ({p['x']}, {p['y']}).")
+        occupied.add(key)
+
+
+def normalize_builder_payload(
+    body: dict[str, Any],
+    rules: RulesStore,
+) -> dict[str, Any]:
+    """Validate a Builder launch payload and return an enriched builder draft for UI hydration."""
+    compiled = compile_launch_payload(body, rules)
+    mode = compiled["mode"]
+    spec_obj = compiled["dungeon"] if mode == "dungeon" else compiled["scenario"]
+    raw_rooms = body["rooms"]
+
+    party_rows: list[dict[str, Any]] = []
+    for entry in spec_obj["party"]:
+        spec = copy.deepcopy(entry["spec"])
+        party_rows.append(
+            {
+                "id": entry["id"],
+                "archetype": _infer_archetype(spec),
+                "spec": spec,
+                "validation": validate_pc_spec(spec, rules),
+            }
+        )
+
+    room_rows: list[dict[str, Any]] = []
+    for idx, raw_room in enumerate(raw_rooms):
+        enemies, _ = _aggregate_room_enemies(raw_room.get("enemies"), rules, f"rooms[{idx}]")
+        if raw_room.get("bounds") is not None:
+            bounds, terrain = validate_builder_bounds_and_terrain(raw_room.get("bounds"), raw_room.get("terrain"))
+            width_ft = bounds["max_x"] - bounds["min_x"] + 5
+            height_ft = bounds["max_y"] - bounds["min_y"] + 5
+            preset_id = str(raw_room.get("map_preset") or "open-hall")
+            out_bounds: dict[str, int] | None = bounds
+            out_terrain: dict[str, Any] | None = terrain
+        else:
+            preset_id = str(raw_room.get("map_preset") or "open-hall")
+            width_ft = int(raw_room.get("width_ft", 50))
+            height_ft = int(raw_room.get("height_ft", 35))
+            out_bounds = None
+            out_terrain = copy.deepcopy(raw_room["terrain"]) if raw_room.get("terrain") is not None else None
+        room_rows.append(
+            {
+                "id": _slugify_id(str(raw_room.get("id") or f"room-{idx + 1}"), f"room-{idx + 1}"),
+                "name": str(raw_room.get("name") or f"Room {idx + 1}").strip()[:80],
+                "map_preset": preset_id,
+                "width_ft": width_ft,
+                "height_ft": height_ft,
+                "bounds": out_bounds,
+                "terrain": out_terrain,
+                "max_rounds": int(raw_room.get("max_rounds", 12)),
+                "enemies": enemies,
+            }
+        )
+
+    return {
+        "mode": mode,
+        "name": str(spec_obj["name"]),
+        "party": party_rows,
+        "rooms": room_rows,
+        "play_as": compiled["play_as"],
+        "party_agent": compiled["party_agent"],
+        "enemy_agent": compiled["enemy_agent"],
+        "seed": int(compiled["seed"]),
+        "allow_short_rest": bool(compiled["allow_short_rest"]),
+    }
+
+
+def _import_party_entries(raw_party: Any, rules: RulesStore) -> list[dict[str, Any]]:
+    if not isinstance(raw_party, list) or not (MIN_PARTY_SIZE <= len(raw_party) <= MAX_PARTY_SIZE):
+        raise ValueError(f"'party' must have between {MIN_PARTY_SIZE} and {MAX_PARTY_SIZE} PCs.")
+    seen_ids: set[str] = set()
+    party_rows: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw_party):
+        if not isinstance(entry, dict):
+            raise ValueError(f"party[{idx}] must be an object.")
+        spec = entry.get("spec")
+        if not isinstance(spec, dict):
+            raise ValueError(f"party[{idx}] must include a CharacterBuildSpec 'spec' object.")
+        cid = _slugify_id(str(entry.get("id") or f"pc-{idx + 1}"), f"pc-{idx + 1}")
+        if cid in seen_ids:
+            cid = f"{cid}-{idx + 1}"
+        seen_ids.add(cid)
+        val = validate_pc_spec(spec, rules)
+        if not val["valid"]:
+            msg = "; ".join(e.get("message", "invalid") for e in val["errors"][:3])
+            raise ValueError(f"Invalid PC '{cid}': {msg}")
+        party_rows.append(
+            {
+                "id": cid,
+                "archetype": _infer_archetype(spec),
+                "spec": copy.deepcopy(spec),
+                "validation": val,
+            }
+        )
+    return party_rows
+
+
+def import_builder_json(
+    raw: dict[str, Any],
+    rules: RulesStore,
+) -> dict[str, Any]:
+    """Validate and convert an uploaded ScenarioSpec, DungeonSpec, or Builder payload into builder state.
+
+    Enforces all `#21` security and size caps server-side.
+    Raises `KeyError` (400) for unrecognized/malformed payloads or `ValueError` (422) for semantic/cap violations.
+    """
+    if not isinstance(raw, dict):
+        raise KeyError("Imported JSON must be an object.")
+
+    # Case 1: Native builder launch payload.
+    if "mode" in raw and "rooms" in raw and "enemies" not in raw:
+        return {
+            "kind": "builder",
+            "builder_state": normalize_builder_payload(raw, rules),
+        }
+
+    # Case 2: Compiled DungeonSpec JSON (has party + rooms).
+    if "rooms" in raw and "party" in raw and "enemies" not in raw:
+        raw_name = raw.get("name") or raw.get("id") or "Imported Dungeon"
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise KeyError("'name' must be a non-empty string.")
+        name = raw_name.strip()[:100]
+        party_rows = _import_party_entries(raw.get("party"), rules)
+        party_ids = {p["id"] for p in party_rows}
+
+        raw_rooms = raw.get("rooms")
+        if not isinstance(raw_rooms, list) or not raw_rooms:
+            raise ValueError("Dungeon must define a non-empty 'rooms' list.")
+        if len(raw_rooms) > MAX_DUNGEON_ROOMS:
+            raise ValueError(f"Dungeon exceeds maximum of {MAX_DUNGEON_ROOMS} rooms (got {len(raw_rooms)}).")
+        if len(raw_rooms) != MAX_DUNGEON_ROOMS:
+            raise ValueError(f"Builder dungeon mode requires {MAX_DUNGEON_ROOMS} rooms (got {len(raw_rooms)}).")
+
+        allow_short_rest = raw.get("allow_short_rest_between_rooms", raw.get("allow_short_rest", True))
+        if not isinstance(allow_short_rest, bool):
+            raise KeyError("'allow_short_rest_between_rooms' must be a boolean.")
+
+        room_rows: list[dict[str, Any]] = []
+        for idx, room in enumerate(raw_rooms):
+            if not isinstance(room, dict):
+                raise ValueError(f"rooms[{idx}] must be an object.")
+            max_rounds = room.get("max_rounds", 12)
+            if not _is_int(max_rounds) or not (1 <= max_rounds <= 50):
+                raise ValueError(f"rooms[{idx}].max_rounds must be an integer between 1 and 50.")
+
+            raw_enemies = room.get("enemies")
+            enemies, enemy_count = _aggregate_room_enemies(raw_enemies, rules, f"rooms[{idx}]")
+            if len(party_rows) + enemy_count > MAX_COMBATANTS_PER_ENCOUNTER:
+                raise ValueError(
+                    f"rooms[{idx}] exceeds {MAX_COMBATANTS_PER_ENCOUNTER} total combatants "
+                    f"({len(party_rows)} PCs + {enemy_count} enemies)."
+                )
+
+            pos_samples: list[dict[str, Any]] = []
+            spawns = room.get("party_spawns")
+            if isinstance(spawns, dict):
+                pos_samples.extend(spawns.values())
+            for e in raw_enemies:
+                if isinstance(e, dict) and isinstance(e.get("position"), dict):
+                    pos_samples.append(e["position"])
+
+            raw_bounds = room.get("bounds") if room.get("bounds") is not None else _derive_bounds_from_positions(pos_samples)
+            bounds, terrain = validate_builder_bounds_and_terrain(raw_bounds, room.get("terrain"))
+
+            pos_checks: list[tuple[str, Any]] = []
+            if isinstance(spawns, dict):
+                for pid, ppos in spawns.items():
+                    if pid in party_ids:
+                        pos_checks.append((f"rooms[{idx}].party_spawns['{pid}']", ppos))
+            for e_idx, e in enumerate(raw_enemies):
+                if isinstance(e, dict) and e.get("position") is not None:
+                    pos_checks.append((f"rooms[{idx}].enemies[{e_idx}]", e.get("position")))
+            _validate_optional_positions(pos_checks, bounds, terrain)
+
+            width_ft = bounds["max_x"] - bounds["min_x"] + 5
+            height_ft = bounds["max_y"] - bounds["min_y"] + 5
+            room_rows.append(
+                {
+                    "id": _slugify_id(str(room.get("id") or f"room-{idx + 1}"), f"room-{idx + 1}"),
+                    "name": str(room.get("name") or f"Room {idx + 1}").strip()[:80],
+                    "map_preset": "open-hall",
+                    "width_ft": width_ft,
+                    "height_ft": height_ft,
+                    "bounds": bounds,
+                    "terrain": terrain,
+                    "max_rounds": int(max_rounds),
+                    "enemies": enemies,
+                }
+            )
+
+        return {
+            "kind": "dungeon",
+            "builder_state": {
+                "mode": "dungeon",
+                "name": name,
+                "party": party_rows,
+                "rooms": room_rows,
+                "play_as": "party",
+                "party_agent": "heuristic-tactical",
+                "enemy_agent": "heuristic-tactical",
+                "seed": 42,
+                "allow_short_rest": allow_short_rest,
+            },
+        }
+
+    # Case 3: Compiled ScenarioSpec JSON (has party + enemies).
+    if "enemies" in raw and "party" in raw and "rooms" not in raw:
+        raw_name = raw.get("name") or raw.get("id") or "Imported Encounter"
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise KeyError("'name' must be a non-empty string.")
+        name = raw_name.strip()[:100]
+        party_rows = _import_party_entries(raw.get("party"), rules)
+
+        max_rounds = raw.get("max_rounds", 12)
+        if not _is_int(max_rounds) or not (1 <= max_rounds <= 50):
+            raise ValueError("'max_rounds' must be an integer between 1 and 50.")
+
+        raw_enemies = raw.get("enemies")
+        enemies, enemy_count = _aggregate_room_enemies(raw_enemies, rules, "scenario")
+        if len(party_rows) + enemy_count > MAX_COMBATANTS_PER_ENCOUNTER:
+            raise ValueError(
+                f"Scenario exceeds {MAX_COMBATANTS_PER_ENCOUNTER} total combatants "
+                f"({len(party_rows)} PCs + {enemy_count} enemies)."
+            )
+
+        pos_samples = [
+            entry["position"]
+            for entry in [*raw["party"], *raw_enemies]
+            if isinstance(entry, dict) and isinstance(entry.get("position"), dict)
+        ]
+        raw_bounds = raw.get("bounds") if raw.get("bounds") is not None else _derive_bounds_from_positions(pos_samples)
+        bounds, terrain = validate_builder_bounds_and_terrain(raw_bounds, raw.get("terrain"))
+
+        pos_checks = []
+        for p_idx, entry in enumerate(raw["party"]):
+            if isinstance(entry, dict) and entry.get("position") is not None:
+                pos_checks.append((f"party[{p_idx}]", entry.get("position")))
+        for e_idx, entry in enumerate(raw_enemies):
+            if isinstance(entry, dict) and entry.get("position") is not None:
+                pos_checks.append((f"enemies[{e_idx}]", entry.get("position")))
+        _validate_optional_positions(pos_checks, bounds, terrain)
+
+        width_ft = bounds["max_x"] - bounds["min_x"] + 5
+        height_ft = bounds["max_y"] - bounds["min_y"] + 5
+        room_row = {
+            "id": _slugify_id(str(raw.get("id") or "room-1"), "room-1"),
+            "name": name[:80],
+            "map_preset": "open-hall",
+            "width_ft": width_ft,
+            "height_ft": height_ft,
+            "bounds": bounds,
+            "terrain": terrain,
+            "max_rounds": int(max_rounds),
+            "enemies": enemies,
+        }
+
+        return {
+            "kind": "scenario",
+            "builder_state": {
+                "mode": "encounter",
+                "name": name,
+                "party": party_rows,
+                "rooms": [room_row],
+                "play_as": "party",
+                "party_agent": "heuristic-tactical",
+                "enemy_agent": "heuristic-tactical",
+                "seed": 42,
+                "allow_short_rest": True,
+            },
+        }
+
+    raise KeyError("Unrecognized JSON format. Expected a ScenarioSpec, DungeonSpec, or Builder payload.")
+
+
 __all__ = [
     "ALL_ARCHETYPES",
     "ALLOWED_BROWSER_DRIVERS",
@@ -1557,6 +1941,8 @@ __all__ = [
     "compile_launch_payload",
     "compute_encounter_budget",
     "get_builder_catalog",
+    "import_builder_json",
+    "normalize_builder_payload",
     "search_monsters",
     "validate_builder_bounds_and_terrain",
     "validate_pc_spec",
