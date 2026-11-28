@@ -130,11 +130,11 @@ class CheckSiteTests(unittest.TestCase):
         self.assertIn("symlink: web/styles.css", errors)
 
     def test_allowlisted_source_symlink_fails(self) -> None:
-        link = ROOT / "web" / "lib" / "zz-symlink-test.js"
+        link = self.site / "web" / "lib" / "zz-symlink-test.js"
         try:
-            link.symlink_to(ROOT / "web" / "lib" / "boot.js")
+            link.symlink_to(self.site / "web" / "lib" / "boot.js")
             with self.assertRaises(SystemExit) as caught:
-                expand_allowlist(ROOT)
+                expand_allowlist(self.site)
             self.assertIn("symlink", str(caught.exception))
         finally:
             if link.is_symlink() or link.exists():
