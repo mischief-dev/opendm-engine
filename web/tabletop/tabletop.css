@@ -69,3 +69,10 @@
 .tt-sheet-dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 10px;margin:0;font-size:var(--fs-sm)}
 .tt-sheet-dl dt{font-weight:600}
 .tt-sheet-dl dd{margin:0;overflow-wrap:anywhere}
+.tt-finish{margin:12px 0}
+.tt-finish-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}
+.tt-finish-head h2{margin:0 0 4px}
+.tt-finish-head p{margin:0}
+.tt-finish-actions{gap:8px}
+.tt-replay{display:grid;gap:12px;margin:12px 0}
+.tt-replay-bar{justify-content:flex-start}

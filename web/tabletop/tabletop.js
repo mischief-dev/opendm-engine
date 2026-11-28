@@ -9,12 +9,15 @@
 
 import { attributionPieces } from "../lib/attribution.js";
 import { badge, createBoard, el, notice, paintBoard, paintRoster, svgEl, terrainLegendItems } from "../lib/board-view.js";
+import { mountReplayTrace } from "../lib/replay-view.js";
 import { mountBuilderView, renderShortRestView } from "./builder-view.js";
 import {
   boardModel,
   clickAction,
   downloadName,
+  finishActions,
   groupMenu,
+  isReplayHash,
   itemsTargeting,
   logKind,
   menuBody,
@@ -51,6 +54,8 @@ let picked = null;
 let pendingMove = null;
 let currentClickNote = "";
 let builderMounted = false;
+let replayHandle = null;
+let replayOpen = false;
 let sheetOpener = null;
 let keyBuffer = "";
 let keyTimer = 0;
@@ -238,12 +243,16 @@ function buildShell() {
     el("h2", { class: "sec-h", text: "Combat log" }),
     log,
   ]);
+  const finishBox = el("section", { class: "panel pad tt-finish", "aria-label": "Finished run actions" });
+  finishBox.hidden = true;
+  const replayBox = el("section", { class: "tt-replay", "aria-label": "Match replay" });
+  replayBox.hidden = true;
   const builderBox = el("div", { class: "bld-host" });
   builderBox.hidden = true;
   const restBox = el("div", { class: "bld-host" });
   restBox.hidden = true;
   const combatStage = el("div", { class: "rp-main" }, [left, right]);
-  const stage = el("div", { class: "tt-stage" }, [builderBox, restBox, combatStage]);
+  const stage = el("div", { class: "tt-stage" }, [finishBox, replayBox, builderBox, restBox, combatStage]);
   const sheet = el("dialog", { class: "panel tt-sheet", "aria-labelledby": "tt-sheet-title" });
   main.replaceChildren(head, status, stage, sheet);
 
@@ -293,7 +302,7 @@ function buildShell() {
     if (sheetOpener && document.contains(sheetOpener)) sheetOpener.focus();
     sheetOpener = null;
   });
-  return { title, pills, saveBtn, quitBtn, resumeBtn, exportBtn, status, stage, builderBox, restBox, combatStage, boardBox, legend, clickNote, targets, reroll, menuBox, moveRow, moveBtn, moveX, moveY, sayRow, sayBtn, sayInput, nlRow, nlBtn, nlInput, me, roster, talk, log, sheet, keyHint };
+  return { title, pills, saveBtn, quitBtn, resumeBtn, exportBtn, status, stage, finishBox, replayBox, builderBox, restBox, combatStage, boardBox, legend, clickNote, targets, reroll, menuBox, moveRow, moveBtn, moveX, moveY, sayRow, sayBtn, sayInput, nlRow, nlBtn, nlInput, me, roster, talk, log, sheet, keyHint };
 }
 
 // ---- painting ----------------------------------------------------------------
@@ -320,9 +329,14 @@ function paint() {
   if (s.checkpoint_written) ui.pills.append(el("span", { class: "pill", text: "Checkpoint saved" }));
   const isBuilder = s.status === "builder";
   const isShortRest = s.status === "short_rest";
+  const finish = finishActions(s);
+  if (!finish && replayOpen) disposeLocalReplay({ updateHash: true });
+  ui.finishBox.hidden = !finish || replayOpen;
+  ui.replayBox.hidden = !replayOpen;
   ui.builderBox.hidden = !isBuilder;
   ui.restBox.hidden = !isShortRest;
-  ui.combatStage.hidden = isBuilder || isShortRest;
+  ui.combatStage.hidden = isBuilder || isShortRest || replayOpen;
+  if (finish && !replayOpen) paintFinish(finish);
   if (isBuilder) {
     if (!builderMounted) {
       builderMounted = true;
@@ -347,8 +361,34 @@ function paint() {
     paintControls();
     return;
   }
+  if (replayOpen) {
+    paintControls();
+    return;
+  }
   paintBoardAndStatus();
   paintControls();
+}
+
+function paintFinish(finish) {
+  const actionsRow = el("div", { class: "rp-row tt-finish-actions" });
+  for (const act of finish.actions) {
+    const cls = act.id === "replay" ? "btn primary" : "btn";
+    const b = el("button", { type: "button", class: cls, text: act.label });
+    b.disabled = busy || !act.enabled;
+    if (act.id === "export") b.addEventListener("click", exportTrace);
+    else if (act.id === "replay") b.addEventListener("click", openReplay);
+    else if (act.id === "play_again") b.addEventListener("click", playAgain);
+    actionsRow.append(b);
+  }
+  ui.finishBox.replaceChildren(
+    el("div", { class: "tt-finish-head" }, [
+      el("div", {}, present(
+        el("h2", { class: "sec-h", text: finish.title }),
+        finish.summary ? el("p", { class: "hint", text: finish.summary }) : null,
+      )),
+      actionsRow,
+    ]),
+  );
 }
 
 function paintBoardAndStatus() {
@@ -444,6 +484,7 @@ function paintControls() {
   ui.quitBtn.disabled = !live;
   ui.resumeBtn.hidden = !f.resume;
   ui.resumeBtn.disabled = busy;
+  ui.exportBtn.hidden = !s || s.status === "finished" || replayOpen;
   ui.exportBtn.disabled = !s || s.status !== "finished";
   ui.nlRow.hidden = !f.nl;
   for (const c of [ui.moveBtn, ui.moveX, ui.moveY, ui.sayBtn, ui.sayInput, ui.nlBtn, ui.nlInput]) c.disabled = !live;
@@ -676,6 +717,85 @@ async function exportTrace() {
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
+
+function disposeLocalReplay({ updateHash = false } = {}) {
+  if (replayHandle) {
+    replayHandle.dispose();
+    replayHandle = null;
+  }
+  replayOpen = false;
+  ui.replayBox.replaceChildren();
+  if (updateHash && isReplayHash(location.hash)) {
+    history.replaceState(null, "", location.pathname);
+  }
+}
+
+async function openReplay() {
+  if (busy || !state || state.status !== "finished") return;
+  let res;
+  let trace;
+  try {
+    res = await fetch("/api/trace", {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+    });
+    if (!res.ok) {
+      showError("No trace to replay yet.", [`HTTP ${res.status}`]);
+      return;
+    }
+    trace = await res.json();
+  } catch {
+    showError("The local server did not answer.", []);
+    return;
+  }
+  disposeLocalReplay({ updateHash: false });
+  const stage = el("div", { class: "rp-stage" });
+  const name = downloadName(res.headers.get("Content-Disposition"));
+  const handle = mountReplayTrace(stage, trace, { name });
+  if (!handle.ok) {
+    showError("This trace can’t be replayed.", handle.errors);
+    return;
+  }
+  replayHandle = handle;
+  replayOpen = true;
+  const backBtn = el("button", { type: "button", class: "btn", text: "← Back to finished match" });
+  backBtn.addEventListener("click", () => {
+    disposeLocalReplay({ updateHash: true });
+    if (state) paint();
+  });
+  const expBtn = el("button", { type: "button", class: "btn", text: "Export trace" });
+  expBtn.addEventListener("click", exportTrace);
+  const againBtn = el("button", { type: "button", class: "btn primary", text: "Play again" });
+  againBtn.disabled = Boolean(state.features && state.features.restart === false);
+  againBtn.addEventListener("click", playAgain);
+  const bar = el("div", { class: "panel pad rp-row tt-replay-bar" }, [backBtn, expBtn, againBtn]);
+  ui.replayBox.replaceChildren(bar, stage);
+  if (!isReplayHash(location.hash)) {
+    history.pushState(null, "", "#/replay");
+  }
+  paint();
+}
+
+async function playAgain() {
+  if (busy || !state) return;
+  disposeLocalReplay({ updateHash: true });
+  picked = null;
+  pendingMove = null;
+  setClickNote("");
+  ui.log.replaceChildren();
+  await send("/api/restart", {});
+}
+
+window.addEventListener("hashchange", () => {
+  if (replayOpen && !isReplayHash(location.hash)) {
+    disposeLocalReplay({ updateHash: false });
+    if (state) paint();
+  } else if (!replayOpen && isReplayHash(location.hash) && state && state.status === "finished") {
+    openReplay();
+  }
+});
 
 function fillAttribution() {
   const box = document.getElementById("attribution");

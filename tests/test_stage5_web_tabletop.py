@@ -179,7 +179,17 @@ class TestWebTabletopSecurity(unittest.TestCase):
         self.assertEqual(headers["referrer-policy"], "no-referrer")
         self.assertEqual(headers["x-frame-options"], "DENY")
         self.assertNotIn(self.live.token.encode(), body)
-        for path in ("/tabletop.js", "/tabletop-model.js", "/lib/board-view.js", "/lib/replay-model.js", "/styles.css", "/tabletop.css"):
+        for path in (
+            "/tabletop.js",
+            "/tabletop-model.js",
+            "/lib/board-view.js",
+            "/lib/replay-model.js",
+            "/lib/replay-player.js",
+            "/lib/replay-view.js",
+            "/lib/router.js",
+            "/styles.css",
+            "/tabletop.css",
+        ):
             status, headers, _ = self.live.raw("GET", path)
             self.assertEqual(status, 200, path)
             self.assertIn("nosniff", headers["x-content-type-options"])
@@ -412,6 +422,62 @@ class TestWebTabletopPlay(unittest.TestCase):
                              [("Advance on the scout", "openai-compat:mock", "move")])
             declined = [r for r in trace["rejected_inputs"] if r["input"] == "Got him!"]
             self.assertEqual([r.get("nl_driver") for r in declined], ["openai-compat:mock"])
+        finally:
+            live.close()
+
+    def test_restart_play_again_for_encounter_and_security(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="srd-web-restart-") as tmp:
+            trace_path = Path(tmp) / "rerun.trace.json"
+            live = _Live(_goblin(out_trace=trace_path), self.rules)
+            try:
+                # Refused before a run finishes and rejects GET or extra body fields.
+                self.assertEqual(live.api("GET", "/api/restart")[0], 405)
+                self.assertEqual(live.api("POST", "/api/restart", {})[0], 409)
+                self.assertEqual(live.api("POST", "/api/restart", {"seed": 99})[0], 400)
+
+                started = live.api("POST", "/api/start", {})[1]["state"]
+                self.assertEqual(started["status"], "awaiting_input")
+                self.assertFalse(started["features"]["restart"])
+                self.assertEqual(live.api("POST", "/api/restart", {})[0], 409)
+
+                self._play_alternating(live)
+                done1 = live.state()
+                self.assertEqual(done1["status"], "finished")
+                self.assertTrue(done1["features"]["restart"])
+                self.assertTrue(done1["trace_written"])
+                _, trace1 = live.api("GET", "/api/trace")
+
+                # Play again resets cleanly and reproduces the deterministic trace.
+                status, restarted = live.api("POST", "/api/restart", {})
+                self.assertEqual(status, 200, restarted)
+                self.assertEqual(restarted["state"]["status"], "awaiting_input")
+                self.assertEqual(restarted["state"]["view"]["round"], 1)
+                self.assertFalse(restarted["state"]["trace_written"])
+
+                self._play_alternating(live)
+                done2 = live.state()
+                self.assertEqual(done2["status"], "finished")
+                self.assertTrue(done2["trace_written"])
+                _, trace2 = live.api("GET", "/api/trace")
+                self.assertEqual(trace1["digest"], trace2["digest"])
+            finally:
+                live.close()
+
+    def test_restart_play_again_for_dungeon(self) -> None:
+        live = _Live(TabletopConfig(dungeon="ashfall-keep", play_as="pc-aldric", seed=42), self.rules)
+        try:
+            st = live.api("POST", "/api/start", {})[1]["state"]
+            self.assertEqual(st["status"], "awaiting_input")
+            # Quit early to pause, then restart cleanly back to Room 1 Round 1.
+            status, paused = live.api("POST", "/api/quit", {"decision": st["decision"]})
+            self.assertEqual(status, 200, paused)
+            self.assertEqual(paused["state"]["status"], "paused")
+            self.assertTrue(paused["state"]["features"]["restart"])
+
+            status, restarted = live.api("POST", "/api/restart", {})
+            self.assertEqual(status, 200, restarted)
+            self.assertEqual(restarted["state"]["status"], "awaiting_input")
+            self.assertEqual(restarted["state"]["view"]["round"], 1)
         finally:
             live.close()
 

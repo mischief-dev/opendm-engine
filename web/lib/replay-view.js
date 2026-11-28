@@ -36,6 +36,37 @@ export function disposeReplay() {
 }
 
 /**
+ * Validate and mount one in-memory trace (schema_version "4" single encounter
+ * or schema_version "5" multi-room dungeon) directly into `container`.
+ * Used by `bin/srd-web` when opening a finished match in `#/replay`.
+ * @param {HTMLElement} container
+ * @param {unknown} trace
+ * @param {{ name?: string }} [opts]
+ * @returns {{ ok: boolean, errors: string[], replay: object | null, dispose: () => void }}
+ */
+export function mountReplayTrace(container, trace, opts = {}) {
+  const result = buildReplay(trace);
+  if (!result.ok) {
+    container.replaceChildren(notice("err", "This trace can’t be replayed, so nothing is shown.", result.errors));
+    return { ok: false, errors: result.errors, replay: null, dispose() {} };
+  }
+  const me = { controller: new AbortController(), timer: 0 };
+  const source = { kind: "local", name: typeof opts.name === "string" && opts.name ? opts.name : "Finished match" };
+  const player = mountViewer(container, result.replay, source, me, me.controller.signal, 0);
+  return {
+    ok: true,
+    errors: [],
+    replay: result.replay,
+    dispose() {
+      window.clearInterval(me.timer);
+      me.timer = 0;
+      me.controller.abort();
+      if (player) player.dispose();
+    },
+  };
+}
+
+/**
  * @param {HTMLElement} container
  * @param {{ routeId: string, step?: number, indexUrl: URL, setHash: (hash: string) => void, replaceHash: (hash: string) => void }} ctx
  */
