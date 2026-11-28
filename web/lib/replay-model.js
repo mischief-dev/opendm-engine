@@ -8,11 +8,12 @@
  */
 
 export const TRACE_SCHEMA_VERSION = "4";
+export const DUNGEON_SCHEMA_VERSION = "5";
 export const INDEX_SCHEMA_VERSION = "1";
 export const DATASET_ID = "srd-2024-5.2";
 export const MAX_LOCAL_BYTES = 20 * 1024 * 1024;
 
-const LIMITS = { combatants: 200, actions: 20000, events: 2000, coord: 100000, errors: 12 };
+const LIMITS = { combatants: 200, actions: 20000, events: 2000, rooms: 20, coord: 100000, errors: 12 };
 const SIDES = new Set(["party", "enemy"]);
 const BLOCKED = new Set(["__proto__", "constructor", "prototype"]);
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -45,10 +46,19 @@ export function parseTraceText(text) {
 
 /**
  * Report every shape problem (capped). An empty array means buildReplay may run.
+ * Accepts both schema_version "4" single-encounter traces and schema_version "5"
+ * multi-room dungeon traces.
  * @param {unknown} trace
  * @returns {string[]}
  */
 export function validateTrace(trace) {
+  if (!isObj(trace)) return ["The trace is not a JSON object."];
+  if (trace.schema_version === TRACE_SCHEMA_VERSION) return validateEncounterTrace(trace);
+  if (trace.schema_version === DUNGEON_SCHEMA_VERSION) return validateDungeonTrace(trace);
+  return [`schema_version is ${show(trace.schema_version)} (expected "${TRACE_SCHEMA_VERSION}" or "${DUNGEON_SCHEMA_VERSION}").`];
+}
+
+function validateEncounterTrace(trace) {
   const errors = [];
   const fail = (msg) => {
     if (errors.length < LIMITS.errors) errors.push(msg);
@@ -118,6 +128,105 @@ export function validateTrace(trace) {
     checkDiff(action.state_diff, ids, at, fail);
   });
   return errors;
+}
+
+function validateDungeonTrace(trace) {
+  const errors = [];
+  const fail = (msg) => {
+    if (errors.length < LIMITS.errors) errors.push(msg);
+  };
+  if (trace.kind !== "dungeon_trace") fail(`kind is ${show(trace.kind)} (expected "dungeon_trace").`);
+  if (trace.dataset_id !== DATASET_ID) fail(`dataset_id is ${show(trace.dataset_id)} (expected "${DATASET_ID}").`);
+  const dg = trace.dungeon;
+  if (!isObj(dg) || !safeKey(dg.id) || !isStr(dg.name)) {
+    fail("dungeon.id and dungeon.name must be safe strings.");
+  }
+  if (isObj(dg) && dg.tier != null && !isInt(dg.tier)) fail("dungeon.tier must be an integer.");
+  if (isObj(dg) && dg.party_level != null && !isInt(dg.party_level)) fail("dungeon.party_level must be an integer.");
+  if (!isObj(trace.config) || !isInt(trace.config.seed)) fail("config.seed must be an integer.");
+  if (!isStr(trace.winner)) fail("winner must be a string.");
+  if (!isInt(trace.total_rooms) || trace.total_rooms < 1 || trace.total_rooms > LIMITS.rooms) {
+    fail(`total_rooms must be an integer in 1..${LIMITS.rooms}.`);
+  }
+  if (!isInt(trace.rooms_cleared) || trace.rooms_cleared < 0 || (isInt(trace.total_rooms) && trace.rooms_cleared > trace.total_rooms)) {
+    fail("rooms_cleared must be an integer between 0 and total_rooms.");
+  }
+  if (isObj(dg) && dg.total_rooms != null && (!isInt(dg.total_rooms) || dg.total_rooms !== trace.total_rooms)) {
+    fail("dungeon.total_rooms must match total_rooms.");
+  }
+  if (!isStr(trace.digest) || !HEX64.test(trace.digest)) fail("digest must be a 64-character hex string.");
+  if (trace.scorecard != null && !isObj(trace.scorecard)) fail("scorecard must be an object.");
+  if (trace.final_party_state != null) {
+    if (!isObj(trace.final_party_state)) fail("final_party_state must be an object.");
+    else {
+      for (const [id, row] of Object.entries(trace.final_party_state)) {
+        if (!safeKey(id) || !isObj(row)) fail(`final_party_state.${show(id)} is malformed.`);
+      }
+    }
+  }
+  if (!Array.isArray(trace.rooms) || trace.rooms.length < 1 || trace.rooms.length > LIMITS.rooms) {
+    fail(`rooms must be a non-empty list of at most ${LIMITS.rooms} room traces.`);
+    return errors;
+  }
+  if (isInt(trace.total_rooms) && trace.rooms.length > trace.total_rooms) {
+    fail("rooms cannot contain more entries than total_rooms.");
+  }
+  trace.rooms.forEach((room, i) => {
+    const roomErrors = validateEncounterTrace(room);
+    for (const msg of roomErrors) fail(`rooms[${i}]: ${msg}`);
+  });
+  if (trace.rests != null) {
+    if (!Array.isArray(trace.rests)) {
+      fail("rests must be a list.");
+    } else if (trace.rests.length > LIMITS.rooms) {
+      fail(`rests has more than ${LIMITS.rooms} entries.`);
+    } else {
+      const seenAfter = new Set();
+      trace.rests.forEach((rest, i) => checkRestRecord(rest, i, trace.rooms.length, seenAfter, fail));
+    }
+  }
+  return errors;
+}
+
+function checkRestRecord(rest, index, roomCount, seenAfter, fail) {
+  const at = `rests[${index}]`;
+  if (!isObj(rest)) return fail(`${at} is not an object.`);
+  if (!isInt(rest.after_room_index) || rest.after_room_index < 0 || rest.after_room_index >= roomCount) {
+    fail(`${at}.after_room_index must be a valid room index.`);
+  } else if (seenAfter.has(rest.after_room_index)) {
+    fail(`${at}.after_room_index ${rest.after_room_index} is duplicated.`);
+  } else {
+    seenAfter.add(rest.after_room_index);
+  }
+  if (!isStr(rest.after_room_id)) fail(`${at}.after_room_id must be a string.`);
+  if (typeof rest.taken !== "boolean") fail(`${at}.taken must be true or false.`);
+  if (!isObj(rest.per_pc)) return fail(`${at}.per_pc must be an object.`);
+  for (const [id, row] of Object.entries(rest.per_pc)) {
+    if (!safeKey(id)) {
+      fail(`${at}.per_pc: unsafe combatant id.`);
+      continue;
+    }
+    if (!isObj(row)) {
+      fail(`${at}.per_pc.${id} must be an object.`);
+      continue;
+    }
+    for (const field of ["hp_before", "hp_after", "hit_dice_spent", "hit_dice_remaining"]) {
+      if (!isInt(row[field]) || row[field] < 0) fail(`${at}.per_pc.${id}.${field} must be a non-negative integer.`);
+    }
+    if (row.hit_dice_rolls != null && !(Array.isArray(row.hit_dice_rolls) && row.hit_dice_rolls.every(isInt))) {
+      fail(`${at}.per_pc.${id}.hit_dice_rolls must be a list of integers.`);
+    }
+    for (const bag of ["resources_recovered", "slots_recovered"]) {
+      if (row[bag] == null) continue;
+      if (!isObj(row[bag])) {
+        fail(`${at}.per_pc.${id}.${bag} must be an object.`);
+        continue;
+      }
+      for (const [k, v] of Object.entries(row[bag])) {
+        if (!safeKey(k) || !isInt(v) || v < 0) fail(`${at}.per_pc.${id}.${bag}.${show(k)} must be a non-negative integer.`);
+      }
+    }
+  }
 }
 
 function checkCombatant(id, row, at, fail) {
@@ -289,14 +398,19 @@ function applyNames(unit, key, change) {
 }
 
 /**
- * Validate, then rebuild every step. frames[0] is initial_state and
- * frames[i] is the state after actions[i - 1].
+ * Validate, then rebuild every step. Supports schema_version "4" single encounters
+ * and schema_version "5" multi-room dungeon traces.
  * @param {unknown} trace
- * @returns {{ ok: true, errors: [], replay: Replay } | { ok: false, errors: string[], replay: null }}
+ * @returns {{ ok: true, errors: [], replay: object } | { ok: false, errors: string[], replay: null }}
  */
 export function buildReplay(trace) {
   const errors = validateTrace(trace);
   if (errors.length) return { ok: false, errors, replay: null };
+  if (trace.schema_version === DUNGEON_SCHEMA_VERSION) return buildDungeonReplay(trace);
+  return buildEncounterReplay(trace);
+}
+
+function buildEncounterReplay(trace) {
   const init = trace.initial_state;
   const roster = Object.values(init.combatants).map((row) => ({
     id: row.id,
@@ -330,6 +444,7 @@ export function buildReplay(trace) {
   });
   if (problems.length) return { ok: false, errors: problems.slice(0, LIMITS.errors), replay: null };
   const replay = {
+    kind: "encounter",
     meta: metaOf(trace),
     bounds: init.bounds ? { min_x: init.bounds.min_x, min_y: init.bounds.min_y, max_x: init.bounds.max_x, max_y: init.bounds.max_y } : null,
     terrain: init.terrain
@@ -354,6 +469,153 @@ export function buildReplay(trace) {
     };
   }
   return { ok: true, errors: [], replay };
+}
+
+function normalizeRestRecord(rest, roomReplay) {
+  const names = new Map(roomReplay.roster.map((r) => [r.id, r.name]));
+  const partyOrder = roomReplay.roster.filter((r) => r.side === "party").map((r) => r.id);
+  const ids = [...partyOrder.filter((id) => Object.hasOwn(rest.per_pc, id))];
+  for (const id of Object.keys(rest.per_pc)) {
+    if (!ids.includes(id)) ids.push(id);
+  }
+  const entries = ids.map((id) => {
+    const row = rest.per_pc[id];
+    const resourcesRecovered = Object.entries(row.resources_recovered || {})
+      .filter(([, amt]) => amt > 0)
+      .map(([name, amount]) => ({ name, amount }));
+    const slotsRecovered = Object.entries(row.slots_recovered || {})
+      .filter(([, amt]) => amt > 0)
+      .map(([level, amount]) => ({ level, amount }));
+    return {
+      id,
+      name: names.get(id) || id,
+      hpBefore: row.hp_before,
+      hpAfter: row.hp_after,
+      hitDiceSpent: row.hit_dice_spent,
+      hitDiceRolls: Array.isArray(row.hit_dice_rolls) ? [...row.hit_dice_rolls] : [],
+      hitDiceRemaining: row.hit_dice_remaining,
+      resourcesRecovered,
+      slotsRecovered,
+    };
+  });
+  return {
+    afterRoomIndex: rest.after_room_index,
+    afterRoomId: rest.after_room_id,
+    taken: rest.taken,
+    entries,
+  };
+}
+
+function buildCarryover(prevRoomReplay, nextRoomReplay, rest) {
+  const prevLast = new Map(prevRoomReplay.frames[prevRoomReplay.frames.length - 1].units.map((u) => [u.id, u]));
+  const nextFirst = new Map(nextRoomReplay.frames[0].units.map((u) => [u.id, u]));
+  const restByPc = new Map((rest ? rest.entries : []).map((e) => [e.id, e]));
+  const members = nextRoomReplay.roster
+    .filter((r) => r.side === "party")
+    .map((r) => {
+      const prev = prevLast.get(r.id);
+      const next = nextFirst.get(r.id);
+      const rec = restByPc.get(r.id) || null;
+      return {
+        id: r.id,
+        name: r.name,
+        hpMax: r.hpMax,
+        hpFromPrev: prev ? prev.hp : null,
+        hpEntering: next ? next.hp : 0,
+        alive: next ? next.alive : false,
+        hitDiceSpent: rec ? rec.hitDiceSpent : 0,
+        hitDiceRolls: rec ? rec.hitDiceRolls : [],
+        hitDiceRemaining: rec ? rec.hitDiceRemaining : null,
+        resourcesRecovered: rec ? rec.resourcesRecovered : [],
+        slotsRecovered: rec ? rec.slotsRecovered : [],
+      };
+    });
+  return {
+    restTaken: Boolean(rest && rest.taken),
+    restRecord: rest || null,
+    members,
+  };
+}
+
+function buildDungeonReplay(trace) {
+  const roomReplays = [];
+  for (let i = 0; i < trace.rooms.length; i += 1) {
+    const built = buildEncounterReplay(trace.rooms[i]);
+    if (!built.ok) {
+      return {
+        ok: false,
+        errors: built.errors.map((e) => `rooms[${i}]: ${e}`).slice(0, LIMITS.errors),
+        replay: null,
+      };
+    }
+    roomReplays.push(built.replay);
+  }
+  const restByAfter = new Map();
+  const normalizedRests = [];
+  for (const rawRest of trace.rests || []) {
+    const norm = normalizeRestRecord(rawRest, roomReplays[rawRest.after_room_index]);
+    restByAfter.set(norm.afterRoomIndex, norm);
+    normalizedRests.push(norm);
+  }
+  const rooms = roomReplays.map((roomReplay, i) => {
+    const restBefore = i > 0 ? restByAfter.get(i - 1) || null : null;
+    const restAfter = restByAfter.get(i) || null;
+    return {
+      index: i,
+      roomNumber: i + 1,
+      totalRooms: trace.total_rooms,
+      id: roomReplay.meta.scenarioId,
+      name: roomReplay.meta.scenarioName,
+      replay: roomReplay,
+      carryoverIn: i > 0 ? buildCarryover(roomReplays[i - 1], roomReplay, restBefore) : null,
+      restAfter,
+    };
+  });
+  const sc = trace.scorecard || {};
+  const num = (v) => (isNum(v) ? v : null);
+  const totalRounds = rooms.reduce((sum, r) => sum + r.replay.meta.rounds, 0);
+  const totalActions = rooms.reduce((sum, r) => sum + r.replay.steps.length, 0);
+  const totalViolations = rooms.reduce((sum, r) => sum + r.replay.meta.violations, 0);
+  const totalRejected = rooms.reduce((sum, r) => sum + r.replay.meta.rejectedInputs, 0);
+  return {
+    ok: true,
+    errors: [],
+    replay: {
+      kind: "dungeon",
+      meta: {
+        dungeonId: trace.dungeon.id,
+        dungeonName: trace.dungeon.name,
+        scenarioId: trace.dungeon.id,
+        scenarioName: trace.dungeon.name,
+        tier: isInt(trace.dungeon.tier) ? trace.dungeon.tier : null,
+        partyLevel: isInt(trace.dungeon.party_level) ? trace.dungeon.party_level : null,
+        seed: trace.config.seed,
+        winner: trace.winner,
+        roomsCleared: trace.rooms_cleared,
+        totalRooms: trace.total_rooms,
+        roomsPlayed: rooms.length,
+        rounds: totalRounds,
+        totalActions,
+        digest: trace.digest,
+        partyDriver: driverLabel(trace.config.party_driver),
+        enemyDriver: driverLabel(trace.config.enemy_driver),
+        allowShortRest: Boolean(trace.config.allow_short_rest),
+        score: {
+          side: isStr(sc.side) ? sc.side : "party",
+          composite: num(sc.composite_score),
+          outcome: num(sc.outcome_score),
+          legality: num(sc.rules_legality_score),
+          tactical: num(sc.tactical_score),
+          coordination: num(sc.coordination_score),
+          resourceConservation: num(sc.resource_conservation_score),
+        },
+        violations: totalViolations,
+        rejectedInputs: totalRejected,
+      },
+      rooms,
+      rests: normalizedRests,
+    },
+  };
 }
 
 /**

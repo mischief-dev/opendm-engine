@@ -299,6 +299,147 @@ def client_view(observation: dict[str, Any]) -> dict[str, Any]:
     return view
 
 
+def _slug_title(value: Any) -> str:
+    """`subclasses:life-domain` -> `Life Domain`."""
+    slug = str(value or "").split(":")[-1]
+    return " ".join(w.capitalize() for w in re.split(r"[-_ ]+", slug) if w)
+
+
+def party_class_info(statblock: dict[str, Any]) -> dict[str, Any]:
+    """Class, level and subclass labels for a PC card, token tooltip and status panel."""
+    cls = _slug_title(statblock.get("class"))
+    level = int(statblock.get("level", 1) or 1)
+    sub = _slug_title(statblock.get("subclass")) if statblock.get("subclass") else None
+    label = f"{cls} {level}" + (f" ({sub})" if sub else "")
+    return {"class": cls, "level": level, "subclass": sub, "label": label}
+
+
+def character_sheet(entry: dict[str, Any], view: dict[str, Any]) -> dict[str, Any]:
+    """Read-only sheet for one party PC: the compiled statblock plus what the seat's view shows live.
+
+    `entry` is the compiled scenario combatant (`{id, name, statblock}`). Live HP, AC, conditions and effects come
+    from the browser view, so the sheet never shows more than the seat already sees: the active PC's own slots,
+    class resources, Hit Dice and Heroic Inspiration are live; another party member's are the statblock maximums.
+    """
+    sb = entry.get("statblock") or {}
+    cid = str(entry.get("id") or "")
+    me = view.get("self") or {}
+    live_self = str(me.get("id") or "") == cid
+    ally = next((a for a in view.get("allies") or [] if str(a.get("id") or "") == cid), None)
+    live = me if live_self else (ally or {})
+    abilities = sb.get("abilities") or {}
+    mods = sb.get("ability_mods") or {}
+    saves = sb.get("saving_throws") or {}
+    save_prof = {str(x).split(":")[-1] for x in sb.get("save_proficiencies") or []}
+    skill_prof = {str(x).split(":")[-1] for x in sb.get("skill_proficiencies") or []}
+    sc = sb.get("spellcasting") if isinstance(sb.get("spellcasting"), dict) else None
+    spellcasting = None
+    if sc is not None:
+        slots_max = {str(k): int(v) for k, v in (sc.get("slots") or {}).items()}
+        spellcasting = {
+            "ability": str(sc.get("ability") or ""),
+            "save_dc": int(sc.get("spell_save_dc", 0) or 0),
+            "attack_bonus": int(sc.get("spell_attack_bonus", 0) or 0),
+            "cantrips": [str(x) for x in sc.get("cantrips") or []],
+            "prepared_spells": [str(x) for x in sc.get("prepared_spells") or []],
+            "slots_max": slots_max,
+            "slots": {str(k): int(v) for k, v in (me.get("slots") or {}).items()} if live_self else None,
+        }
+    res_max = sb.get("class_resources_max") or {}
+    if live_self and isinstance(me.get("class_resources"), dict) and me.get("class_resources"):
+        resources = {
+            str(k): {"remaining": int(v.get("remaining", 0)), "max": int(v.get("max", 0))}
+            for k, v in me["class_resources"].items()
+            if isinstance(v, dict)
+        }
+    else:
+        resources = {str(k): {"remaining": None, "max": int(v.get("max", 0))} for k, v in res_max.items() if isinstance(v, dict)}
+    weapons = []
+    for w in sb.get("weapon_profiles") or []:
+        if not isinstance(w, dict):
+            continue
+        bonus = int(w.get("damage_bonus", 0) or 0)
+        dmg = f"{w.get('damage_dice') or '0'}{f'+{bonus}' if bonus > 0 else (str(bonus) if bonus < 0 else '')}"
+        weapons.append(
+            {
+                "name": str(w.get("name") or w.get("slug") or ""),
+                "attack_bonus": int(w.get("attack_bonus", 0) or 0),
+                "damage": f"{dmg} {w.get('damage_type') or ''}".strip(),
+                "properties": [str(x) for x in w.get("properties") or []],
+                "mastery": str(w.get("mastery")) if w.get("mastery") and w.get("mastery_active") else None,
+                "range": (
+                    f"{w.get('range_normal_ft')}/{w.get('range_long_ft')} ft"
+                    if w.get("range_normal_ft")
+                    else f"reach {int(w.get('reach_ft') or 5)} ft"
+                ),
+            }
+        )
+    feat_sc = []
+    for b in sb.get("feat_spellcasting") or []:
+        if isinstance(b, dict):
+            feat_sc.append(
+                {
+                    "feat": str(b.get("feat") or ""),
+                    "list": str(b.get("list") or ""),
+                    "ability": str(b.get("ability") or ""),
+                    "save_dc": int(b.get("save_dc", 0) or 0),
+                    "attack_bonus": int(b.get("attack_bonus", 0) or 0),
+                    "cantrips": [str(x) for x in b.get("cantrips") or []],
+                    "spells": [str(x) for x in b.get("spells") or []],
+                    "free_casts_max": {str(k): int(v) for k, v in (b.get("free_casts") or {}).items()},
+                }
+            )
+    return {
+        "id": cid,
+        "name": str(entry.get("name") or sb.get("name") or cid),
+        **party_class_info(sb),
+        "species": _slug_title(sb.get("species")),
+        "subspecies": _slug_title(sb.get("subspecies")) if sb.get("subspecies") else None,
+        "background": _slug_title(sb.get("background")),
+        "size": str(sb.get("size") or "Medium"),
+        "proficiency_bonus": int(sb.get("proficiency_bonus", 2) or 2),
+        "abilities": [
+            {
+                "key": ab,
+                "score": int(abilities.get(ab, 10)),
+                "mod": int(mods.get(ab, 0)),
+                "save": int(saves.get(ab, mods.get(ab, 0))),
+                "save_proficient": ab in save_prof,
+            }
+            for ab in ("str", "dex", "con", "int", "wis", "cha")
+        ],
+        "skills": [
+            {"key": str(k), "bonus": int(v), "proficient": str(k) in skill_prof}
+            for k, v in sorted((sb.get("skills") or {}).items())
+        ],
+        "ac": int(live.get("ac", sb.get("ac", 10))),
+        "ac_breakdown": str(sb.get("ac_breakdown") or ""),
+        "hp": int(live.get("hp", sb.get("hp_max", 0))),
+        "hp_max": int(sb.get("hp_max", 0)),
+        "temp_hp": int(live.get("temp_hp", 0) or 0),
+        "speed_ft": int(sb.get("speed_ft", 30)),
+        "initiative": int(sb.get("initiative", 0) or 0),
+        "passive_perception": int(sb.get("passive_perception", 10) or 10),
+        "darkvision_ft": int((sb.get("senses") or {}).get("darkvision_ft", 0) or 0),
+        "damage_resistances": [str(x) for x in sb.get("damage_resistances") or []],
+        "features": [str(x) for x in sb.get("features") or []],
+        "feats": [str(x) for x in sb.get("feats") or []],
+        "traits": [str(x) for x in sb.get("traits") or []],
+        "extra_attacks": int(sb.get("extra_attacks", 1) or 1),
+        "weapons": weapons,
+        "spellcasting": spellcasting,
+        "feat_spellcasting": feat_sc,
+        "resources": resources,
+        "hit_dice": copy.deepcopy(me.get("hit_dice")) if live_self else None,
+        "heroic_inspiration": bool(me.get("heroic_inspiration", False)) if live_self else None,
+        "conditions": [str(c) for c in live.get("conditions") or []],
+        "concentration": live.get("concentration"),
+        "effects": [str(e) for e in live.get("effects") or []],
+        "alive": bool(live.get("alive", True)),
+        "live": "self" if live_self else ("ally" if ally is not None else "none"),
+    }
+
+
 def _menu_for_client(menu: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         {
@@ -360,6 +501,7 @@ class TabletopSession:
         self._decision_id = 0
         self._view: dict[str, Any] | None = None
         self._menu: list[dict[str, Any]] = []
+        self._party_entries: dict[str, dict[str, Any]] = {}  # compiled party PCs, for sheets and class labels
         self._log: list[dict[str, Any]] = []
         self._log_seq = 0
         self._rejections: list[tuple[int, str]] = []
@@ -415,6 +557,66 @@ class TabletopSession:
             self.status = "running"
             return text
 
+    def _set_party_entries(self, combatants: list[dict[str, Any]]) -> None:
+        entries = {
+            str(c["id"]): copy.deepcopy(c)
+            for c in combatants
+            if isinstance(c, dict) and c.get("id") and isinstance(c.get("statblock"), dict)
+            and str(c.get("side") or "party") == "party"
+        }
+        with self._cv:
+            self._party_entries = entries
+
+    def _party_viewer(self) -> bool:
+        """Sheets and class labels only go to a human who plays the party side alone, never to a DM seat.
+
+        Decided from the launch seats (so the Short Rest screen works before this seat's first turn) and, once a
+        seat has been up, from its view too. A human seat on the enemy side anywhere turns it off.
+        """
+        if not self._party_entries:
+            return False
+        role = str(self.config.play_as or "").strip()
+        if role.lower() == "dm" or (role and role.lower() != "party" and role not in self._party_entries):
+            return False
+        for raw in self.config.seat_overrides or []:
+            cid, _, spec = str(raw).partition("=")
+            if spec.strip().lower() == "human" and cid.strip() not in self._party_entries:
+                return False
+        if isinstance(self._view, dict):
+            return str((self._view.get("self") or {}).get("side") or "") == "party"
+        return True
+
+    def party_sheet(self, cid: str) -> dict[str, Any]:
+        """Read-only character sheet for a party PC (#335). Never touches the game state or the trace."""
+        with self._cv:
+            if not self._party_viewer():
+                raise ApiError(403, "Character sheets are only shown to party seats.")
+            entry = self._party_entries.get(cid)
+            if entry is None:
+                raise ApiError(404, f"No party character sheet for '{cid}'.")
+            summary = ((self.dungeon_progress or {}).get("party_summary") or {}).get(cid)
+            if self.status == "short_rest" and isinstance(summary, dict):
+                # Between rooms the carryover is the live record (HP, slots, resources, conditions).
+                conds = [
+                    str(c.get("condition") if isinstance(c, dict) else c).split(":")[-1]
+                    for c in summary.get("conditions") or []
+                ]
+                live_self = {
+                    "id": cid,
+                    "hp": int(summary.get("hp", 0)),
+                    "temp_hp": int(summary.get("temp_hp", 0)),
+                    "alive": bool(summary.get("alive", True)),
+                    "conditions": conds,
+                    "slots": {str(k): int(v) for k, v in (summary.get("slots") or {}).items()},
+                    "class_resources": copy.deepcopy(summary.get("class_resources") or {}),
+                    "hit_dice": copy.deepcopy(summary.get("hit_dice")),
+                    "heroic_inspiration": bool(summary.get("heroic_inspiration", False)),
+                }
+                return character_sheet(entry, {"self": live_self, "allies": []})
+            if self._view is None:
+                raise ApiError(409, "No seat you control has been up yet, so there is no sheet to show.")
+            return character_sheet(entry, self._view)
+
     def _publish_decision(self, observation: dict[str, Any], menu: list[dict[str, Any]]) -> None:
         with self._cv:
             self._decision_id += 1
@@ -441,6 +643,11 @@ class TabletopSession:
             self._run_dungeon()
             return
         resume = self._resume_from
+        try:
+            source = load_session_checkpoint(resume)["scenario"] if resume is not None else cfg.scenario
+            self._set_party_entries(load_scenario(source, self.rules)["combatants"])
+        except Exception:  # the session reports a bad scenario itself
+            self._set_party_entries([])
         while True:
             try:
                 result = run_interactive_session(
@@ -513,6 +720,7 @@ class TabletopSession:
 
         try:
             compiled = dungeon_mod.load_dungeon(cfg.dungeon, self.rules)
+            self._set_party_entries([{**p, "side": "party"} for p in compiled["party"]])
             party_carryover = dungeon_mod.init_party_carryover(compiled["party"], self.rules)
             rooms = list(compiled["rooms"])
             total_rooms = len(rooms)
@@ -876,6 +1084,11 @@ class TabletopSession:
                 "view": copy.deepcopy(self._view),
                 "menu": copy.deepcopy(self._menu) if live else [],
                 "dungeon_progress": copy.deepcopy(self.dungeon_progress),
+                "party_info": (
+                    {cid: party_class_info(e["statblock"]) for cid, e in self._party_entries.items()}
+                    if self._party_viewer()
+                    else {}
+                ),
                 "log": lines,
                 "log_next": lines[-1]["seq"] if lines else since,
                 "result": result,
@@ -1173,6 +1386,15 @@ class _Handler(BaseHTTPRequestHandler):
             name = re.sub(r"[^A-Za-z0-9._-]", "-", name)
             body = (json.dumps(trace, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
             self._send(200, body, "application/json; charset=utf-8", {"Content-Disposition": f'attachment; filename="{name}"'})
+            return
+        if method == "GET" and path == "/api/sheet":
+            unknown_q = set(query) - {"id"}
+            if unknown_q or len(query.get("id") or []) != 1:
+                raise ApiError(400, "Use /api/sheet?id=<combatant id>.")
+            cid = query["id"][0]
+            if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", cid):
+                raise ApiError(400, "Invalid combatant id.")
+            self._json(200, session.party_sheet(cid))
             return
         if method == "GET" and path == "/api/builder/catalog":
             self._json(200, get_builder_catalog(session.rules))
