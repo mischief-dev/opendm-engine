@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import http.client
 import json
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 from typing import Any
 
 from srd2024.arena.builder import (
@@ -29,10 +31,13 @@ from srd2024.arena.builder import (
     build_map_preset,
     build_pc_preset,
     compute_encounter_budget,
+    import_builder_json,
     search_monsters,
     validate_builder_bounds_and_terrain,
     validate_pc_spec,
 )
+from srd2024.arena.dungeon import _BUILTIN_DUNGEONS, load_dungeon
+from srd2024.arena.scenarios import load_scenario
 from srd2024.arena.web_server import (
     TabletopConfig,
     TabletopServer,
@@ -463,6 +468,328 @@ class TestBuilderWebApiAndSecurity(unittest.TestCase):
         self.assertEqual(view["self"]["class_resources"]["second_wind"]["remaining"], 2)
         self.assertEqual(view["self"]["hit_dice"]["die"], 10)
         self.assertTrue(view["self"]["resources"]["surge_action"])
+
+    def _sample_encounter_payload(self, *, level: int = 1, name: str = "Crypt Patrol") -> dict[str, Any]:
+        return {
+            "mode": "encounter",
+            "name": name,
+            "party": [
+                {"id": "pc-aldric", "spec": build_pc_preset("fighter", level, self.rules)},
+                {"id": "pc-lyra", "spec": build_pc_preset("wizard-evoker", level, self.rules)},
+            ],
+            "rooms": [
+                {
+                    "id": "room-1",
+                    "name": "Entry Crypt",
+                    "map_preset": "pillared-crypt",
+                    "width_ft": 50,
+                    "height_ft": 35,
+                    "max_rounds": 12,
+                    "enemies": [{"monster": "goblin-warrior", "count": 2}],
+                }
+            ],
+            "play_as": "pc-aldric",
+            "party_agent": "heuristic-tactical",
+            "enemy_agent": "heuristic-tactical",
+            "seed": 77,
+            "allow_short_rest": True,
+        }
+
+    def _sample_dungeon_payload(self, *, level: int = 5, name: str = "Iron Vaults") -> dict[str, Any]:
+        return {
+            "mode": "dungeon",
+            "name": name,
+            "party": [
+                {"id": "pc-aldric", "spec": build_pc_preset("fighter", level, self.rules)},
+                {"id": "pc-lyra", "spec": build_pc_preset("wizard-evoker", level, self.rules)},
+            ],
+            "rooms": [
+                {
+                    "id": "room-1",
+                    "name": "Gate",
+                    "map_preset": "open-hall",
+                    "width_ft": 35,
+                    "height_ft": 25,
+                    "enemies": [{"monster": "goblin-warrior", "count": 1}],
+                },
+                {
+                    "id": "room-2",
+                    "name": "Pillared Hall",
+                    "map_preset": "pillared-crypt",
+                    "width_ft": 40,
+                    "height_ft": 30,
+                    "enemies": [{"monster": "skeleton", "count": 1}],
+                },
+                {
+                    "id": "room-3",
+                    "name": "Bridge",
+                    "map_preset": "chokepoint-bridge",
+                    "width_ft": 45,
+                    "height_ft": 30,
+                    "enemies": [{"monster": "goblin-warrior", "count": 1}],
+                },
+            ],
+            "play_as": "pc-aldric",
+            "party_agent": "heuristic-tactical",
+            "enemy_agent": "heuristic-tactical",
+            "seed": 99,
+            "allow_short_rest": True,
+        }
+
+    def test_builder_export_and_import_scenario_and_dungeon_roundtrip(self) -> None:
+        # GET /api/builder/export before any launch returns 409.
+        self.assertEqual(self.live.api("GET", "/api/builder/export")[0], 409)
+        self.assertEqual(self.live.api("POST", "/api/builder/edit", {})[0], 409)
+
+        # POST /api/builder/export compiles a runnable ScenarioSpec JSON.
+        enc_payload = self._sample_encounter_payload(level=3, name="Goblin Gate")
+        status, hdrs, raw = self.live.raw(
+            "POST",
+            "/api/builder/export",
+            body=json.dumps(enc_payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {self.live.token}",
+                "Origin": self.live.origin,
+                "Content-Type": "application/json",
+            },
+        )
+        self.assertEqual(status, 200, raw)
+        self.assertIn('filename="goblin-gate.scenario.json"', hdrs["content-disposition"])
+        exported_scenario = json.loads(raw.decode("utf-8"))
+        compiled_scen = load_scenario(exported_scenario, self.rules)
+        self.assertEqual(compiled_scen["name"], "Goblin Gate")
+        self.assertEqual(len(compiled_scen["party_ids"]), 2)
+        self.assertEqual(len(compiled_scen["enemy_ids"]), 2)
+
+        # Import that compiled ScenarioSpec JSON back into the builder.
+        imp_code, imp_data = self.live.api("POST", "/api/builder/import", exported_scenario)
+        self.assertEqual(imp_code, 200, imp_data)
+        self.assertTrue(imp_data["ok"])
+        self.assertEqual(imp_data["kind"], "scenario")
+        bstate = imp_data["builder_state"]
+        self.assertEqual(bstate["mode"], "encounter")
+        self.assertEqual(bstate["name"], "Goblin Gate")
+        self.assertEqual(len(bstate["party"]), 2)
+        self.assertEqual(bstate["party"][0]["archetype"], "fighter")
+        self.assertEqual(bstate["party"][0]["spec"]["level"], 3)
+        self.assertTrue(bstate["party"][0]["validation"]["valid"])
+        self.assertEqual(bstate["rooms"][0]["enemies"][0]["monster"], "goblin-warrior")
+        self.assertEqual(bstate["rooms"][0]["enemies"][0]["count"], 2)
+        self.assertEqual(bstate["rooms"][0]["bounds"], exported_scenario["bounds"])
+        self.assertEqual(bstate["rooms"][0]["terrain"], exported_scenario["terrain"])
+
+        # POST /api/builder/export compiles a runnable 3-room DungeonSpec JSON.
+        dung_payload = self._sample_dungeon_payload(level=5, name="Iron Vaults")
+        status2, hdrs2, raw2 = self.live.raw(
+            "POST",
+            "/api/builder/export",
+            body=json.dumps(dung_payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {self.live.token}",
+                "Origin": self.live.origin,
+                "Content-Type": "application/json",
+            },
+        )
+        self.assertEqual(status2, 200, raw2)
+        self.assertIn('filename="iron-vaults.dungeon.json"', hdrs2["content-disposition"])
+        exported_dungeon = json.loads(raw2.decode("utf-8"))
+        compiled_dung = load_dungeon(exported_dungeon, self.rules)
+        self.assertEqual(compiled_dung["name"], "Iron Vaults")
+        self.assertEqual(len(compiled_dung["rooms"]), 3)
+
+        # Import both the exported custom dungeon and the built-in Ashfall Keep dungeon.
+        for label, src_dungeon in (("custom", exported_dungeon), ("ashfall", _BUILTIN_DUNGEONS["ashfall-keep"])):
+            ic, idata = self.live.api("POST", "/api/builder/import", src_dungeon)
+            self.assertEqual(ic, 200, f"{label}: {idata}")
+            self.assertEqual(idata["kind"], "dungeon")
+            self.assertEqual(len(idata["builder_state"]["rooms"]), 3)
+            self.assertEqual(len(idata["builder_state"]["party"]), len(src_dungeon["party"]))
+
+        # Import native builder payload directly.
+        ic_b, idata_b = self.live.api("POST", "/api/builder/import", dung_payload)
+        self.assertEqual(ic_b, 200, idata_b)
+        self.assertEqual(idata_b["kind"], "builder")
+        self.assertEqual(idata_b["builder_state"]["seed"], 99)
+
+    def test_builder_import_enforces_security_and_caps(self) -> None:
+        base_scen = {
+            "id": "cap-test",
+            "name": "Cap Test",
+            "bounds": {"min_x": 0, "min_y": 0, "max_x": 115, "max_y": 115},
+            "terrain": {"walls": [], "difficult_terrain": [], "cover": []},
+            "party": [{"id": "pc-1", "spec": build_pc_preset("fighter", 1, self.rules)}],
+            "enemies": [{"id": "e-1", "monster": "goblin-warrior"}],
+        }
+        # > 6 PCs -> 422.
+        too_many_pcs = {
+            **base_scen,
+            "party": [{"id": f"pc-{i}", "spec": build_pc_preset("fighter", 1, self.rules)} for i in range(7)],
+        }
+        self.assertEqual(self.live.api("POST", "/api/builder/import", too_many_pcs)[0], 422)
+        # > 12 enemies -> 422.
+        too_many_enemies = {
+            **base_scen,
+            "enemies": [{"id": f"e-{i}", "monster": "goblin-warrior"} for i in range(13)],
+        }
+        self.assertEqual(self.live.api("POST", "/api/builder/import", too_many_enemies)[0], 422)
+        # > MAX_WALLS -> 422.
+        too_many_walls = {
+            **base_scen,
+            "terrain": {
+                "walls": [[(i % 20) * 5, (i // 20) * 5] for i in range(MAX_WALLS + 1)],
+                "difficult_terrain": [],
+                "cover": [],
+            },
+        }
+        self.assertEqual(self.live.api("POST", "/api/builder/import", too_many_walls)[0], 422)
+        # Unknown monster -> 422.
+        bad_mon = {**base_scen, "enemies": [{"id": "e-1", "monster": "not-a-real-monster"}]}
+        self.assertEqual(self.live.api("POST", "/api/builder/import", bad_mon)[0], 422)
+        # > 3 dungeon rooms -> 422.
+        room = {
+            "id": "r",
+            "bounds": {"min_x": 0, "min_y": 0, "max_x": 35, "max_y": 25},
+            "enemies": [{"id": "e-1", "monster": "goblin-warrior"}],
+        }
+        too_many_rooms = {
+            "id": "too-big",
+            "name": "Too Big",
+            "party": base_scen["party"],
+            "rooms": [room, room, room, room],
+        }
+        self.assertEqual(self.live.api("POST", "/api/builder/import", too_many_rooms)[0], 422)
+        # Disallowed LLM driver in builder payload -> 422.
+        bad_drv = {**self._sample_encounter_payload(), "party_agent": "openai:gpt-4o"}
+        self.assertEqual(self.live.api("POST", "/api/builder/import", bad_drv)[0], 422)
+        # Unrecognized object -> 400.
+        self.assertEqual(self.live.api("POST", "/api/builder/import", {"hello": "world"})[0], 400)
+        # Auth required on new endpoints.
+        self.assertEqual(self.live.raw("GET", "/api/builder/state")[0], 401)
+        self.assertEqual(self.live.raw("GET", "/api/builder/export")[0], 401)
+        # Helper direct call sanity.
+        res = import_builder_json(base_scen, self.rules)
+        self.assertEqual(res["kind"], "scenario")
+
+    def test_edit_and_rerun_after_pause_and_finish_plus_save_build(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            build_path = Path(tmp) / "custom-build.json"
+            # CLI flag parsing, overwrite protection, and path-collision guard.
+            cfg = config_from_args(build_parser().parse_args(["--builder", "--save-build", str(build_path)]))
+            self.assertTrue(cfg.builder_mode)
+            self.assertEqual(cfg.save_build, build_path)
+            with self.assertRaises(ValueError):
+                config_from_args(
+                    build_parser().parse_args(
+                        ["--builder", "--out-trace", str(build_path), "--save-build", str(build_path)]
+                    )
+                )
+
+            live = _LiveBuilder(TabletopConfig(builder_mode=True, save_build=build_path), self.rules)
+            try:
+                # Initially no draft stored.
+                sc, sdata = live.api("GET", "/api/builder/state")
+                self.assertEqual(sc, 200)
+                self.assertFalse(sdata["has_draft"])
+                self.assertIsNone(sdata["builder_state"])
+
+                # Launch L1 encounter -> build JSON is saved immediately on launch.
+                payload_l1 = self._sample_encounter_payload(level=1, name="Level Bump Test")
+                lc, ldata = live.api("POST", "/api/builder/launch", payload_l1)
+                self.assertEqual(lc, 200, ldata)
+                st = ldata["state"]
+                self.assertEqual(st["status"], "awaiting_input")
+                self.assertTrue(st["build_written"])
+                self.assertTrue(build_path.is_file())
+                saved_l1 = json.loads(build_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved_l1["party_level"], 1)
+                self.assertEqual(load_scenario(saved_l1, self.rules)["name"], "Level Bump Test")
+
+                # Cannot overwrite existing --save-build without --force on a fresh CLI launch.
+                with self.assertRaises(FileExistsError):
+                    config_from_args(build_parser().parse_args(["--builder", "--save-build", str(build_path)]))
+                cfg_force = config_from_args(
+                    build_parser().parse_args(["--builder", "--save-build", str(build_path), "--force"])
+                )
+                self.assertTrue(cfg_force.force)
+
+                # GET /api/builder/export returns the active compiled build even mid-run.
+                ec, edata = live.api("GET", "/api/builder/export")
+                self.assertEqual(ec, 200)
+                self.assertEqual(edata["name"], "Level Bump Test")
+
+                # Cannot return to Builder while awaiting_input.
+                self.assertEqual(live.api("POST", "/api/builder/edit", {})[0], 409)
+
+                # Quit (pause) -> features.edit_builder becomes True.
+                qc, qdata = live.api("POST", "/api/quit", {"decision": st["decision"]})
+                self.assertEqual(qc, 200, qdata)
+                self.assertEqual(qdata["state"]["status"], "paused")
+                self.assertTrue(qdata["state"]["features"]["edit_builder"])
+
+                # Edit & Rerun returns cleanly to status="builder" with exact pre-populated payload.
+                edc, eddata = live.api("POST", "/api/builder/edit", {})
+                self.assertEqual(edc, 200, eddata)
+                self.assertEqual(eddata["state"]["status"], "builder")
+                draft = eddata["builder_state"]
+                self.assertEqual(draft["name"], "Level Bump Test")
+                self.assertEqual(draft["seed"], 77)
+                self.assertEqual(draft["party"][0]["spec"]["level"], 1)
+                self.assertEqual(draft["rooms"][0]["map_preset"], "pillared-crypt")
+                self.assertEqual(draft["rooms"][0]["enemies"][0]["count"], 2)
+
+                # GET /api/builder/state returns the same draft (for page reloads without localStorage).
+                sc2, sdata2 = live.api("GET", "/api/builder/state")
+                self.assertEqual(sc2, 200)
+                self.assertTrue(sdata2["has_draft"])
+                self.assertEqual(sdata2["builder_state"]["name"], "Level Bump Test")
+
+                # Bump party from L1 to L3 and re-launch; --save-build updates cleanly in place.
+                payload_l3 = self._sample_encounter_payload(level=3, name="Level Bump Test")
+                lc3, ldata3 = live.api("POST", "/api/builder/launch", payload_l3)
+                self.assertEqual(lc3, 200, ldata3)
+                self.assertEqual(ldata3["state"]["status"], "awaiting_input")
+                saved_l3 = json.loads(build_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved_l3["party_level"], 3)
+
+                # Play through to finished -> features.edit_builder is True -> Edit & Rerun works after finish too.
+                st3 = ldata3["state"]
+                steps = 0
+                while st3["status"] not in ("finished", "error", "paused") and steps < 120:
+                    steps += 1
+                    if st3["status"] == "running":
+                        _, st3 = live.api("GET", "/api/state")
+                        continue
+                    menu = st3.get("menu") or []
+                    act = next((m for m in menu if m.get("category") in ("attack", "spell")), None)
+                    body = (
+                        {"kind": "menu", "index": act["index"], "decision": st3["decision"]}
+                        if act is not None
+                        else {"kind": "end_turn", "decision": st3["decision"]}
+                    )
+                    ac, adata = live.api("POST", "/api/action", body)
+                    self.assertEqual(ac, 200, adata)
+                    st3 = adata["state"]
+                self.assertEqual(st3["status"], "finished", st3)
+                self.assertTrue(st3["features"]["edit_builder"])
+
+                edc2, eddata2 = live.api("POST", "/api/builder/edit", {})
+                self.assertEqual(edc2, 200, eddata2)
+                self.assertEqual(eddata2["state"]["status"], "builder")
+                self.assertEqual(eddata2["builder_state"]["party"][0]["spec"]["level"], 3)
+            finally:
+                live.close()
+
+    def test_non_builder_session_disables_edit_builder(self) -> None:
+        live = _LiveBuilder(TabletopConfig(scenario="goblin-ambush", play_as="pc-bram"), self.rules)
+        try:
+            _, st = live.api("POST", "/api/start", {})
+            self.assertFalse(st["state"]["features"]["edit_builder"])
+            _, q = live.api("POST", "/api/quit", {"decision": st["state"]["decision"]})
+            self.assertEqual(q["state"]["status"], "paused")
+            self.assertFalse(q["state"]["features"]["edit_builder"])
+            self.assertEqual(live.api("POST", "/api/builder/edit", {})[0], 409)
+        finally:
+            live.close()
 
 
 if __name__ == "__main__":

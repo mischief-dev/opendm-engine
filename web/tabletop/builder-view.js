@@ -11,8 +11,10 @@ import {
   addPartyMember,
   adjustRoomMonster,
   buildLaunchPayload,
+  builderStateFromDraft,
   computeLocalBudget,
   createBuilderState,
+  exportFilename,
   monsterQueryString,
   removePartyMember,
   roomCombatantCount,
@@ -20,6 +22,7 @@ import {
   setBuilderMode,
   restHpPreview,
   restRowModel,
+  validateImportedJsonText,
   validateShortRestPlan,
 } from "./builder-model.js";
 
@@ -28,32 +31,131 @@ const CR_OPTIONS = ["", "0", "0.125", "0.25", "0.5", "1", "2", "3", "4", "5", "6
 /**
  * Mount the 4-panel Custom Builder inside `container`.
  */
-export async function mountBuilderView(container, { api, onLaunched, onError }) {
+export async function mountBuilderView(container, { api, onLaunched, onError, initialDraft = null, exportBuild = null }) {
   container.replaceChildren(el("p", { class: "hint pad", text: "Loading 5e 2024 (SRD 5.2) builder catalog…" }));
   const catRes = await api("GET", "/api/builder/catalog");
   if (!catRes || !catRes.body) return;
   const catalog = catRes.body;
 
-  let bstate = createBuilderState(catalog);
+  let draft = initialDraft;
+  if (!draft) {
+    const stateRes = await api("GET", "/api/builder/state");
+    if (stateRes && stateRes.body && stateRes.body.has_draft && stateRes.body.builder_state) {
+      draft = stateRes.body.builder_state;
+    }
+  }
+  const hydrated = draft ? builderStateFromDraft(draft, catalog) : null;
+  let bstate = hydrated && hydrated.ok ? hydrated.state : createBuilderState(catalog);
   let filters = { q: "", cr_min: "", cr_max: "", type: "", coverage: "all", limit: 20, offset: 0 };
   let monsterPage = { total: 0, offset: 0, limit: 20, items: [] };
   let expandedPc = -1;
   let launching = false;
+  let exporting = false;
+  let importing = false;
   let localNotice = null;
 
   const root = el("div", { class: "bld-root" });
+  const toolbar = el("div", { class: "panel pad rp-row bld-toolbar" });
   const msgBox = el("div", { class: "bld-msg", "aria-live": "polite" });
   const partyPanel = el("section", { class: "panel pad bld-panel" });
   const mapPanel = el("section", { class: "panel pad bld-panel" });
   const monsterPanel = el("section", { class: "panel pad bld-panel" });
   const settingsPanel = el("section", { class: "panel pad bld-panel" });
-  root.append(msgBox, el("div", { class: "bld-grid" }, [partyPanel, mapPanel, monsterPanel, settingsPanel]));
+  root.append(toolbar, msgBox, el("div", { class: "bld-grid" }, [partyPanel, mapPanel, monsterPanel, settingsPanel]));
   container.replaceChildren(root);
 
   function setMsg(kind, title, lines = []) {
     localNotice = kind ? { kind, title, lines } : null;
     if (!localNotice) msgBox.replaceChildren();
     else msgBox.replaceChildren(notice(localNotice.kind, localNotice.title, localNotice.lines));
+  }
+
+  function paintToolbar() {
+    const fileInput = el("input", {
+      type: "file",
+      accept: ".json,application/json",
+      "aria-label": "Import scenario or dungeon JSON file",
+    });
+    fileInput.hidden = true;
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files && fileInput.files[0];
+      fileInput.value = "";
+      if (!file || importing || launching) return;
+      importing = true;
+      paintToolbar();
+      let text = "";
+      try {
+        text = await file.text();
+      } catch {
+        importing = false;
+        setMsg("err", "Could not read the selected file.");
+        paintToolbar();
+        return;
+      }
+      const checked = validateImportedJsonText(text);
+      if (!checked.ok) {
+        importing = false;
+        setMsg("err", "Import refused:", [checked.error]);
+        paintToolbar();
+        return;
+      }
+      const res = await api("POST", "/api/builder/import", checked.data);
+      importing = false;
+      if (res && res.body && res.body.ok && res.body.builder_state) {
+        const next = builderStateFromDraft(res.body.builder_state, catalog);
+        if (!next.ok) {
+          setMsg("err", "Import failed:", [next.error]);
+        } else {
+          bstate = next.state;
+          expandedPc = -1;
+          setMsg("info", `Imported "${bstate.name}" (${bstate.mode === "dungeon" ? "3-room dungeon" : "single encounter"}).`);
+          paintAll();
+          bstate.party.forEach((p, i) => {
+            if (!p.validation) validatePcAt(i);
+          });
+          return;
+        }
+      }
+      paintToolbar();
+    });
+
+    const importBtn = el("button", {
+      type: "button",
+      class: "btn",
+      text: importing ? "Importing…" : "Import JSON",
+    });
+    importBtn.disabled = importing || launching;
+    importBtn.addEventListener("click", () => fileInput.click());
+
+    const exportBtn = el("button", {
+      type: "button",
+      class: "btn",
+      text: exporting ? "Exporting…" : "Export JSON",
+    });
+    exportBtn.disabled = exporting || launching || !exportBuild;
+    exportBtn.addEventListener("click", async () => {
+      const built = buildLaunchPayload(bstate);
+      if (!built.ok) {
+        setMsg("warn", "Fix builder issues before exporting:", built.errors);
+        return;
+      }
+      if (!exportBuild) return;
+      exporting = true;
+      setMsg(null);
+      paintToolbar();
+      const out = await exportBuild(built.payload, exportFilename(bstate.name, bstate.mode));
+      exporting = false;
+      if (out && out.ok) {
+        setMsg("info", `Exported ${out.filename}`, ["Re-run via ./bin/srd-web or ./bin/srd-arena, or import back here anytime."]);
+      }
+      paintToolbar();
+    });
+
+    const hint = el("span", {
+      class: "hint",
+      text: "Save or load a ScenarioSpec / DungeonSpec JSON (re-runnable via bin/srd-web or bin/srd-arena).",
+    });
+    toolbar.replaceChildren(importBtn, exportBtn, fileInput, hint);
   }
 
   async function validatePcAt(idx) {
@@ -80,6 +182,7 @@ export async function mountBuilderView(container, { api, onLaunched, onError }) 
   }
 
   function paintAll() {
+    paintToolbar();
     paintParty();
     paintMap();
     paintMonsters();
@@ -595,12 +698,14 @@ export async function mountBuilderView(container, { api, onLaunched, onError }) 
       }
       launching = true;
       setMsg(null);
+      paintToolbar();
       paintSettings();
       const res = await api("POST", "/api/builder/launch", built.payload);
       launching = false;
       if (res && res.body && res.body.state) {
         onLaunched(res.body.state, res.body.error || null);
       } else {
+        paintToolbar();
         paintSettings();
         if (onError) onError();
       }
@@ -624,7 +729,9 @@ export async function mountBuilderView(container, { api, onLaunched, onError }) 
   }
 
   paintAll();
-  bstate.party.forEach((_, i) => validatePcAt(i));
+  bstate.party.forEach((p, i) => {
+    if (!p.validation) validatePcAt(i);
+  });
   await fetchMonsters();
 }
 

@@ -56,8 +56,12 @@ export function validateState(raw) {
   if (!STATUSES.has(raw.status)) return fail(`Unknown session status ${JSON.stringify(String(raw.status)).slice(0, 40)}.`);
   if (!isObj(raw.features) || !["nl", "save", "out_trace", "resume"].every((k) => typeof raw.features[k] === "boolean")) {
     errors.push("features is malformed.");
-  } else if ("restart" in raw.features && typeof raw.features.restart !== "boolean") {
-    errors.push("features.restart must be a boolean.");
+  } else {
+    for (const optKey of ["restart", "edit_builder", "save_build"]) {
+      if (optKey in raw.features && typeof raw.features[optKey] !== "boolean") {
+        errors.push(`features.${optKey} must be a boolean.`);
+      }
+    }
   }
   if (!Array.isArray(raw.log) || !raw.log.every((l) => isObj(l) && isInt(l.seq) && isStr(l.text))) errors.push("log is malformed.");
   if (!isInt(raw.log_next)) errors.push("log_next must be an integer.");
@@ -75,6 +79,7 @@ export function validateState(raw) {
     errors.push("trace_autosaved must be a boolean.");
   }
   if (raw.result !== null && raw.result !== undefined && !isObj(raw.result)) errors.push("result must be an object or null.");
+  if ("build_written" in raw && typeof raw.build_written !== "boolean") errors.push("build_written must be a boolean.");
   if (raw.party_info !== undefined && !checkPartyInfo(raw.party_info)) errors.push("party_info is malformed.");
   if (errors.length) return { ok: false, errors: errors.slice(0, 12), state: null };
   return { ok: true, errors: [], state: raw };
@@ -406,9 +411,9 @@ export function newLines(incoming, lastSeq) {
 }
 
 /** Safe download name from a Content-Disposition header. */
-export function downloadName(header) {
+export function downloadName(header, fallback = "srd-web.trace.json") {
   const m = /filename="([A-Za-z0-9._-]{1,120})"/.exec(String(header || ""));
-  return m ? m[1] : "srd-web.trace.json";
+  return m ? m[1] : fallback;
 }
 
 /** Short human status line. */
@@ -462,15 +467,21 @@ export function finishActions(state) {
       parts.push("Trace written (--out-trace)");
     }
   }
+  if (state.build_written) parts.push("Build saved (--save-build)");
   const canRestart = !(state.features && state.features.restart === false);
+  const canEditBuilder = Boolean(state.features && state.features.edit_builder === true);
+  const actions = [
+    { id: "export", label: "Export trace", enabled: true },
+    { id: "replay", label: "Replay", enabled: true },
+    { id: "play_again", label: "Play again", enabled: canRestart },
+  ];
+  if (canEditBuilder) {
+    actions.push({ id: "edit_builder", label: "Edit & Rerun", enabled: true });
+  }
   return {
     title,
     summary: parts.join(" · "),
-    actions: [
-      { id: "export", label: "Export trace", enabled: true },
-      { id: "replay", label: "Replay", enabled: true },
-      { id: "play_again", label: "Play again", enabled: canRestart },
-    ],
+    actions,
   };
 }
 

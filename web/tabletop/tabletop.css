@@ -37,6 +37,7 @@
 .tt-l.k-sys{color:var(--text-2);font-family:var(--mono);font-size:var(--fs-xs)}
 .tt-st-builder,.tt-st-short_rest{background:var(--primary-soft);color:var(--primary)}
 .bld-root{display:grid;gap:14px}
+.bld-toolbar{flex-wrap:wrap;align-items:center;gap:8px}
 .bld-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px;align-items:start}
 .bld-panel{display:grid;gap:10px}
 .bld-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
