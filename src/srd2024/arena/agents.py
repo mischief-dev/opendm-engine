@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
 from srd2024.engine.combat import (
+    ON_HIT_SMITES,
     compute_cover,
     distance_ft,
     grid_square,
@@ -298,6 +299,10 @@ def _can_cast_spell_now(
         if not res.get("action"):
             return False, action_type, 0
 
+    # #120: Divine Smite / Shining Smite ride a melee hit from earlier this turn (#69), so the engine rejects them
+    # until there's one. Don't offer them before that.
+    if spell_slug in ON_HIT_SMITES and not isinstance(res.get("last_melee_hit"), dict):
+        return False, action_type, 0
     sp_lvl = int(spell_rec.get("level", 0))
     if sp_lvl == 0:
         return True, action_type, 0
@@ -2662,6 +2667,13 @@ class HeuristicTacticalDriver:
             if not can_cast:
                 continue
             sp_lvl = int(sp_rec.get("level", 0))
+            cand_enemies = los_enemies
+            if sp_slug in ON_HIT_SMITES:
+                # #120: a smite must target the creature this turn's melee hit landed on.
+                hit_id = str((res.get("last_melee_hit") or {}).get("target_id") or "")
+                cand_enemies = [e for e in los_enemies if str(e["id"]) == hit_id]
+                if not cand_enemies:
+                    continue
             # Cleric reserves last L1 slot for emergency Healing Word revival.
             if has_heal_role and sp_lvl == 1 and total_slots <= 1:
                 continue
@@ -2676,7 +2688,7 @@ class HeuristicTacticalDriver:
             if aoe:
                 # Strictly exclude friendlies, out-of-LoS targets, AND any enemy immune to this spell's damage!
                 non_immune_enemies = []
-                for e in los_enemies:
+                for e in cand_enemies:
                     dmg_e, hits_imm = _spell_expected_damage_per_target(
                         sp_slug,
                         sp_rec,
@@ -2745,7 +2757,7 @@ class HeuristicTacticalDriver:
             else:
                 # Single-target or multi-projectile spell.
                 adj_hostile = any(distance_ft(self_pos, e["position"]) <= 5 for e in enemies)
-                for e in los_enemies:
+                for e in cand_enemies:
                     dist = distance_ft(self_pos, e["position"])
                     dmg_e, hits_imm = _spell_expected_damage_per_target(
                         sp_slug,
