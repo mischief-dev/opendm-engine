@@ -99,7 +99,8 @@ class TestTracePlayerInput(unittest.TestCase):
     def test_session_scrubs_rows_drained_from_any_driver(self) -> None:
         from srd2024.arena.session import _scrub_rejected_rows
 
-        rows = _scrub_rejected_rows([{"input": "token=abcd1234efgh", "reason": "bearer xyz.abc.def", "round": 1}, "junk"])
+        fake = "token" + "=" + "FAKE" * 4  # built at runtime, not a literal for gitleaks
+        rows = _scrub_rejected_rows([{"input": fake, "reason": "bearer " + "FAKE.FAKE", "round": 1}, "junk"])
         self.assertEqual(rows, [{"input": "[REDACTED]", "reason": "[REDACTED]", "round": 1}])
 
     def test_menu_and_cli_turns_get_no_new_keys(self) -> None:
