@@ -123,7 +123,7 @@ Drive encounters with structured intents via `srd_encounter` (or `bin/srd encoun
   - `bounds: {min_x, min_y, max_x, max_y}`.
   - `terrain: {walls: [{x, y}], difficult_terrain: [{x, y}], cover: [{x, y, kind: "half"|"three_quarters"}]}`.
   - Walls block movement and line of sight. Cover adds AC and DEX-save bonuses. AoE spells measure line of sight and cover from their point of origin.
-- **Weapon masteries** report `mastery_triggered` or `mastery_skipped` (with a `reason`).
+- **Weapon masteries** report `mastery_triggered` or `mastery_skipped` (with a `reason`). Push, Sap, Slow, Topple and Vex do nothing to a creature the hit leaves at 0 HP or dead (`reason: "target_down"`, no save rolled); Cleave still triggers.
 
 **Reactions are automatic:** the engine makes Opportunity Attacks when a creature leaves a hostile's reach without Disengage (teleporting and forced movement don't provoke), and casts Shield when an attack would hit and +5 AC turns it into a miss. Never send a reaction spell as your own action; it is rejected. Events made inside a reaction carry `"reaction": true`. An off-turn reaction spell sent with `as_reaction` is accepted only when the state already has a `reaction_window` naming that caster.
 
