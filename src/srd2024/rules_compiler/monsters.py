@@ -71,6 +71,52 @@ def _split_damage_traits(values: list[str]) -> tuple[list[str], list[str]]:
     return sorted(standard), special
 
 
+# Charge riders (#47): "...and the boar moved 20+ feet straight toward it immediately before the hit, the target takes an
+# extra 3 (1d6) Piercing damage and has the Prone condition", or "Hit: 1 Bludgeoning damage, or 2 (1d4) Bludgeoning
+# damage if the goat moved 20+ feet straight toward the target...". The engine doesn't track straight-line movement
+# before a hit, so these riders compile as `conditional: "charge"` parts and `trigger: "on_charge"` conditions, which
+# the engine never applies, and the action is listed as `charge:<action>` in unmodeled_clauses.
+_CHARGE_RE = re.compile(r"\bmoved\s+\d+\+?\s*(?:feet|ft\.?)\s+straight\s+toward", re.I)
+_DICE_TYPE_RE = re.compile(r"\(\s*(\d+d\d+(?:\s*[+-]\s*\d+)?)\s*\)\s+(\w+)\s+damage", re.I)
+_FLAT_BASE_RE = re.compile(r"Hit:\s*(\d+)\s+(\w+)\s+damage,\s+or\b", re.I)
+
+
+def _charge_sentence(desc_norm: str) -> str | None:
+    for sentence in re.split(r"(?<=[.!?])\s+", desc_norm):
+        if _CHARGE_RE.search(sentence):
+            return sentence
+    return None
+
+
+def _charge_dice(sentence: str) -> list[tuple[str, str]]:
+    """(dice, damage type) pairs the charge rider adds: "extra 9 (2d8) Piercing", or the "or 2 (1d4) ... if" alternative."""
+    low = sentence.lower()
+    out: list[tuple[str, str]] = []
+    for m in _DICE_TYPE_RE.finditer(sentence):
+        before = low[max(0, m.start() - 40):m.start()]
+        if "extra" in before or re.search(r",\s*or\s+\d*\s*$", before):
+            out.append((clean_dice_expr(m.group(1)), m.group(2).lower()))
+    return out
+
+
+def _mark_charge_parts(parts: list[dict[str, Any]], desc_norm: str) -> bool:
+    """Flag the charge rider's damage parts `conditional: "charge"`; return True if the action has a charge rider."""
+    sentence = _charge_sentence(desc_norm)
+    if sentence is None:
+        return False
+    wanted = _charge_dice(sentence)
+    for dice, dtype in wanted:
+        for part in reversed(parts):  # the rider comes after the base damage
+            if part["conditional"] is None and part["dice"] == dice and part["type"] == dtype:
+                part["conditional"] = "charge"
+                break
+    if parts and all(p["conditional"] == "charge" for p in parts):
+        base = _FLAT_BASE_RE.search(desc_norm)  # "Hit: 1 Bludgeoning damage, or 2 (1d4) ... if it moved"
+        if base:
+            parts.insert(0, {"dice": base.group(1), "type": base.group(2).lower(), "conditional": None})
+    return True
+
+
 def _parse_damage_parts(raw_damage: list[dict[str, Any]], desc_norm: str) -> list[dict[str, Any]]:
     parts: list[dict[str, Any]] = []
     low = desc_norm.lower()
@@ -293,7 +339,13 @@ def _parse_monster_action(act: dict[str, Any]) -> dict[str, Any]:
         range_long_ft = int(range_m.group(2)) if (range_m and range_m.group(2)) else None
 
         conditions_applied = _parse_action_conditions(desc_norm, save_obj, has_attack=True)
-        return {
+        charge = _mark_charge_parts(damage_parts, desc_norm)
+        if charge:
+            rider = _charge_sentence(desc_norm) or ""
+            for cond in conditions_applied:
+                if cond["trigger"] == "on_hit" and re.search(rf"\b{re.escape(cond['condition'])}\b", rider, re.I):
+                    cond["trigger"] = "on_charge"
+        out = {
             "kind": "attack",
             "name": act["name"],
             "attack_kind": attack_kind,
@@ -307,6 +359,9 @@ def _parse_monster_action(act: dict[str, Any]) -> dict[str, Any]:
             "usage": usage,
             "desc": desc_norm,
         }
+        if charge:
+            out["charge_rider"] = True
+        return out
 
     if save_obj is not None:
         aoe = parse_aoe(desc_norm)
@@ -488,6 +543,9 @@ def _compile_monster(rec: dict[str, Any]) -> dict[str, Any]:
         unmodeled.append("legendary_actions")
     if special_damage_traits:
         unmodeled.append("conditional_damage_traits")
+    for a in parsed_actions:
+        if a.get("charge_rider"):  # #47: the engine doesn't track a straight-line move before the hit
+            unmodeled.append(f"charge:{_clause_slug(a['name'])}")
     # #39: the engine never executes stat-block traits, bonus actions or reactions (no reaction system yet: #33/#38).
     # Each one is listed by name so agents can see exactly what isn't automated. The exception is a short set of
     # traits that can't affect this engine's 2D, combat-only model (water, climbing, senses, communication, lore).
