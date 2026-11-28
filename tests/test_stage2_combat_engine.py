@@ -615,7 +615,8 @@ class TestConditionsAnd2024Rules(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.rules = RulesStore()
-        cls.fighter = _make_fighter(cls.rules, weapons=["longsword", "longbow"], mastery_weapons=[])
+        # #132: a Longbow needs both hands, so this fighter carries no Shield.
+        cls.fighter = _make_fighter(cls.rules, weapons=["longsword", "longbow"], mastery_weapons=[], shield=False)
         cls.wizard = _make_wizard(cls.rules)
 
     def test_exhaustion_2024_penalties_and_level_6_death(self) -> None:

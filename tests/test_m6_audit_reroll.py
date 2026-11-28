@@ -53,6 +53,7 @@ class TestAuditHeroicInspirationRollback(unittest.TestCase):
             level=5,
             weapons=["greatsword"],
             mastery_weapons=["greatsword"],
+            shield=False,  # #132: a Greatsword needs both hands
         )
         cls.tmp = tempfile.TemporaryDirectory()
 

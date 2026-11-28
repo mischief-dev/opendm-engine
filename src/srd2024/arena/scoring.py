@@ -209,6 +209,28 @@ def _class_feature_had_effect(action: dict[str, Any], side_ids: set[str]) -> boo
     return False
 
 
+def _superseded_by_reroll(actions: list[dict[str, Any]]) -> set[int]:
+    """Indexes of the missed attacks that a Heroic Inspiration `reroll` replaced (#132).
+
+    The reroll restores the combatants from before the miss, so that action's damage (Graze) and mastery effects
+    never stuck. It's the last earlier action by the same actor that isn't itself a reroll.
+    """
+    out: set[int] = set()
+    for i, a in enumerate(actions):
+        if not any(str(e.get("type")) == "heroic_inspiration_spent" for e in a.get("events") or []):
+            continue
+        actor = str(a.get("actor_id") or "")
+        for j in range(i - 1, -1, -1):
+            prev = actions[j]
+            if str(prev.get("actor_id") or "") != actor:
+                continue
+            if any(str(e.get("type")) == "heroic_inspiration_spent" for e in prev.get("events") or []):
+                continue
+            out.add(j)
+            break
+    return out
+
+
 def _successful_help_turns(side_actions: list[dict[str, Any]]) -> set[tuple[int, int, str]]:
     """Return turn keys of `help` actions whose Advantage was spent on an ally attack that hit.
 
@@ -425,8 +447,9 @@ def score_match(
 
     offensive_multi_enemy_actions = 0
     focused_actions = 0
+    superseded = _superseded_by_reroll(actions)
 
-    for action in actions:
+    for a_idx, action in enumerate(actions):
         a_side = str(action.get("side") or "")
         actor_id = str(action.get("actor_id") or "")
         intent = action.get("intent") or {}
@@ -505,8 +528,9 @@ def score_match(
         for ev in events:
             etype = str(ev.get("type") or "")
             # Engine-made reactions (Opportunity Attacks, Shield: #33/#38) aren't the driver's decisions: they still
-            # move opponent HP and the outcome, but earn no damage-dealt or mastery credit.
-            engine_reaction = bool(ev.get("reaction"))
+            # move opponent HP and the outcome, but earn no damage-dealt or mastery credit. Nor does a miss that a
+            # Heroic Inspiration reroll replaced (#132): the engine rolled its effects (e.g. Graze) back.
+            engine_reaction = bool(ev.get("reaction")) or a_idx in superseded
 
             if etype == "damage_applied":
                 src_id = str(ev.get("source_id") or actor_id)
