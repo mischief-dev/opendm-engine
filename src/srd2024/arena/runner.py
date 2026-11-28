@@ -44,6 +44,10 @@ from .budget import LedgerError, MatchBudgetExceeded, MatchMeter
 from .scenarios import BUILTIN_SCENARIO_IDS, load_scenario
 from .scoring import score_match
 
+# #117: when moves don't count toward max_actions_per_turn, this bounds them instead, so a driver that keeps moving
+# can't loop forever. 12 five-foot-or-longer segments is more than any speed, Dash and difficult-terrain turn needs.
+MAX_MOVE_SEGMENTS_PER_TURN = 12
+
 _INCAPACITATING_CONDITIONS: frozenset[str] = frozenset(
     {"unconscious", "paralyzed", "stunned", "petrified", "incapacitated"}
 )
@@ -708,6 +712,7 @@ def run_match(
     max_rounds: int | None = None,
     max_actions_per_turn: int = 6,
     max_retries_per_action: int = 2,
+    action_cap_counts_moves: bool = False,
     state_shape_version: int | None = None,
 ) -> dict[str, Any]:
     """Run a complete multi-turn 5e 2024 (SRD 5.2) arena match and return a MatchTranscript."""
@@ -821,8 +826,16 @@ def run_match(
             continue
 
         # 3. Active turn action slots with retry feedback & forced end_turn fallback.
+        # #117: with action_cap_counts_moves False, accepted `move` intents don't use up max_actions_per_turn (two
+        # moves + Extra Attack + Action Surge fit in 6); they're bounded by MAX_MOVE_SEGMENTS_PER_TURN instead. A
+        # trace without the config key replays with the old rule (every intent counts).
         turn_ended = False
-        for action_index in range(max(1, int(max_actions_per_turn))):
+        cap = max(1, int(max_actions_per_turn))
+        counted_slots = 0
+        move_slots = 0
+        action_index = -1
+        while counted_slots < cap and move_slots < MAX_MOVE_SEGMENTS_PER_TURN:
+            action_index += 1
             if _is_match_over(state):
                 turn_ended = True
                 break
@@ -1075,6 +1088,10 @@ def run_match(
 
             if turn_ended or _is_match_over(state):
                 break
+            if not action_cap_counts_moves and accepted and str(actions[-1]["intent"].get("type")) == "move":
+                move_slots += 1
+            else:
+                counted_slots += 1
 
         # 4. Auto end_turn if action slots exhausted while turn still active.
         if not turn_ended and not _is_match_over(state):
@@ -1088,7 +1105,7 @@ def run_match(
                         "seq": action_seq,
                         "round": cur_round,
                         "turn_index": turn_counter,
-                        "action_index": int(max_actions_per_turn),
+                        "action_index": action_index + 1,
                         "actor_id": active_id,
                         "actor_name": state["combatants"][active_id]["name"],
                         "side": side,
@@ -1099,7 +1116,11 @@ def run_match(
                         "auto_end_turn": True,
                         "forced_fallback": False,
                         "intent": end_intent,
-                        "rationale": "Automatic end_turn after reaching max_actions_per_turn.",
+                        "rationale": (
+                            "Automatic end_turn after reaching max_actions_per_turn."
+                            if counted_slots >= cap
+                            else f"Automatic end_turn after {MAX_MOVE_SEGMENTS_PER_TURN} move segments this turn."
+                        ),
                         "table_talk": None,
                         "events": end_res.get("events") or [],
                         "state_diff": end_res.get("state_diff") or {},
@@ -1134,6 +1155,7 @@ def run_match(
             "max_rounds": effective_max_rounds,
             "max_actions_per_turn": int(max_actions_per_turn),
             "max_retries_per_action": int(max_retries_per_action),
+            "action_cap_counts_moves": bool(action_cap_counts_moves),
             "party_driver": _describe_driver_config(party_driver),
             "enemy_driver": _describe_driver_config(enemy_driver),
         },
@@ -1352,6 +1374,8 @@ def replay_match(
     max_rounds = int(cfg.get("max_rounds") or sc_meta.get("max_rounds") or 10)
     max_actions = int(cfg.get("max_actions_per_turn", 6))
     max_retries = int(cfg.get("max_retries_per_action", 2))
+    # #117: traces from before the key existed counted every intent, moves included.
+    cap_counts_moves = bool(cfg.get("action_cap_counts_moves", True))
     peak_attempt = 1
     for entry in list(transcript.get("violations") or []) + list(transcript.get("actions") or []):
         if not isinstance(entry, dict):
@@ -1391,6 +1415,7 @@ def replay_match(
         max_rounds=max_rounds,
         max_actions_per_turn=max_actions,
         max_retries_per_action=max_retries,
+        action_cap_counts_moves=cap_counts_moves,
         state_shape_version=replay_ssv,
     )
 
@@ -1534,6 +1559,7 @@ def run_benchmark(
     max_rounds: int | None = None,
     max_actions_per_turn: int = 6,
     max_retries_per_action: int = 2,
+    action_cap_counts_moves: bool = False,
     include_traces: bool = False,
     on_match: Callable[[dict[str, Any], int, int], None] | None = None,
     budget: Any = None,
@@ -1683,6 +1709,7 @@ def run_benchmark(
                         seed=seed,
                         max_rounds=max_rounds,
                         max_actions_per_turn=max_actions_per_turn,
+                        action_cap_counts_moves=action_cap_counts_moves,
                         max_retries_per_action=max_retries_per_action,
                     )
                 except (ProviderUnavailable, MatchBudgetExceeded) as exc:

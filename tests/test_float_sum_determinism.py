@@ -19,7 +19,9 @@ from srd2024.arena import HeuristicTacticalDriver, agents, dungeon, run_match
 from srd2024.engine import combat
 from srd2024.engine.store import RulesStore
 
-PINNED_DIGEST = "3d79f7d74c77050a8873921a0771fcae8dc6ad17e4ff2d610b8a19f5f6919384"
+# Re-pinned by #117: a heuristic turn in this match used to be cut short by the 6-intent cap because its moves
+# counted. The Fireball tie-break and the enemy win are unchanged.
+PINNED_DIGEST = "c6773d70808c2f550cf8c377e303567aa2a18788b6d0741d51eac8fdf37f8c37"
 
 
 def _py311_sum(iterable, start=0):

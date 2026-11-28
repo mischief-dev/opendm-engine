@@ -177,6 +177,7 @@ Both `bin/srd-arena <subcommand>` and `bin/srd arena <subcommand>` expose identi
 
   Healing at full HP, duplicate buffs, a bare Action Surge, and talk on idle turns earn nothing.
 - Save any match transcript via `--out-trace <path>` and verify deterministic replay via `bin/srd-arena replay <trace.json>` (dungeons: `--out-trace` on `dungeon`, then `dungeon-replay`). **Judge it by `deterministic_match` (and exit code 0), not by `status` or the digests:** a replay that diverges still reports `"status": "ok"`, and the two digests can match for a tampered trace. Only `deterministic_match: false` (exit 1, plus a `diffs` list naming the action) catches the difference.
+- **Per-turn intent cap:** a turn takes at most `max_actions_per_turn` intents (default 6) before an automatic `end_turn`. Since #117, accepted `move` intents don't count toward it (the trace's `config.action_cap_counts_moves` is `false`). Moves are bounded separately by `MAX_MOVE_SEGMENTS_PER_TURN` (12), so two moves plus Extra Attack plus Action Surge fit in one turn. A trace without the key (recorded before #117) replays with the old rule, where every intent counts.
 - **Paid benches are capped, and the cap fails closed.**
   - `bench --budget-usd N` needs `--budget-ledger PATH`. Create the ledger once with `--budget-ledger-init`, and share it across parallel benches.
   - Every paid match reserves its per-match limit (`--budget-match-usd`, else a per-model default) before it starts: the contender's limit, plus the enemy's if `--enemy-agent` is a paid LLM.
