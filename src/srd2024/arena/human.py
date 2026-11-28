@@ -1763,6 +1763,7 @@ class HumanDriver:
                 if not msg:
                     self._output_fn("Usage: say <message to your side>")
                     continue
+                msg = scrub_secrets(msg)  # #139: never echoed, sent to allies or traced as typed
                 self._pending_talk.append(msg)
                 self._output_fn(f'[Table Talk queued]: "{msg}" (now choose your action)')
                 continue

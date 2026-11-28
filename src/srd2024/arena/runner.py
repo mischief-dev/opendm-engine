@@ -31,7 +31,15 @@ from srd2024.engine.combat import (
 from srd2024.engine.dice import DeterministicRNG
 from srd2024.engine.store import RulesStore, strip_prefix
 
-from .agents import AgentDriver, ProviderUnavailable, ReplayDriver, create_driver, nl_trace_fields, scrub_secrets
+from .agents import (
+    AgentDriver,
+    ProviderUnavailable,
+    ReplayDriver,
+    create_driver,
+    nl_trace_fields,
+    scrub_secrets,
+    scrub_trace_text,
+)
 from .budget import LedgerError, MatchBudgetExceeded, MatchMeter
 from .scenarios import BUILTIN_SCENARIO_IDS, load_scenario
 from .scoring import score_match
@@ -1139,6 +1147,7 @@ def run_match(
         "blackboard": blackboard,
     }
 
+    scrub_trace_text(transcript)  # #139: fail-closed, before scoring and the digest
     transcript["scorecard"] = score_match(transcript, rules, side="party")
     transcript["digest"] = compute_transcript_digest(transcript)
     return transcript
