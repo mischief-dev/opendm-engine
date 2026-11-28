@@ -1486,7 +1486,7 @@ def _contender_label_and_driver(spec: str | dict[str, Any]) -> tuple[str, str]:
 
 
 def _tag_enemy_stops(driver: Any) -> None:
-    """Mark ProviderUnavailable / MatchBudgetExceeded raised by the enemy's driver, so the bench can tell the sides apart."""
+    """Tag ProviderUnavailable / MatchBudgetExceeded from the enemy's driver, so the bench can tell the sides apart."""
     decide = getattr(driver, "decide", None)
     if decide is None:
         return
@@ -1678,7 +1678,8 @@ def run_benchmark(
                         record: dict[str, Any] = {**meta, "outcome": outcome}
                         for side, m in (("", meter), ("enemy_", e_meter)):
                             if m is not None:
-                                record.update({f"{side}calls": m.calls, f"{side}worst_case_charges": m.worst_case_charges,
+                                record.update({f"{side}calls": m.calls,
+                                               f"{side}worst_case_charges": m.worst_case_charges,
                                                f"{side}clamped_charges": m.clamped_charges})
                         if e_meter is not None:
                             record["enemy_metered_usd"] = round(e_meter.spent_usd, 6)

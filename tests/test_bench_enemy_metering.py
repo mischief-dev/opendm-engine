@@ -128,7 +128,8 @@ class TestEnemyAgentMetering(unittest.TestCase):
             rep = run_benchmark(scenarios=["goblin-ambush"], contenders=["heuristic-tactical", "random"],
                                 enemy_agent=enemy, seeds=[1, 2, 3, 4], rules=self.rules, budget=led)
             reasons = [(a["label"], a["reason"]) for a in rep["aborted_contenders"]]
-            self.assertEqual(reasons, [("heuristic-tactical", "enemy_out_of_credits"), ("random", "enemy_out_of_credits")])
+            self.assertEqual(reasons, [("heuristic-tactical", "enemy_out_of_credits"),
+                                       ("random", "enemy_out_of_credits")])
             self.assertTrue(all("enemy agent openai:gpt-6.2-astra" in a["message"] for a in rep["aborted_contenders"]))
             self.assertEqual(rep["aborted_contenders"][1]["matches_completed"], 0)
             settles = [r for r in _rows(led.path) if r["type"] == "settle"]
