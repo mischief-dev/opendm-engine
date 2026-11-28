@@ -36,6 +36,7 @@ from .agents import (
 )
 from .human import HumanDriver, HumanSessionPause
 from .runner import (
+    MAX_MOVE_SEGMENTS_PER_TURN,
     _arena_intent_rejection,
     _cannot_act,
     _describe_driver_config,
@@ -317,6 +318,7 @@ def run_interactive_session(
     max_rounds: int | None = None,
     max_actions_per_turn: int = 6,
     max_retries_per_action: int = 2,
+    action_cap_counts_moves: bool = False,
     save_path: str | Path | None = None,
     resume_path: str | Path | None = None,
     out_trace: str | Path | None = None,
@@ -342,6 +344,8 @@ def run_interactive_session(
         )
         eff_max_actions = int(saved_cfg.get("max_actions_per_turn", max_actions_per_turn))
         eff_max_retries = int(saved_cfg.get("max_retries_per_action", max_retries_per_action))
+        # #117: a checkpoint saved before the key existed keeps the old cap rule (every intent counts).
+        eff_cap_counts_moves = bool(saved_cfg.get("action_cap_counts_moves", True))
         eff_play_as = play_as
         eff_seat_overrides = _parse_seat_overrides(seat_overrides) if seat_overrides is not None else {}
         eff_party_agent = party_agent
@@ -383,6 +387,7 @@ def run_interactive_session(
             raise ValueError(f"max_rounds must be >= 1, got {eff_max_rounds}.")
         eff_max_actions = int(max_actions_per_turn)
         eff_max_retries = int(max_retries_per_action)
+        eff_cap_counts_moves = bool(action_cap_counts_moves)
         eff_play_as = play_as
         eff_seat_overrides = _parse_seat_overrides(seat_overrides)
         eff_party_agent = party_agent
@@ -470,6 +475,7 @@ def run_interactive_session(
         "max_rounds": eff_max_rounds,
         "max_actions_per_turn": eff_max_actions,
         "max_retries_per_action": eff_max_retries,
+        "action_cap_counts_moves": eff_cap_counts_moves,
         "play_as": eff_play_as,
         "seat_overrides": {k: _serialize_driver_spec(v) for k, v in eff_seat_overrides.items()},
         "party_agent": _serialize_driver_spec(eff_party_agent),
@@ -589,7 +595,17 @@ def run_interactive_session(
         resume_action_index = 0
         resume_recharge_checked = False
 
-        for action_index in range(start_slot, max(1, eff_max_actions)):
+        # #117: see runner.run_match. Moves don't use up the cap when action_cap_counts_moves is False; they're
+        # bounded by MAX_MOVE_SEGMENTS_PER_TURN. On a mid-turn resume the tallies are rebuilt from this turn's actions.
+        cap = max(1, eff_max_actions)
+        counted_slots, move_slots = start_slot, 0
+        if not eff_cap_counts_moves and start_slot:
+            done = [a for a in actions if a.get("turn_index") == turn_counter and a.get("actor_id") == active_id]
+            move_slots = sum(1 for a in done if str((a.get("intent") or {}).get("type")) == "move")
+            counted_slots = len(done) - move_slots
+        action_index = start_slot - 1
+        while counted_slots < cap and move_slots < MAX_MOVE_SEGMENTS_PER_TURN:
+            action_index += 1
             if _is_match_over(state):
                 turn_ended = True
                 break
@@ -898,6 +914,10 @@ def run_interactive_session(
 
             if turn_ended or _is_match_over(state):
                 break
+            if not eff_cap_counts_moves and accepted and str(actions[-1]["intent"].get("type")) == "move":
+                move_slots += 1
+            else:
+                counted_slots += 1
 
         # 4. Auto end_turn if action slots exhausted while turn still active
         if not turn_ended and not _is_match_over(state):
@@ -911,7 +931,7 @@ def run_interactive_session(
                         "seq": action_seq,
                         "round": cur_round,
                         "turn_index": turn_counter,
-                        "action_index": eff_max_actions,
+                        "action_index": action_index + 1,
                         "actor_id": active_id,
                         "actor_name": state["combatants"][active_id]["name"],
                         "side": side,
@@ -922,7 +942,11 @@ def run_interactive_session(
                         "auto_end_turn": True,
                         "forced_fallback": False,
                         "intent": end_intent,
-                        "rationale": "Automatic end_turn after reaching max_actions_per_turn.",
+                        "rationale": (
+                            "Automatic end_turn after reaching max_actions_per_turn."
+                            if counted_slots >= cap
+                            else f"Automatic end_turn after {MAX_MOVE_SEGMENTS_PER_TURN} move segments this turn."
+                        ),
                         "table_talk": None,
                         "events": end_res.get("events") or [],
                         "state_diff": end_res.get("state_diff") or {},
@@ -962,6 +986,7 @@ def run_interactive_session(
             "max_rounds": eff_max_rounds,
             "max_actions_per_turn": eff_max_actions,
             "max_retries_per_action": eff_max_retries,
+            "action_cap_counts_moves": eff_cap_counts_moves,
             "party_driver": _describe_driver_config(party_driver),
             "enemy_driver": _describe_driver_config(enemy_driver),
         },
