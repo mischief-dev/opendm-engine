@@ -2670,15 +2670,18 @@ class HeuristicTacticalDriver:
                 # Effective total damage weighted by save half/none and target priority.
                 save_on_succ = str((sp_rec.get("save") or {}).get("on_success") or "none").lower()
                 save_mult = 0.78 if save_on_succ == "half" else 0.58
-                total_eff = sum(dmg_by_id[str(e["id"])] * save_mult for e in hit_targets)
-                focus_bonus = sum(
+                # math.fsum, not sum(): Python 3.12 made float sum() compensated, so plain sum() rounds
+                # differently on 3.11 and flips exact ties (#115: Fireball vs Lightning Bolt, both 109.2).
+                total_eff = math.fsum(dmg_by_id[str(e["id"])] * save_mult for e in hit_targets)
+                focus_bonus = math.fsum(
                     4.0 if str(e.get("hp_band") or "") in ("scratched", "bloodied", "critical") else 0.0
                     for e in hit_targets
                 )
                 # Prefer hitting 2+ targets with AoE slots, but single-target Lightning Bolt/Shatter
                 # against a high-HP boss (like Red Dragon Wyrmling) is also awesome!
                 slot_cost_penalty = sp_lvl * 2.5 if len(hit_targets) == 1 else sp_lvl * 1.0
-                score = total_eff + focus_bonus - slot_cost_penalty
+                # Rounded so float noise never breaks a tie; ties keep the first spell in evaluation order (#115).
+                score = round(total_eff + focus_bonus - slot_cost_penalty, 6)
                 if score > best_score:
                     intent: dict[str, Any] = {
                         "type": "cast_spell",

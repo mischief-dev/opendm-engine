@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any, Callable
 
@@ -1382,15 +1383,15 @@ def score_dungeon(
     if rooms:
         room_cards = [r.get("scorecard") or {} for r in rooms]
         rules_legality_score = round(
-            _clamp(sum(float(c.get("rules_legality_score", 0.0)) for c in room_cards) / len(room_cards)),
+            _clamp(math.fsum(float(c.get("rules_legality_score", 0.0)) for c in room_cards) / len(room_cards)),
             2,
         )
         tactical_score = round(
-            _clamp(sum(float(c.get("tactical_score", 0.0)) for c in room_cards) / len(room_cards)),
+            _clamp(math.fsum(float(c.get("tactical_score", 0.0)) for c in room_cards) / len(room_cards)),
             2,
         )
         coordination_score = round(
-            _clamp(sum(float(c.get("coordination_score", 0.0)) for c in room_cards) / len(room_cards)),
+            _clamp(math.fsum(float(c.get("coordination_score", 0.0)) for c in room_cards) / len(room_cards)),
             2,
         )
     else:
