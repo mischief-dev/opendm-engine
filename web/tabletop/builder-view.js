@@ -7,19 +7,39 @@
 
 import { badge, createBoard, el, notice, svgEl, terrainLegendItems } from "../lib/board-view.js";
 import {
+  ABILITY_KEYS,
   ALLOWED_DRIVERS,
+  POINT_BUY_BUDGET,
+  STANDARD_ARRAY,
   addPartyMember,
+  addPcWeapon,
+  adjustPointBuyScore,
   adjustRoomMonster,
+  applyPcBackground,
+  applyPcBackgroundAsi,
+  applyPcFightingStyle,
+  applyPcSpecies,
+  applyPcSubclass,
+  assignStandardArrayScore,
   buildLaunchPayload,
   builderStateFromDraft,
   computeLocalBudget,
   createBuilderState,
   exportFilename,
+  isClassProficientWithArmor,
+  isClassProficientWithShield,
+  isClassProficientWithWeapon,
   monsterQueryString,
+  pcClassOptions,
+  pointBuySpent,
   removePartyMember,
+  removePcWeapon,
   roomCombatantCount,
   roomEnemyCount,
   setBuilderMode,
+  setPcAbilityMethod,
+  togglePcMastery,
+  togglePcSpell,
   restHpPreview,
   restRowModel,
   validateImportedJsonText,
@@ -334,39 +354,448 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
   }
 
   function buildPcDrawer(pc, idx) {
+    const opts = catalog.character_options || {};
+    const clsOpts = pcClassOptions(pc.spec, catalog);
+    const commitPc = (nextSpec, { refreshSettings = false } = {}) => {
+      pc.spec = nextSpec;
+      pc.validation = null;
+      paintParty();
+      if (refreshSettings) paintSettings();
+      validatePcAt(idx);
+    };
+
     const nameIn = el("input", { type: "text", class: "tt-text", value: pc.spec.name || "", "aria-label": "PC Name" });
     nameIn.addEventListener("change", () => {
-      pc.spec.name = nameIn.value.trim() || pc.id;
-      paintSettings();
-      validatePcAt(idx);
+      const next = JSON.parse(JSON.stringify(pc.spec));
+      next.name = nameIn.value.trim() || pc.id;
+      commitPc(next, { refreshSettings: true });
     });
 
+    // ---- Species & Subspecies (+ Extra Origin Feat for Human/Versatile) ----
+    const speciesList = opts.species || [];
+    const curSpecies = speciesList.find((s) => s.slug === pc.spec.species) || null;
+    const speciesSel = el(
+      "select",
+      { class: "bld-select", "aria-label": "Species" },
+      speciesList.map((sp) => {
+        const opt = el("option", { value: sp.slug, text: sp.name });
+        if (pc.spec.species === sp.slug) opt.selected = true;
+        return opt;
+      }),
+    );
+    speciesSel.addEventListener("change", () => {
+      commitPc(applyPcSpecies(pc.spec, speciesSel.value, null, catalog));
+    });
+
+    const subNodes = [];
+    const sizeOptions = Array.isArray(curSpecies?.size_options) ? curSpecies.size_options : [];
+    if (sizeOptions.length > 1) {
+      const sizeSel = el(
+        "select",
+        { class: "bld-select", "aria-label": "PC Size" },
+        sizeOptions.map((sz) => {
+          const opt = el("option", { value: sz, text: sz });
+          if (String(pc.spec.size || "").toLowerCase() === sz.toLowerCase()) opt.selected = true;
+          return opt;
+        }),
+      );
+      sizeSel.addEventListener("change", () => {
+        commitPc(applyPcSpecies(pc.spec, pc.spec.species, pc.spec.subspecies, catalog, sizeSel.value));
+      });
+      subNodes.push(el("label", { class: "bld-field" }, [el("span", { text: "Size" }), sizeSel]));
+    }
+    const subs = Array.isArray(curSpecies?.subspecies) ? curSpecies.subspecies : [];
+    if (subs.length) {
+      const subSel = el(
+        "select",
+        { class: "bld-select", "aria-label": "Subspecies" },
+        subs.map((s) => {
+          const opt = el("option", { value: s, text: s.replaceAll("-", " ") });
+          if (pc.spec.subspecies === s) opt.selected = true;
+          return opt;
+        }),
+      );
+      subSel.addEventListener("change", () => {
+        commitPc(applyPcSpecies(pc.spec, pc.spec.species, subSel.value, catalog));
+      });
+      subNodes.push(el("label", { class: "bld-field" }, [el("span", { text: "Lineage / Subspecies" }), subSel]));
+    }
+    if (curSpecies && curSpecies.extra_origin_feat) {
+      const extraFeats = (opts.origin_feats || []).filter((f) => f.slug !== pc.spec.origin_feat);
+      const extraSel = el("select", { class: "bld-select", "aria-label": "Human extra origin feat" }, [
+        el("option", { value: "", text: "None" }),
+        ...extraFeats.map((f) => {
+          const opt = el("option", { value: f.slug, text: f.name });
+          if (pc.spec.extra_origin_feat === f.slug) opt.selected = true;
+          return opt;
+        }),
+      ]);
+      extraSel.addEventListener("change", () => {
+        const next = JSON.parse(JSON.stringify(pc.spec));
+        if (extraSel.value) next.extra_origin_feat = extraSel.value;
+        else delete next.extra_origin_feat;
+        commitPc(next);
+      });
+      subNodes.push(el("label", { class: "bld-field" }, [el("span", { text: "Versatile Origin Feat" }), extraSel]));
+    }
+
+    // ---- Background + Origin Feat / ASI Preview & Picker ----
+    const bgList = opts.backgrounds || [];
+    const curBg = bgList.find((b) => b.slug === pc.spec.background) || null;
+    const bgSel = el(
+      "select",
+      { class: "bld-select", "aria-label": "Background" },
+      bgList.map((bg) => {
+        const opt = el("option", { value: bg.slug, text: bg.name });
+        if (pc.spec.background === bg.slug) opt.selected = true;
+        return opt;
+      }),
+    );
+    bgSel.addEventListener("change", () => {
+      commitPc(applyPcBackground(pc.spec, bgSel.value, catalog));
+    });
+
+    const bgAsi = pc.spec.background_asi || {};
+    const bgAllowed = Array.isArray(curBg?.ability_scores) ? curBg.ability_scores : [];
+    const bgAsiEntries = Object.entries(bgAsi).map(([ab, inc]) => `+${inc} ${ab.toUpperCase()}`);
+    const originFeatInfo = (opts.origin_feats || []).find((f) => f.slug === pc.spec.origin_feat);
+    const bgPreview = el("p", {
+      class: "hint",
+      text: `Origin Feat: ${originFeatInfo ? originFeatInfo.name : pc.spec.origin_feat || "—"} · Background ASI: ${bgAsiEntries.join(", ") || "—"}`,
+    });
+
+    const bgAsiControls = [];
+    if (bgAllowed.length >= 2) {
+      const isTriple = Object.values(bgAsi).length === 3;
+      const asiModeSel = el("select", { class: "bld-select", "aria-label": "Background ASI split" }, [
+        el("option", { value: "2-1", text: "+2 / +1" }),
+        ...(bgAllowed.length >= 3 ? [el("option", { value: "1-1-1", text: "+1 / +1 / +1" })] : []),
+      ]);
+      asiModeSel.value = isTriple ? "1-1-1" : "2-1";
+      const curPrimary = Object.entries(bgAsi).find(([, v]) => v === 2)?.[0] || bgAllowed[0];
+      const curSecondary = Object.entries(bgAsi).find(([k, v]) => v === 1 && k !== curPrimary)?.[0] || bgAllowed.find((a) => a !== curPrimary) || bgAllowed[1];
+      const primSel = el(
+        "select",
+        { class: "bld-select", "aria-label": "Background +2 ability" },
+        bgAllowed.map((ab) => {
+          const opt = el("option", { value: ab, text: `+2 ${ab.toUpperCase()}` });
+          if (curPrimary === ab) opt.selected = true;
+          return opt;
+        }),
+      );
+      const secSel = el(
+        "select",
+        { class: "bld-select", "aria-label": "Background +1 ability" },
+        bgAllowed.map((ab) => {
+          const opt = el("option", { value: ab, text: `+1 ${ab.toUpperCase()}` });
+          if (curSecondary === ab) opt.selected = true;
+          return opt;
+        }),
+      );
+      primSel.disabled = isTriple;
+      secSel.disabled = isTriple;
+      const updateBgAsi = () => {
+        commitPc(applyPcBackgroundAsi(pc.spec, asiModeSel.value, primSel.value, secSel.value, bgAllowed));
+      };
+      asiModeSel.addEventListener("change", updateBgAsi);
+      primSel.addEventListener("change", updateBgAsi);
+      secSel.addEventListener("change", updateBgAsi);
+      bgAsiControls.push(el("div", { class: "rp-row bld-subrow" }, [el("span", { class: "hint", text: "ASI:" }), asiModeSel, primSel, secSel]));
+    }
+
+    // ---- Subclass (L3+) & Fighting Style ----
+    const classOptionNodes = [];
+    if (Number(pc.spec.level) >= 3 && clsOpts.subclasses.length) {
+      const subSel = el(
+        "select",
+        { class: "bld-select", "aria-label": "Subclass" },
+        clsOpts.subclasses.map((s) => {
+          const opt = el("option", { value: s.slug, text: `${s.name} (${s.coverage})` });
+          if (pc.spec.subclass === s.slug) opt.selected = true;
+          return opt;
+        }),
+      );
+      subSel.addEventListener("change", () => commitPc(applyPcSubclass(pc.spec, subSel.value)));
+      classOptionNodes.push(el("label", { class: "bld-field" }, [el("span", { text: "Subclass (L3+)" }), subSel]));
+    }
+    if (clsOpts.canPickFightingStyle) {
+      const fsSel = el("select", { class: "bld-select", "aria-label": "Fighting Style" }, [
+        el("option", { value: "", text: "None" }),
+        ...clsOpts.fightingStyles.map((f) => {
+          const opt = el("option", { value: f.slug, text: f.name });
+          if (pc.spec.fighting_style === f.slug) opt.selected = true;
+          return opt;
+        }),
+      ]);
+      fsSel.addEventListener("change", () => commitPc(applyPcFightingStyle(pc.spec, fsSel.value)));
+      classOptionNodes.push(el("label", { class: "bld-field" }, [el("span", { text: "Fighting Style" }), fsSel]));
+    }
+
+    // ---- Armor & Shield ----
+    const armors = opts.armors || [];
     const armorSel = el("select", { class: "bld-select", "aria-label": "Armor" }, [
       el("option", { value: "", text: "No armor" }),
-      ...(catalog.character_options?.armors || []).map((a) => {
-        const opt = el("option", { value: a.slug, text: a.name });
+      ...armors.map((a) => {
+        const prof = isClassProficientWithArmor(clsOpts.classInfo, a.armor_category);
+        const acText = a.dex_bonus ? (a.max_bonus ? `AC ${a.ac_base}+DEX(max ${a.max_bonus})` : `AC ${a.ac_base}+DEX`) : `AC ${a.ac_base}`;
+        const label = `${a.name} (${a.armor_category} · ${acText}${prof ? "" : " · not prof"})`;
+        const opt = el("option", { value: a.slug, text: label });
         if (pc.spec.equipment && pc.spec.equipment.armor === a.slug) opt.selected = true;
         return opt;
       }),
     ]);
     armorSel.addEventListener("change", () => {
-      pc.spec.equipment = pc.spec.equipment || { armor: null, shield: false, weapons: [] };
-      pc.spec.equipment.armor = armorSel.value || null;
-      validatePcAt(idx);
+      const next = JSON.parse(JSON.stringify(pc.spec));
+      next.equipment = next.equipment || { armor: null, shield: false, weapons: [] };
+      next.equipment.armor = armorSel.value || null;
+      commitPc(next);
     });
 
+    const shieldProf = isClassProficientWithShield(clsOpts.classInfo);
     const shieldChk = el("input", { type: "checkbox" });
     shieldChk.checked = Boolean(pc.spec.equipment && pc.spec.equipment.shield);
     shieldChk.addEventListener("change", () => {
-      pc.spec.equipment = pc.spec.equipment || { armor: null, shield: false, weapons: [] };
-      pc.spec.equipment.shield = shieldChk.checked;
-      validatePcAt(idx);
+      const next = JSON.parse(JSON.stringify(pc.spec));
+      next.equipment = next.equipment || { armor: null, shield: false, weapons: [] };
+      next.equipment.shield = shieldChk.checked;
+      commitPc(next);
     });
 
+    // ---- Weapon Loadout & Masteries ----
+    const allWeapons = opts.weapons || [];
+    const weaponBySlug = new Map(allWeapons.map((w) => [w.slug, w]));
+    const equippedWeapons = Array.isArray(pc.spec.equipment?.weapons) ? pc.spec.equipment.weapons : [];
+    const equippedMasteries = Array.isArray(pc.spec.weapon_mastery_weapons) ? pc.spec.weapon_mastery_weapons : [];
+
+    const weaponRows = el("div", { class: "bld-weapon-list" });
+    if (!equippedWeapons.length) {
+      weaponRows.append(el("p", { class: "hint", text: "No weapons equipped." }));
+    } else {
+      for (const wSlug of equippedWeapons) {
+        const w = weaponBySlug.get(wSlug);
+        const wName = w ? w.name : wSlug;
+        const wMeta = w ? `${w.damage_dice || ""} ${w.damage_type || ""} · ${w.weapon_range || "melee"}` : "";
+        const rowRight = el("div", { class: "rp-row" });
+        if (clsOpts.maxMasteries > 0 && w && w.mastery) {
+          const isMastered = equippedMasteries.includes(wSlug);
+          const mBtn = el("button", {
+            type: "button",
+            class: isMastered ? "btn primary" : "btn ghost",
+            text: isMastered ? `★ ${w.mastery}` : `+ ${w.mastery}`,
+          });
+          mBtn.addEventListener("click", () => {
+            const res = togglePcMastery(pc.spec, wSlug, clsOpts.maxMasteries);
+            if (!res.ok) {
+              setMsg("warn", res.error);
+              return;
+            }
+            setMsg(null);
+            commitPc(res.spec);
+          });
+          rowRight.append(mBtn);
+        }
+        const rmBtn = el("button", { type: "button", class: "btn ghost", text: "Remove" });
+        rmBtn.addEventListener("click", () => {
+          const res = removePcWeapon(pc.spec, wSlug);
+          if (res.ok) commitPc(res.spec);
+        });
+        rowRight.append(rmBtn);
+        weaponRows.append(
+          el("div", { class: "bld-sel-row" }, [
+            el("span", {}, [el("b", { text: wName }), wMeta ? el("span", { class: "hint", text: ` · ${wMeta}` }) : null].filter(Boolean)),
+            rowRight,
+          ]),
+        );
+      }
+    }
+
+    const addWeaponSel = el("select", { class: "bld-select", "aria-label": "Add weapon" }, [
+      el("option", { value: "", text: "+ Add Weapon…" }),
+      ...allWeapons
+        .filter((w) => !equippedWeapons.includes(w.slug))
+        .map((w) => {
+          const prof = isClassProficientWithWeapon(clsOpts.classInfo, w);
+          const masteryTag = w.mastery ? ` · ${w.mastery}` : "";
+          const label = `${w.name} (${w.weapon_range} · ${w.damage_dice}${masteryTag}${prof ? "" : " · not prof"})`;
+          return el("option", { value: w.slug, text: label });
+        }),
+    ]);
+    addWeaponSel.addEventListener("change", () => {
+      const slug = addWeaponSel.value;
+      addWeaponSel.value = "";
+      if (!slug) return;
+      const res = addPcWeapon(pc.spec, slug);
+      if (!res.ok) {
+        setMsg("warn", res.error);
+        return;
+      }
+      setMsg(null);
+      commitPc(res.spec);
+    });
+
+    const weaponHeadText =
+      clsOpts.maxMasteries > 0
+        ? `Weapons & Masteries (${equippedMasteries.length}/${clsOpts.maxMasteries} mastered)`
+        : "Weapons";
+
+    // ---- Ability Scores (Point Buy / Standard Array) ----
+    const abMethod = pc.spec.ability_method === "standard_array" ? "standard_array" : "point_buy";
+    const pbInfo = pointBuySpent(pc.spec.base_abilities);
+    const methodSel = el("select", { class: "bld-select", "aria-label": "Ability score method" }, [
+      el("option", { value: "point_buy", text: `Point Buy (${POINT_BUY_BUDGET} pts)` }),
+      el("option", { value: "standard_array", text: "Standard Array (15,14,13,12,10,8)" }),
+    ]);
+    methodSel.value = abMethod;
+    methodSel.addEventListener("change", () => commitPc(setPcAbilityMethod(pc.spec, methodSel.value)));
+
+    const abGrid = el("div", { class: "bld-ab-grid" });
+    for (const ab of ABILITY_KEYS) {
+      const baseVal = Number(pc.spec.base_abilities?.[ab] ?? 10);
+      const bgBonus = Number(bgAsi[ab] || 0);
+      const headerLabel = bgBonus ? `${ab.toUpperCase()} (+${bgBonus})` : ab.toUpperCase();
+      if (abMethod === "standard_array") {
+        const abSel = el(
+          "select",
+          { class: "bld-select bld-ab-sel", "aria-label": `${ab.toUpperCase()} base score` },
+          STANDARD_ARRAY.map((v) => {
+            const opt = el("option", { value: String(v), text: String(v) });
+            if (baseVal === v) opt.selected = true;
+            return opt;
+          }),
+        );
+        abSel.addEventListener("change", () => commitPc(assignStandardArrayScore(pc.spec, ab, Number(abSel.value))));
+        abGrid.append(el("label", { class: "bld-ab-cell" }, [el("span", { text: headerLabel }), abSel]));
+      } else {
+        const minus = el("button", { type: "button", class: "btn ghost", text: "−", "aria-label": `Decrease ${ab.toUpperCase()}` });
+        const plus = el("button", { type: "button", class: "btn ghost", text: "+", "aria-label": `Increase ${ab.toUpperCase()}` });
+        minus.disabled = baseVal <= 8;
+        plus.disabled = baseVal >= 15 || pbInfo.remaining <= 0;
+        minus.addEventListener("click", () => {
+          const res = adjustPointBuyScore(pc.spec, ab, -1);
+          if (res.ok) commitPc(res.spec);
+        });
+        plus.addEventListener("click", () => {
+          const res = adjustPointBuyScore(pc.spec, ab, 1);
+          if (!res.ok) setMsg("warn", res.error);
+          else {
+            setMsg(null);
+            commitPc(res.spec);
+          }
+        });
+        abGrid.append(
+          el("div", { class: "bld-ab-cell" }, [
+            el("span", { text: headerLabel }),
+            el("div", { class: "rp-row bld-ab-step" }, [minus, el("b", { text: String(baseVal) }), plus]),
+          ]),
+        );
+      }
+    }
+
+    // ---- Prepared Spells & Cantrips (for spellcasters) ----
+    const spellNodes = [];
+    if (clsOpts.spellLimits.cantrips > 0 || clsOpts.spellLimits.prepared > 0) {
+      const curCantrips = Array.isArray(pc.spec.cantrips) ? pc.spec.cantrips : [];
+      const curPrepared = Array.isArray(pc.spec.prepared_spells) ? pc.spec.prepared_spells : [];
+
+      if (clsOpts.classCantrips.length && clsOpts.spellLimits.cantrips > 0) {
+        const cantripList = el("div", { class: "bld-spell-list" });
+        for (const sp of clsOpts.classCantrips) {
+          const chk = el("input", { type: "checkbox" });
+          chk.checked = curCantrips.includes(sp.slug);
+          chk.disabled = !chk.checked && curCantrips.length >= clsOpts.spellLimits.cantrips;
+          chk.addEventListener("change", () => {
+            const res = togglePcSpell(pc.spec, sp.slug, true, clsOpts.spellLimits.cantrips);
+            if (!res.ok) {
+              setMsg("warn", res.error);
+              return;
+            }
+            setMsg(null);
+            commitPc(res.spec);
+          });
+          cantripList.append(
+            el("label", { class: "bld-check" }, [
+              chk,
+              el("span", { text: sp.name }),
+              badge(sp.coverage, sp.coverage === "full" ? "fx" : sp.coverage === "partial" ? "on" : "conc"),
+            ]),
+          );
+        }
+        spellNodes.push(
+          el("div", { class: "bld-subsec" }, [
+            el("span", { class: "bld-subh", text: `Cantrips (${curCantrips.length}/${clsOpts.spellLimits.cantrips})` }),
+            cantripList,
+          ]),
+        );
+      }
+
+      if (clsOpts.classLeveledSpells.length && clsOpts.spellLimits.prepared > 0) {
+        const prepList = el("div", { class: "bld-spell-list" });
+        for (const sp of clsOpts.classLeveledSpells) {
+          const chk = el("input", { type: "checkbox" });
+          chk.checked = curPrepared.includes(sp.slug);
+          chk.disabled = !chk.checked && curPrepared.length >= clsOpts.spellLimits.prepared;
+          chk.addEventListener("change", () => {
+            const res = togglePcSpell(pc.spec, sp.slug, false, clsOpts.spellLimits.prepared);
+            if (!res.ok) {
+              setMsg("warn", res.error);
+              return;
+            }
+            setMsg(null);
+            commitPc(res.spec);
+          });
+          prepList.append(
+            el("label", { class: "bld-check" }, [
+              chk,
+              el("span", { text: `L${sp.level} ${sp.name}` }),
+              badge(sp.coverage, sp.coverage === "full" ? "fx" : sp.coverage === "partial" ? "on" : "conc"),
+            ]),
+          );
+        }
+        spellNodes.push(
+          el("div", { class: "bld-subsec" }, [
+            el("span", {
+              class: "bld-subh",
+              text: `Prepared Spells (${curPrepared.length}/${clsOpts.spellLimits.prepared} · up to L${clsOpts.spellLimits.max_slot_level})`,
+            }),
+            prepList,
+          ]),
+        );
+      }
+    }
+
     return el("div", { class: "bld-drawer" }, [
-      el("label", { class: "bld-field" }, [el("span", { text: "Name" }), nameIn]),
-      el("label", { class: "bld-field" }, [el("span", { text: "Armor" }), armorSel]),
-      el("label", { class: "bld-check" }, [shieldChk, el("span", { text: "Equip Shield (+2 AC)" })]),
+      el("div", { class: "bld-drawer-grid" }, [
+        el("label", { class: "bld-field" }, [el("span", { text: "Name" }), nameIn]),
+        el("label", { class: "bld-field" }, [el("span", { text: "Species" }), speciesSel]),
+        ...subNodes,
+        el("label", { class: "bld-field" }, [el("span", { text: "Background" }), bgSel]),
+        ...classOptionNodes,
+      ]),
+      bgPreview,
+      ...bgAsiControls,
+      el("div", { class: "bld-drawer-grid" }, [
+        el("label", { class: "bld-field" }, [el("span", { text: "Armor" }), armorSel]),
+        el("label", { class: "bld-check" }, [
+          shieldChk,
+          el("span", { text: shieldProf ? "Equip Shield (+2 AC)" : "Equip Shield (+2 AC · not proficient)" }),
+        ]),
+      ]),
+      el("div", { class: "bld-subsec" }, [
+        el("span", { class: "bld-subh", text: weaponHeadText }),
+        weaponRows,
+        addWeaponSel,
+      ]),
+      el("div", { class: "bld-subsec" }, [
+        el("div", { class: "rp-row bld-subrow" }, [
+          el("span", { class: "bld-subh", text: "Ability Scores" }),
+          methodSel,
+          ...(abMethod === "point_buy"
+            ? [badge(`${pbInfo.spent}/${POINT_BUY_BUDGET} pts`, pbInfo.ok ? "fx" : "bad")]
+            : []),
+        ]),
+        abGrid,
+      ]),
+      ...spellNodes,
     ]);
   }
 
