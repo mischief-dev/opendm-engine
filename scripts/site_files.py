@@ -34,7 +34,7 @@ ALLOWLIST = (
     "dist/replays/*.trace.json",
     "bin/srd",
     "bin/srd-mcp",
-    "skill/SKILL.md",
+    "skills/srd-2024/SKILL.md",
 )
 
 MAX_BYTES = 5 * 1024 * 1024

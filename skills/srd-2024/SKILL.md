@@ -1,6 +1,8 @@
 ---
 name: srd-2024
-description: Query, bundle, filter, traverse, and validate 5e 2024 (SRD 5.2) rules locally via MCP (`bin/srd-mcp`), CLI (`bin/srd`), or compiled Markdown cards (`dist/cards/`) using progressive disclosure and single-shot resolved bundles.
+description: Query, validate and play 5e 2024 (SRD 5.2) rules locally. Use for rules lookups, cross-references (masteries, conditions, spells, feats, species, monsters), character builds, and deterministic combat. It serves progressive-disclosure search and single-shot resolved bundles over MCP (`bin/srd-mcp`), a CLI (`bin/srd`) or compiled Markdown cards (`dist/cards/`), plus a rules engine for character compilation and encounters, and a multi-agent arena for scored play.
+metadata:
+  version: "0.4.0"
 ---
 
 # 5e 2024 SRD (v5.2) Agent Playbook
@@ -84,15 +86,51 @@ Call `srd_rule(id)` (or `bin/srd rule <id>`) or `srd_rule(coverage=true)` (or `b
 ### 2. Compile & Validate Characters Deterministically (Never Hand-Calculate)
 Instead of calculating AC, HP, saves, weapon bonuses, or 2024 legality by hand, pass a `CharacterBuildSpec` JSON to `srd_compile_character(spec)` (or `bin/srd character <spec.json>`):
 - Enforces 2024 Background ASI (`+2/+1` or `+1/+1/+1` restricted to background abilities), point-buy / standard-array, Origin/General/Fighting-Style/Epic-Boon feats & prerequisites, species/subspecies traits, weapon mastery counts, and class spell lists/slots.
-- Returns structured `errors`, `warnings`, and an authoritative `statblock` ready to feed directly into `srd_encounter`.
+- Returns structured `errors`, `warnings` (each `{code, path, message}`), and an authoritative `statblock` ready to feed directly into `srd_encounter`. The statblock includes `class_resources_max` (Second Wind, Action Surge, Lay on Hands pool, Channel Divinity, Arcane Recovery).
+- **Magic Initiate spells go in `feat_spells`**, not in `cantrips` / `prepared_spells` (those are class-list only and raise `spell_not_in_class_list`). Use one entry per Magic Initiate pick:
+  `{"feat": "magic-initiate", "list": "cleric"|"druid"|"wizard", "ability": "int"|"wis"|"cha", "cantrips": [two cantrips], "spell": "<level 1 spell>"}`.
+  - Every pick must be on the chosen list. Repeated picks need different lists. A background-granted pick must use that background's list (Acolyte → Cleric, Sage → Wizard).
+  - Feat cantrips don't count toward the class cantrip limit.
+  - Error codes: `feat_spells_without_feat`, `feat_spell_invalid_list`, `feat_spell_invalid_ability`, `feat_spell_count`, `feat_spell_not_on_list`, `feat_spell_duplicate_list`, `feat_spell_background_list`, `unsupported_feat_spells`, `invalid_feat_spells`. A pick with no entry warns `feat_spells_unselected`.
+  - The statblock gets `feat_spellcasting: [{feat, list, ability, save_dc, attack_bonus, cantrips, spells, free_casts}]`. Its DC and attack bonus come from the feat's ability, not the class's.
 
 ### 3. Run Combat Strictly Through `srd_encounter` & Narrate From Output
-Drive encounters with structured intents via `srd_encounter` (or `bin/srd encounter`):
-- **Supported intents:** `start_encounter`, `move`, `attack`, `cast_spell`, `dodge`, `dash`, `disengage`, `help`, `end_turn`.
-- **Reactions are automatic:** the engine makes Opportunity Attacks when a creature leaves a hostile's reach without Disengage (teleporting and forced movement don't provoke), and casts Shield when an attack would hit and +5 AC turns it into a miss. Never send a reaction spell as your own action; it is rejected. Events made inside a reaction carry `"reaction": true`.
-- **Monster traits that execute** (each monster's `traits_ir`): Pack Tactics, Magic Resistance, Legendary Resistance, start-of-turn auras such as Stench, Death Burst, Regeneration (the at-least-1-HP form), Undead Fortitude, and the Parry reaction. Any other trait, bonus action or reaction is listed in `provenance.unmodeled_clauses` and grades the monster `partial`.
+Drive encounters with structured intents via `srd_encounter` (or `bin/srd encounter`). A refused intent returns `status: "invalid_intent"` with a human-readable `error` and the state unchanged. Engine refusals are messages, not codes.
+
+**Intents** (`actor_id` defaults to the active combatant):
+
+| `type` | Keys |
+|---|---|
+| `start_encounter` | `seed`, `combatants` (`{id, statblock\|monster, position, side, ...}`), optional `encounter_id`, `bounds`, `terrain` |
+| `move` | `to: {x, y}`, `stand_up` |
+| `attack` | `target_id`, `weapon` (PC) or `action` + `target_ids` (monster), `offhand`, `two_handed`, `use_mastery` (default true), `cleave_target_id`, `use_sneak_attack` (default true) |
+| `cast_spell` | `spell`, `slot_level`, `target_ids` / `target_id`, `destination` (teleports), `origin` / `target_point` / `point` (AoE origin), `as_reaction`, `source` |
+| `class_feature` | `feature`: `second_wind` (optional `move_to` at Fighter 5+), `action_surge`, `lay_on_hands` (`target_id`, `mode`: `heal` + `amount`, or `cure_poison`), `preserve_life` (`allocations` or `target_ids`) |
+| `dodge` / `dash` / `disengage` | — |
+| `help` | `target_id` (enemy), `ally_id` |
+| `reroll` | Heroic Inspiration: rerolls only the d20 of your missed roll, right after the miss |
+| `end_turn` | — |
+
+**Rules the engine enforces that agents often get wrong:**
+- **Ended encounters:** when at most one side is still standing, the step emits `encounter_ended` (`winner_side`) and a hook. After that every intent except `start_encounter` is refused with "Encounter has ended." A PC at 0 HP making death saves still counts as standing.
+- **One spell slot per turn:** a second slotted spell on your own turn is refused. Cantrips, Magic Initiate free casts, and reactions on someone else's turn don't count.
+- **Action Surge** gives an extra action that can't be used to cast a spell (the Magic action).
+- **Magic Initiate casts:** pass `source: "magic-initiate"`. A spell only the feat knows is cast from the feat even without it.
+  - With `slot_level` omitted, the level 1 spell spends a free cast (`feat_free_cast_used`) if one is left. Otherwise it needs a class slot.
+  - Free casts recharge only on a Long Rest, so they carry over between dungeon rooms.
+- **Occupancy:** you can't end a move, teleport, or be pushed into another living, non-Tiny creature's square.
+- **Bounds & terrain** (optional on `start_encounter`):
+  - `bounds: {min_x, min_y, max_x, max_y}`.
+  - `terrain: {walls: [{x, y}], difficult_terrain: [{x, y}], cover: [{x, y, kind: "half"|"three_quarters"}]}`.
+  - Walls block movement and line of sight. Cover adds AC and DEX-save bonuses. AoE spells measure line of sight and cover from their point of origin.
+- **Weapon masteries** report `mastery_triggered` or `mastery_skipped` (with a `reason`). Push, Sap, Slow, Topple and Vex do nothing to a creature the hit leaves at 0 HP or dead (`reason: "target_down"`, no save rolled); Cleave still triggers.
+
+**Reactions are automatic:** the engine makes Opportunity Attacks when a creature leaves a hostile's reach without Disengage (teleporting and forced movement don't provoke), and casts Shield when an attack would hit and +5 AC turns it into a miss. Never send a reaction spell as your own action; it is rejected. Events made inside a reaction carry `"reaction": true`. An off-turn reaction spell sent with `as_reaction` is accepted only when the state already has a `reaction_window` naming that caster.
+
+**Monster traits that execute** (each monster's `traits_ir`): Pack Tactics, Magic Resistance, Legendary Resistance, start-of-turn auras such as Stench, Death Burst, Regeneration (the at-least-1-HP form), Undead Fortitude, and the Parry reaction. Any other trait, bonus action or reaction is listed in `provenance.unmodeled_clauses` and grades the monster `partial`.
+
 - **Stateless vs. session mode:** Pass `state` round-trip (CLI uses `--state` / `--out-state`) OR pass a `session_id` over MCP so `SRDMCPServer` caches the latest `EncounterState` in memory across turns.
-- **Narrate faithfully:** Base every tactical narration strictly on the returned `events`, `state_diff`, `legal_actions`, and `narrative_hooks`. Never override or fudge engine math.
+- **Narrate faithfully:** Base every tactical narration strictly on the returned `events`, `state_diff`, `legal_actions`, and `narrative_hooks`. Never override or fudge engine math. Pick from `legal_actions`: it lists feat spells and drops slotted spells once your slot for the turn is spent.
 
 ### 4. MCP Discovery Mode & Rules Path Override
 - Connect via **`bin/srd-engine-mcp`** (or `bin/srd-mcp --engine`, or env `SRD2024_ENGINE=1`) to advertise all **8 MCP tools** (`srd_search`, `srd_get`, `srd_list`, `srd_graph`, `srd_validate`, `srd_rule`, `srd_compile_character`, `srd_encounter`) plus `srd://rules/coverage` and `srd://rule/<type>/<slug>` resources.
@@ -115,31 +153,50 @@ Experimental: arena scoring and isolation fixes are in progress. Do not run the 
 
 Stage 3 layers a deterministic, partial-observability **Multi-Agent 5e 2024 (SRD 5.2) Tabletop & Model Evaluation Arena** (`src/srd2024/arena/`) on top of Stage 2. Every PC is compiled through `compile_character()` and every move, attack, mastery, spell, concentration save, and death save is adjudicated strictly by `combat.step()`—drivers only emit structured intents, rationales, and private party `table_talk`.
 
-Off-turn reaction spells such as Shield, sent through `srd encounter` or `srd_encounter`, are accepted only when the encounter state already has a `reaction_window` naming that caster. The engine does not open that window when an attack hits; the caller has to set it. On the caster's own turn a reaction spell still spends their reaction.
-
-### 1. Scenarios & CLI Surfaces (`bin/srd-arena` / `bin/srd arena`)
+### 1. Scenarios, Dungeons & Drivers (`bin/srd-arena` / `bin/srd arena`)
 Both `bin/srd-arena <subcommand>` and `bin/srd arena <subcommand>` expose identical subcommands and 1:1 JSON parity:
-- **Built-in scenarios:** `goblin-ambush` (Tier 1, L1), `crypt-of-ghouls` (Tier 2, L5), `wyrmling-lair` (Tier 2, L5 fire-immune lair) — plus custom scenario JSON files.
+- **Built-in scenarios:** `goblin-ambush` (Tier 1, L1), `crypt-of-ghouls` (Tier 2, L5), `wyrmling-lair` (Tier 2, L5 fire-immune lair), and `ruined-keep` (Tier 2, L5, bounded map with walls, cover and difficult terrain). Custom scenario JSON files work too.
+- **Adventuring-day dungeons:** `ashfall-keep` (3 rooms). The party carries HP, slots, class resources, free casts and conditions between rooms, with optional inter-room Short Rests (Hit Dice, Arcane Recovery, and short-rest class resources). See `docs/M6-DUNGEON-SPEC.md`.
 - **Offline deterministic drivers (zero network):** `heuristic-tactical`, `greedy`, `random`, `replay`.
-- **Pure-stdlib live LLM drivers (`urllib.request`, zero external SDKs):** `openai-compat:<model>` (works with OpenAI, xAI, OpenRouter, Ollama, vLLM, LM Studio via `--api-base` / `--api-key-env`), `anthropic:<model>`, and `gemini:<model>`. `anthropic:` uses `ANTHROPIC_API_KEY` if set, else `ANTHROPIC_AUTH_TOKEN`, else the Anthropic CLI sign-in (`ant auth login`; the driver asks `ant` for a fresh token per request and sends it only to `https://api.anthropic.com`). Use a current model such as `anthropic:claude-opus-5-5` or `anthropic:claude-haiku-5-5`.
+- **Live LLM drivers (pure stdlib, no SDKs):**
+  - `openai-compat:<model>`: any OpenAI-style endpoint via `--api-base` / `--api-key-env`.
+  - `openai:<model>`: `OPENAI_API_KEY`.
+  - `xai:<model>`: `XAI_API_KEY`.
+  - `anthropic:<model>`: Messages API, bills API credits. Uses `ANTHROPIC_API_KEY`, else `ANTHROPIC_AUTH_TOKEN`, else the `ant auth login` sign-in.
+  - `claude-code:<model>`: the Claude Code CLI on a claude.ai Pro/Max login, with no API billing.
+  - `gemini:<model>`.
+  - `typesafe:<model>`: TypeSafe Jev, party seat only.
 
 ### 2. Quantitative Evaluation & Deterministic Trace Replay
 - Every match produces a `MatchScorecard` (`0–100`) combining `outcome_score` (35%), `rules_legality_score` (25%), `tactical_score` (25%, including immunity discipline & mastery execution), and `coordination_score` (15%, including zero friendly-fire, party `table_talk`, focus-fire, and ally support) into `composite_score`.
-- Save any match transcript via `--out-trace <path>` and verify deterministic replay via `bin/srd-arena replay <trace.json>`. **Judge it by `deterministic_match` (and exit code 0), not by `status` or the digests:** a replay that diverges still reports `"status": "ok"`, and the two digests can match for a tampered trace. Only `deterministic_match: false` (exit 1, plus a `diffs` list naming the action) catches the difference.
+- **Productive turns:** legality, tactical and coordination are scaled by `contribution`, the share of active turns that were productive. A turn is productive if it:
+  - attacked;
+  - cast a spell that changed something;
+  - used a class feature that healed, revived or ended a condition;
+  - or used a Help that set up an ally's hit.
+
+  Healing at full HP, duplicate buffs, a bare Action Surge, and talk on idle turns earn nothing.
+- Save any match transcript via `--out-trace <path>` and verify deterministic replay via `bin/srd-arena replay <trace.json>` (dungeons: `--out-trace` on `dungeon`, then `dungeon-replay`). **Judge it by `deterministic_match` (and exit code 0), not by `status` or the digests:** a replay that diverges still reports `"status": "ok"`, and the two digests can match for a tampered trace. Only `deterministic_match: false` (exit 1, plus a `diffs` list naming the action) catches the difference.
+- **Paid benches are capped, and the cap fails closed.**
+  - `bench --budget-usd N` needs `--budget-ledger PATH`. Create the ledger once with `--budget-ledger-init`, and share it across parallel benches.
+  - Every paid match reserves its per-match limit (`--budget-match-usd`, else a per-model default) before it starts.
+  - A paid contender with no known price needs `--price MODEL=IN/OUT` (USD per million tokens). `claude-code:` is priced at 0.
+  - A contender stops cleanly (`aborted_contenders`) when it runs out of credits or budget. Use `--matches-jsonl` to keep finished matches.
 
 ### 3. Stage 3 MCP Discovery Mode (`--arena` / `SRD2024_ARENA=1`)
 - Launch **`bin/srd-mcp --arena`** (or set `SRD2024_ARENA=1`, or `bin/srd-engine-mcp --arena`) to advertise all **11 MCP tools** (5 Stage 1 + 3 Stage 2 + 3 Stage 3: `srd_arena_scenarios`, `srd_arena_run`, `srd_arena_bench`) plus `srd://arena/scenarios`.
 - Default `bin/srd-mcp` keeps the 5-tool Stage 1 lock and `bin/srd-engine-mcp` / `--engine` keeps the 8-tool Stage 1+2 lock. **Stage 3 tools and resources exist only in arena mode:** without `--arena`, `tools/call` on `srd_arena_*` returns `Unknown tool` and `resources/read` on `srd://arena/scenarios` returns `Unknown resource URI`. (Stage 2 tools are still callable from the default launcher.)
-- **Paid LLM drivers are off by default over MCP:** `srd_arena_run` / `srd_arena_bench` with an `openai-compat:`, `anthropic:` or `gemini:` agent fail unless the server was started with `--arena-allow-llm` (or `SRD2024_ARENA_ALLOW_LLM=1`). The CLI (`bin/srd-arena`) has no such gate.
+- **Paid LLM drivers are off by default over MCP:** `srd_arena_run` / `srd_arena_bench` with any live LLM agent fail unless the server was started with `--arena-allow-llm` (or `SRD2024_ARENA_ALLOW_LLM=1`). The CLI (`bin/srd-arena`) has no such gate.
 
 ### Stage 3 Tool & CLI Quick Reference
 
 | MCP Tool | CLI Equivalent (`bin/srd-arena` or `bin/srd arena`) | Purpose |
 |---|---|---|
 | `srd_arena_scenarios` | `bin/srd-arena scenarios` | List built-in 5e 2024 arena scenarios |
-| `srd_arena_run` | `bin/srd-arena run <scenario_or_json> [--party-agent A] [--enemy-agent E] [--seed N] [--out-trace P]` | Run a deterministic multi-agent match + scorecard |
-| `srd_arena_bench` | `bin/srd-arena bench [--scenarios S] [--agents A] [--enemy-agent E] [--seeds 1,2,3] [--out-json P]` | Run a multi-seed / multi-scenario leaderboard benchmark |
-| *(CLI replay)* | `bin/srd-arena replay <trace.json>` | Replay a saved transcript and verify SHA-256 digest match |
+| `srd_arena_run` | `bin/srd-arena run <scenario_or_json> [--party-agent A] [--enemy-agent E] [--seed N] [--out-trace P] [--force]` | Run a deterministic multi-agent match + scorecard |
+| `srd_arena_bench` | `bin/srd-arena bench [--scenarios S] [--agents A] [--enemy-agent E] [--seeds 1,2,3] [--out-json P] [--matches-jsonl P] [--budget-usd N --budget-ledger P]` | Run a multi-seed / multi-scenario leaderboard benchmark |
+| *(CLI replay)* | `bin/srd-arena replay <trace.json>` | Replay a saved transcript; judge it by `deterministic_match` and exit 0, not by `status` or the digests |
+| *(CLI only)* | `bin/srd-arena dungeons` / `dungeon <id> [--no-short-rest] [--out-trace P]` / `dungeon-replay <trace.json>` | List, run, and replay multi-room adventuring days |
 
 ---
 
@@ -147,10 +204,15 @@ Both `bin/srd-arena <subcommand>` and `bin/srd arena <subcommand>` expose identi
 
 Stage 4 extends the 5e 2024 (SRD 5.2) pack with interactive human-in-the-loop tabletop play and automated adversarial engine verification (strictly Python 3.11+ stdlib, zero external dependencies):
 
-- **Interactive Play (`bin/srd-arena play` / `bin/srd arena play`):** Join any built-in or custom scenario with an ASCII 5-ft battlefield HUD. Opposing observations and menus use HP bands and do not include the other side's exact HP, temporary HP, AC, save DC, or spell slots. Numbered legal action menus, tactical shortcuts (`e`, `move <x> <y>`, `stand`, `say <msg>`, `save`, `quit`), and optional natural-language intent translation (`--nl-driver <spec>`). The `human` driver exists only on this command. Checkpoints hold RNG state and exact HP for the player's own resume; `--resume` takes drivers from the current command, and `--save` / `--out-trace` will not overwrite a file without `--force`.
+- **Interactive Play (`bin/srd-arena play` / `bin/srd arena play`):** Join any built-in or custom scenario with an ASCII 5-ft battlefield HUD. Opposing observations and menus use HP bands and do not include the other side's exact HP, temporary HP, AC, save DC, or spell slots. Numbered legal action menus, tactical shortcuts (`e`, `move <x> <y>`, `stand`, `say <msg>`, `save`, `quit`), and optional natural-language intent translation (`--nl-driver <spec>`). The `human` driver exists only in interactive play. Checkpoints hold RNG state and exact HP for the player's own resume; `--resume` takes drivers from the current command, and `--save` / `--out-trace` will not overwrite a file without `--force`.
   - Control one PC alongside AI companions (`--as pc-bram`), the whole party (`--as party`), the enemy side (`--as dm`), or mix arbitrary seats (`--seat pc-aldric=human --seat pc-lyra=heuristic-tactical`).
   - Pause/resume mid-match with `--save <checkpoint.json>` / `--resume <checkpoint.json>` and export deterministic traces via `--out-trace <trace.json>` (verifiable with `bin/srd-arena replay`).
-- **Deterministic Simulation Testing (`bin/srd-dst`):** Runs seeded stateful fuzzing across scenarios and adversarial intents, checking universal 5e 2024 invariants after every `step()` (HP/slot bounds, concentration/condition rules, immutability, RNG monotonicity, and 100% seed determinism).
+  - `bin/srd-arena dungeon-play <dungeon>` plays a multi-room dungeon the same way and prompts for Short Rests between rooms.
+- **Browser Tabletop (`bin/srd-web [scenario] [--dungeon D] [--builder]`):** the same seats, drivers, checkpoints and traces as `play`, on a local web page.
+  - It binds `127.0.0.1` only. Open the printed URL: every `/api/` call needs the per-launch token in its `#token=` fragment.
+  - With no scenario (or with `--builder`) it opens the **Custom Builder**: a party of up to 6 PCs from 12 class presets at L1–10, or custom specs; up to 18 combatants from the 341-monster catalog; parametric maps; and 2024 XP budget feedback.
+  - Builder games allow only offline AI drivers (`heuristic-tactical`, `greedy`, `random`) for the other seats.
+- **Deterministic Simulation Testing (`bin/srd-dst`):** Runs seeded stateful fuzzing across scenarios and adversarial intents, checking universal 5e 2024 invariants after every `step()` (HP/slot bounds, concentration/condition rules, occupancy, immutability, RNG monotonicity, and 100% seed determinism).
 - **AST Mutation Testing (`bin/srd-mutate`):** Runs isolated, non-destructive AST mutation campaigns against `src/srd2024/engine/{dice,character,combat}.py` to measure test suite fault-detection strength without modifying repository files.
 
 ### Stage 4 CLI Quick Reference
@@ -158,6 +220,8 @@ Stage 4 extends the 5e 2024 (SRD 5.2) pack with interactive human-in-the-loop ta
 | CLI Surface | Purpose |
 |---|---|
 | `bin/srd-arena play <scenario> [--as pc\|party\|dm] [--seat id=spec]... [--save P] [--resume P] [--nl-driver S] [--out-trace T]` | Play interactively alongside or against AI agents (also `bin/srd arena play`) |
+| `bin/srd-arena dungeon-play <dungeon> [--as ...] [--seat ...] [--no-short-rest] [--out-trace T]` | Play a multi-room adventuring day interactively |
+| `bin/srd-web [scenario] [--dungeon D] [--builder] [--as ...] [--seat ...] [--save P] [--resume P] [--out-trace T] [--port N]` | Browser tabletop and Custom Builder on 127.0.0.1 |
 | `bin/srd-dst [--seeds N] [--max-steps M] [--format markdown\|json]` | Run deterministic simulation & invariant fuzzing over `srd2024.engine` |
 | `bin/srd-mutate [--target dice\|character\|combat\|all] [--limit N] [--format markdown\|json]` | Run isolated AST mutation testing on the rules engine |
 

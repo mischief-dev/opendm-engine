@@ -6,7 +6,7 @@
 
 ## 1. Purpose, Neuro-Symbolic Principle & Stage 1 Compatibility
 
-Stage 1 compiled the 25 upstream SRD 5.2 (2024) JSON files (2,029 entities) into a zero-server, token-tight retrieval pack (`dist/srd2024.sqlite`, `dist/cards/`, `dist/web/`, CLI `bin/srd`, MCP `bin/srd-mcp`, and `skill/SKILL.md`).
+Stage 1 compiled the 25 upstream SRD 5.2 (2024) JSON files (2,029 entities) into a zero-server, token-tight retrieval pack (`dist/srd2024.sqlite`, `dist/cards/`, `dist/web/`, CLI `bin/srd`, MCP `bin/srd-mcp`, and `skills/srd-2024/SKILL.md`).
 
 Stage 2 adds a **neuro-symbolic rules layer** on top of Stage 1:
 - **Build-Time Symbolic Compiler (offline, deterministic, zero runtime LLM):** Parses structured SRD JSON plus regular 5e-2024 prose patterns into a typed, deterministic Intermediate Representation (`dist/rules.json`) plus a static coverage manifest (`dist/web/rules-coverage.json`), with **honest provenance and explicit coverage grading (`full` | `partial` | `narrative`)** — never faking executable mechanics for narrative prose.
@@ -29,10 +29,10 @@ Every file touched in Stage 2 has **exactly one owner**:
 
 | Worker | Owned Paths (Exclusive Write) | Read-Only Inputs | Must NEVER Modify |
 | :--- | :--- | :--- | :--- |
-| **`rules-compiler`** | `src/srd2024/rules_compiler/**`, `bin/srd-rules-build`, `pyproject.toml` (additive script entries only), `src/srd2024/compiler/build.py` (5-line post-build hook at end of `build_all()` only), `dist/rules.json`, `dist/web/rules-coverage.json` | `data/raw/**`, `docs/STAGE2-SPEC.md` | `src/srd2024/engine/**`, `src/srd2024/runtime/**`, `bin/srd`, `bin/srd-mcp`, `bin/srd-engine-mcp`, `skill/`, `README.md`, `tests/**`, Stage 1 `dist/manifest.json`/`srd2024.sqlite`/`cards/`/`web/{index,graph,types}` |
-| **`rules-engine`** | `src/srd2024/engine/**` (`__init__.py`, `store.py`, `dice.py`, `character.py`, `combat.py`) | `docs/STAGE2-SPEC.md`, `dist/rules.json` (read-only) | `src/srd2024/compiler/**`, `src/srd2024/rules_compiler/**`, `src/srd2024/runtime/**`, `bin/**`, `pyproject.toml`, `dist/**`, `skill/`, `README.md`, `tests/**` |
-| **`surface-v2`** | `src/srd2024/runtime/**` (additive Stage 2 CLI/MCP/render wiring), `bin/srd-engine-mcp`, `skill/SKILL.md`, `README.md` | `docs/STAGE2-SPEC.md`, `src/srd2024/engine/**` public API | `src/srd2024/compiler/**`, `src/srd2024/rules_compiler/**`, `src/srd2024/engine/**`, `bin/srd-build`, `bin/srd-rules-build`, `pyproject.toml`, `dist/**`, `tests/**` |
-| **`rules-verifier`** | `tests/test_stage2_rules_compiler.py`, `tests/test_stage2_character_engine.py`, `tests/test_stage2_combat_engine.py`, `tests/test_stage2_surfaces.py` | Everything read-only | `data/raw/**`, `src/**`, `bin/**`, `dist/**`, `pyproject.toml`, `skill/`, `README.md`, **all 5 Stage 1 test files** (`tests/helpers.py`, `test_build_and_schema.py`, `test_cards_and_web.py`, `test_runtime_engine.py`, `test_cli_and_mcp.py`) |
+| **`rules-compiler`** | `src/srd2024/rules_compiler/**`, `bin/srd-rules-build`, `pyproject.toml` (additive script entries only), `src/srd2024/compiler/build.py` (5-line post-build hook at end of `build_all()` only), `dist/rules.json`, `dist/web/rules-coverage.json` | `data/raw/**`, `docs/STAGE2-SPEC.md` | `src/srd2024/engine/**`, `src/srd2024/runtime/**`, `bin/srd`, `bin/srd-mcp`, `bin/srd-engine-mcp`, `skills/`, `README.md`, `tests/**`, Stage 1 `dist/manifest.json`/`srd2024.sqlite`/`cards/`/`web/{index,graph,types}` |
+| **`rules-engine`** | `src/srd2024/engine/**` (`__init__.py`, `store.py`, `dice.py`, `character.py`, `combat.py`) | `docs/STAGE2-SPEC.md`, `dist/rules.json` (read-only) | `src/srd2024/compiler/**`, `src/srd2024/rules_compiler/**`, `src/srd2024/runtime/**`, `bin/**`, `pyproject.toml`, `dist/**`, `skills/`, `README.md`, `tests/**` |
+| **`surface-v2`** | `src/srd2024/runtime/**` (additive Stage 2 CLI/MCP/render wiring), `bin/srd-engine-mcp`, `skills/srd-2024/SKILL.md`, `README.md` | `docs/STAGE2-SPEC.md`, `src/srd2024/engine/**` public API | `src/srd2024/compiler/**`, `src/srd2024/rules_compiler/**`, `src/srd2024/engine/**`, `bin/srd-build`, `bin/srd-rules-build`, `pyproject.toml`, `dist/**`, `tests/**` |
+| **`rules-verifier`** | `tests/test_stage2_rules_compiler.py`, `tests/test_stage2_character_engine.py`, `tests/test_stage2_combat_engine.py`, `tests/test_stage2_surfaces.py` | Everything read-only | `data/raw/**`, `src/**`, `bin/**`, `dist/**`, `pyproject.toml`, `skills/`, `README.md`, **all 5 Stage 1 test files** (`tests/helpers.py`, `test_build_and_schema.py`, `test_cards_and_web.py`, `test_runtime_engine.py`, `test_cli_and_mcp.py`) |
 
 ---
 
@@ -729,7 +729,7 @@ All intents take `intent: dict` with `"type"`:
   - `bin/srd-mcp --engine` (or `SRD2024_ENGINE=1`) AND `bin/srd-engine-mcp` (`chmod +x`, invoking `srd2024.runtime.mcp:main_engine`): `tools/list` advertises all **8 tools** (5 Stage 1 + 3 Stage 2).
 
 ### 6.3 Skill & README Updates
-- `skill/SKILL.md`: Preserve YAML frontmatter (`name: srd-2024`) and all Stage 1 sections intact; append a concise **Stage 2 Neuro-Symbolic Playbook** section teaching agents: (1) inspect `srd_rule` / coverage before assuming a spell is automated, (2) validate/compile PCs via `srd_compile_character` instead of hand-calculating AC/HP/saves, (3) resolve combat strictly via `srd_encounter` and narrate from `events`/`narrative_hooks`, and (4) use `bin/srd-engine-mcp` or `bin/srd-mcp --engine` for 8-tool MCP discovery.
+- `skills/srd-2024/SKILL.md`: Preserve YAML frontmatter (`name: srd-2024`) and all Stage 1 sections intact; append a concise **Stage 2 Neuro-Symbolic Playbook** section teaching agents: (1) inspect `srd_rule` / coverage before assuming a spell is automated, (2) validate/compile PCs via `srd_compile_character` instead of hand-calculating AC/HP/saves, (3) resolve combat strictly via `srd_encounter` and narrate from `events`/`narrative_hooks`, and (4) use `bin/srd-engine-mcp` or `bin/srd-mcp --engine` for 8-tool MCP discovery.
 - `README.md`: Preserve all Stage 1 sections and CC-BY-4.0 attribution; add Stage 2 Quickstart (`bin/srd-rules-build`, `bin/srd rule`, `bin/srd character`, `bin/srd encounter`, `bin/srd-engine-mcp`) and neuro-symbolic architecture diagram.
 
 ---
@@ -803,4 +803,4 @@ All intents take `intent: dict` with `"type"`:
    - `bin/srd-mcp --engine` AND `bin/srd-engine-mcp` advertise all **8 tools** with valid JSON Schemas + `srd://rules/coverage` resource.
    - Multi-turn `srd_encounter` works both statelessly (`state` passed round-trip) and via `session_id`, matching CLI JSON output 1:1.
 3. **Boundary Hygiene:** `src/srd2024/runtime/**` and `src/srd2024/engine/**` NEVER import `srd2024.compiler` or `srd2024.rules_compiler`.
-4. **Docs & Skill:** `skill/SKILL.md` and `README.md` document Stage 2 tools while preserving all Stage 1 checks and CC-BY-4.0 attribution.
+4. **Docs & Skill:** `skills/srd-2024/SKILL.md` and `README.md` document Stage 2 tools while preserving all Stage 1 checks and CC-BY-4.0 attribution.
