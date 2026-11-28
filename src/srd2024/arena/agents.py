@@ -999,7 +999,7 @@ def _monster_action_expected_damage(
     total = 0.0
     any_imm = False
     for dp in action.get("damage_parts") or []:
-        if dp.get("conditional") == "advantage":
+        if dp.get("conditional") in ("advantage", "charge"):
             continue
         raw_val = _expected_dice_value(str(dp.get("dice") or "0"))
         if raw_val <= 0:
