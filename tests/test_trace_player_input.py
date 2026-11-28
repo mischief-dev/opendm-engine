@@ -71,6 +71,38 @@ class TestTracePlayerInput(unittest.TestCase):
         cli = [r for r in t["rejected_inputs"] if r["input"] != "block for my friend"]
         self.assertTrue(all("nl_driver" not in r for r in cli))
 
+    def test_pasted_secrets_are_redacted_in_rejected_inputs(self) -> None:
+        token = "sk-" + "ant-" + "FAKE" * 6  # built at runtime: fake, and not a literal for gitleaks
+        nl = _nl([{"intent": None, "clarify": "That is not an order."}] * 2)
+        t = self._play(nl, [f"use my key {token} please", f"Authorization: Bearer {token}", "e"])
+        self.assertNotIn(token, json.dumps(t))
+        rows = [r for r in t["rejected_inputs"] if r.get("nl_driver")]
+        self.assertEqual(len(rows), 2, t["rejected_inputs"])
+        self.assertEqual(rows[0]["input"], "use my key [REDACTED] please")
+        self.assertIn("[REDACTED]", rows[1]["input"])
+
+    def test_translation_failure_reason_is_scrubbed_too(self) -> None:
+        token = "sk-" + "proj-" + "FAKE" * 6
+
+        def transport(_url, _headers, _payload, _timeout):
+            raise RuntimeError(f"upstream echoed {token}")
+
+        nl = OpenAICompatDriver("gpt-x", api_base="http://127.0.0.1:9/v1", api_key="test-key", http_transport=transport)
+        shown: list[str] = []
+        t = run_interactive_session("goblin-ambush", rules=self.rules, play_as="pc-bram", nl_driver=nl,
+                                    input_fn=_typed([f"attack with {token}", "e"]), output_fn=shown.append, seed=1,
+                                    max_rounds=1)
+        self.assertNotIn(token, json.dumps(t["rejected_inputs"]))
+        self.assertTrue(shown and not any(token in str(line) for line in shown), "the HUD message is scrubbed too")
+        self.assertTrue(any("translation failed" in r["reason"] for r in t["rejected_inputs"]))
+
+    def test_session_scrubs_rows_drained_from_any_driver(self) -> None:
+        from srd2024.arena.session import _scrub_rejected_rows
+
+        fake = "token" + "=" + "FAKE" * 4  # built at runtime, not a literal for gitleaks
+        rows = _scrub_rejected_rows([{"input": fake, "reason": "bearer " + "FAKE.FAKE", "round": 1}, "junk"])
+        self.assertEqual(rows, [{"input": "[REDACTED]", "reason": "[REDACTED]", "round": 1}])
+
     def test_menu_and_cli_turns_get_no_new_keys(self) -> None:
         t = run_interactive_session("goblin-ambush", rules=self.rules, play_as="pc-bram", input_fn=_typed(["e"]),
                                     output_fn=lambda _m: None, seed=1, max_rounds=1)
