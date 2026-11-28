@@ -2,7 +2,9 @@
 
 Implements M6.3B (`docs/M6-DUNGEON-SPEC.md` §3):
 - Built-in 3-room Tier 2 dungeon (`ashfall-keep`) using 5 verified Level 5 PCs
-  and all `coverage == "full"` monsters on bounded tactical terrain maps.
+  and `coverage == "full"` monsters on bounded tactical terrain maps. The one exception (#47) is
+  `minotaur-of-baphomet`, which grades `partial` only because of its unmodeled Gore charge rider
+  (`charge:gore`). See `docs/M6-DUNGEON-SPEC.md`.
 - Party state carryover across sequential encounters (HP, death saves, spell slots,
   class resources, hit dice, heroic inspiration, exhaustion, conditions).
 - Deterministic 5e 2024 (SRD 5.2) Short Rest resolution (`resolve_short_rest`)
