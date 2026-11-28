@@ -3221,7 +3221,9 @@ def _maybe_reactive_shield(
         unmodeled_clauses=list((spell.get("provenance") or {}).get("unmodeled_clauses") or []),
     )
     tracker.hook(f"{target['name']} casts Shield as a Reaction (+{bonus} AC until the start of their next turn).")
-    return _effective_ac(target)
+    # The AC this attack now faces: everything it already counted (cover, Parry, ...) plus Shield. Returning
+    # _effective_ac(target) here dropped cover, so a Shield behind half cover only gave +3 (#132 audit find).
+    return target_ac + bonus
 
 
 def _maybe_reactive_parry(
