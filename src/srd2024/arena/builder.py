@@ -44,6 +44,7 @@ MAX_WALLS = 200
 MAX_DIFFICULT = 200
 MAX_COVER = 100
 MAX_BUILDER_BODY_BYTES = 64 * 1024
+MAX_JSON_DEPTH = 32
 MAX_MONSTER_PAGE_LIMIT = 100
 DEFAULT_MONSTER_PAGE_LIMIT = 50
 
@@ -94,6 +95,25 @@ def _is_int(value: Any) -> bool:
 def _slugify_id(raw: str, fallback: str) -> str:
     cleaned = _ID_SANITIZE_RE.sub("-", str(raw or "").strip().lower()).strip("-")
     return cleaned[:48] if cleaned else fallback
+
+
+def check_json_depth(value: Any, *, max_depth: int = MAX_JSON_DEPTH) -> None:
+    """Iteratively reject deeply nested JSON structures before recursive processing (#152 N1)."""
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > max_depth:
+            raise KeyError(f"JSON nesting depth exceeds maximum of {max_depth}.")
+        if isinstance(cur, dict):
+            next_d = depth + 1
+            for v in cur.values():
+                if isinstance(v, (dict, list)):
+                    stack.append((v, next_d))
+        elif isinstance(cur, list):
+            next_d = depth + 1
+            for v in cur:
+                if isinstance(v, (dict, list)):
+                    stack.append((v, next_d))
 
 
 # ----------------------------------------------------------------------
@@ -1166,10 +1186,22 @@ def get_builder_catalog(rules: RulesStore) -> dict[str, Any]:
             strip_prefix(t.get("slug") or t.get("id") or str(t)) if isinstance(t, dict) else strip_prefix(str(t))
             for t in (sp.get("traits") or [])
         }
+        raw_size_opts = sp.get("size_options")
+        raw_size = sp.get("size")
+        if isinstance(raw_size_opts, list) and raw_size_opts:
+            size_options = [str(s) for s in raw_size_opts]
+        elif isinstance(raw_size, list) and raw_size:
+            size_options = [str(s) for s in raw_size]
+        elif isinstance(raw_size, str) and raw_size:
+            size_options = [raw_size]
+        else:
+            size_options = ["Medium", "Small"]
         species_list.append(
             {
                 "slug": slug,
                 "name": str(sp.get("name") or slug),
+                "size": size_options[0],
+                "size_options": size_options,
                 "subspecies": sorted(sub_slugs),
                 "extra_origin_feat": "versatile" in trait_slugs,
             }
@@ -1393,6 +1425,7 @@ def compile_launch_payload(
     """
     if not isinstance(body, dict):
         raise KeyError("Launch payload must be a JSON object.")
+    check_json_depth(body)
     extra = set(body) - _LAUNCH_KEYS
     if extra:
         raise KeyError(f"Unknown field(s) in launch payload: {', '.join(sorted(extra))}.")
@@ -1840,6 +1873,7 @@ def import_builder_json(
     """
     if not isinstance(raw, dict):
         raise KeyError("Imported JSON must be an object.")
+    check_json_depth(raw)
 
     # Case 1: Native builder launch payload.
     if "mode" in raw and "rooms" in raw and "enemies" not in raw:
@@ -2017,6 +2051,7 @@ __all__ = [
     "MAX_DIFFICULT",
     "MAX_DUNGEON_ROOMS",
     "MAX_ENEMIES_PER_ROOM",
+    "MAX_JSON_DEPTH",
     "MAX_MAP_FT",
     "MAX_PARTY_SIZE",
     "MAX_PC_LEVEL",
@@ -2030,6 +2065,7 @@ __all__ = [
     "auto_place_combatants",
     "build_map_preset",
     "build_pc_preset",
+    "check_json_depth",
     "compile_launch_payload",
     "compute_encounter_budget",
     "get_builder_catalog",

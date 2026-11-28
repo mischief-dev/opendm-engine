@@ -388,6 +388,22 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
     });
 
     const subNodes = [];
+    const sizeOptions = Array.isArray(curSpecies?.size_options) ? curSpecies.size_options : [];
+    if (sizeOptions.length > 1) {
+      const sizeSel = el(
+        "select",
+        { class: "bld-select", "aria-label": "PC Size" },
+        sizeOptions.map((sz) => {
+          const opt = el("option", { value: sz, text: sz });
+          if (String(pc.spec.size || "").toLowerCase() === sz.toLowerCase()) opt.selected = true;
+          return opt;
+        }),
+      );
+      sizeSel.addEventListener("change", () => {
+        commitPc(applyPcSpecies(pc.spec, pc.spec.species, pc.spec.subspecies, catalog, sizeSel.value));
+      });
+      subNodes.push(el("label", { class: "bld-field" }, [el("span", { text: "Size" }), sizeSel]));
+    }
     const subs = Array.isArray(curSpecies?.subspecies) ? curSpecies.subspecies : [];
     if (subs.length) {
       const subSel = el(

@@ -279,8 +279,33 @@ class TestBuilderWebApiAndSecurity(unittest.TestCase):
         self.assertGreaterEqual(wizard_cls["spellcasting_by_level"]["5"]["prepared"], 9)
         human_sp = next(s for s in opts["species"] if s["slug"] == "human")
         self.assertTrue(human_sp["extra_origin_feat"])
+        self.assertEqual(human_sp["size"], "Medium")
+        self.assertEqual(human_sp["size_options"], ["Medium"])
         elf_sp = next(s for s in opts["species"] if s["slug"] == "elf")
         self.assertFalse(elf_sp["extra_origin_feat"])
+        self.assertEqual(elf_sp["size_options"], ["Medium"])
+        gnome_sp = next(s for s in opts["species"] if s["slug"] == "gnome")
+        self.assertEqual(gnome_sp["size"], "Small")
+        self.assertEqual(gnome_sp["size_options"], ["Small"])
+        halfling_sp = next(s for s in opts["species"] if s["slug"] == "halfling")
+        self.assertEqual(halfling_sp["size"], "Small")
+        self.assertEqual(halfling_sp["size_options"], ["Small"])
+        tiefling_sp = next(s for s in opts["species"] if s["slug"] == "tiefling")
+        self.assertEqual(tiefling_sp["size_options"], ["Medium", "Small"])
+
+        # MF1: Medium preset -> Gnome/Halfling and Small preset (Halfling Rogue) -> Elf with catalog legal sizes validate cleanly.
+        for arch, target_sp in (("fighter", "gnome"), ("fighter", "halfling"), ("rogue", "elf"), ("rogue", "tiefling")):
+            sp_row = next(s for s in opts["species"] if s["slug"] == target_sp)
+            swapped = build_pc_preset(arch, 5, self.rules)
+            swapped["species"] = target_sp
+            swapped["subspecies"] = sp_row["subspecies"][0] if sp_row["subspecies"] else None
+            if swapped.get("size") not in sp_row["size_options"]:
+                swapped["size"] = sp_row["size_options"][0]
+            if not sp_row["extra_origin_feat"]:
+                swapped.pop("extra_origin_feat", None)
+            sw_code, sw_val = self.live.api("POST", "/api/builder/validate-pc", {"spec": swapped})
+            self.assertEqual(sw_code, 200)
+            self.assertTrue(sw_val["valid"], f"{arch} -> {target_sp} failed: {sw_val['errors']}")
 
         # Customized PC (armor, weapons, masteries, species, background, fighting style, abilities) validates cleanly.
         custom_spec = build_pc_preset("fighter", 5, self.rules)
@@ -699,6 +724,28 @@ class TestBuilderWebApiAndSecurity(unittest.TestCase):
         self.assertEqual(self.live.api("POST", "/api/builder/import", bad_drv)[0], 422)
         # Unrecognized object -> 400.
         self.assertEqual(self.live.api("POST", "/api/builder/import", {"hello": "world"})[0], 400)
+        # Deeply nested (~500) JSON -> clean 400 instead of RecursionError / 500 (#152 N1).
+        deep_raw = (b'{"a":' * 500) + b"{}" + (b"}" * 500)
+        deep_status, _, deep_body = self.live.raw(
+            "POST",
+            "/api/builder/import",
+            body=deep_raw,
+            headers={
+                "Authorization": f"Bearer {self.live.token}",
+                "Origin": self.live.origin,
+                "Content-Type": "application/json",
+            },
+        )
+        self.assertEqual(deep_status, 400, deep_body)
+        # Direct import_builder_json depth cap raises KeyError cleanly (no RecursionError).
+        nested: dict[str, Any] = {}
+        cur = nested
+        for _ in range(40):
+            nxt: dict[str, Any] = {}
+            cur["a"] = nxt
+            cur = nxt
+        with self.assertRaises(KeyError):
+            import_builder_json(nested, self.rules)
         # Auth required on new endpoints.
         self.assertEqual(self.live.raw("GET", "/api/builder/state")[0], 401)
         self.assertEqual(self.live.raw("GET", "/api/builder/export")[0], 401)

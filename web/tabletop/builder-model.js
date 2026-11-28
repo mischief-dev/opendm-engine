@@ -655,8 +655,11 @@ export function pcClassOptions(spec, catalog) {
   };
 }
 
-/** Update PC species & subspecies while keeping `extra_origin_feat` legal (Human Versatile). */
-export function applyPcSpecies(spec, speciesSlug, subspeciesSlug, catalog) {
+/**
+ * Update PC species, subspecies, and legal size while keeping `extra_origin_feat` legal (Human Versatile).
+ * Always produces a size allowed by `species.size_options` (preserving the current size when legal, e.g. Tiefling).
+ */
+export function applyPcSpecies(spec, speciesSlug, subspeciesSlug, catalog, sizeOverride = null) {
   const next = clone(spec);
   const spList = catalog?.character_options?.species || [];
   const sp = spList.find((s) => s.slug === speciesSlug) || null;
@@ -668,6 +671,17 @@ export function applyPcSpecies(spec, speciesSlug, subspeciesSlug, catalog) {
     next.subspecies = subspeciesSlug;
   } else {
     next.subspecies = subs[0];
+  }
+  const sizeOptions =
+    Array.isArray(sp?.size_options) && sp.size_options.length
+      ? sp.size_options.map(String)
+      : sp?.size
+        ? [String(sp.size)]
+        : [];
+  if (sizeOptions.length) {
+    const matchSize = (cand) =>
+      cand ? sizeOptions.find((s) => s.toLowerCase() === String(cand).trim().toLowerCase()) || null : null;
+    next.size = matchSize(sizeOverride) || matchSize(next.size) || sizeOptions[0];
   }
   if (sp && sp.extra_origin_feat) {
     const originFeats = (catalog?.character_options?.origin_feats || []).map((f) => f.slug);

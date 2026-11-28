@@ -259,8 +259,11 @@ test("PC Customize drawer model handles armor/weapons, masteries, species/backgr
     ...sampleCatalog(),
     character_options: {
       species: [
-        { slug: "human", name: "Human", subspecies: [], extra_origin_feat: true },
-        { slug: "elf", name: "Elf", subspecies: ["elven-lineage-drow", "elven-lineage-high-elf"], extra_origin_feat: false },
+        { slug: "human", name: "Human", size: "Medium", size_options: ["Medium"], subspecies: [], extra_origin_feat: true },
+        { slug: "elf", name: "Elf", size: "Medium", size_options: ["Medium"], subspecies: ["elven-lineage-drow", "elven-lineage-high-elf"], extra_origin_feat: false },
+        { slug: "gnome", name: "Gnome", size: "Small", size_options: ["Small"], subspecies: ["gnomish-lineage-rock-gnome"], extra_origin_feat: false },
+        { slug: "halfling", name: "Halfling", size: "Small", size_options: ["Small"], subspecies: [], extra_origin_feat: false },
+        { slug: "tiefling", name: "Tiefling", size: "Medium", size_options: ["Medium", "Small"], subspecies: ["fiendish-legacy-infernal"], extra_origin_feat: false },
       ],
       backgrounds: [
         { slug: "soldier", name: "Soldier", ability_scores: ["con", "dex", "str"], feat: "savage-attacker" },
@@ -346,6 +349,7 @@ test("PC Customize drawer model handles armor/weapons, masteries, species/backgr
     level: 5,
     species: "human",
     subspecies: null,
+    size: "Medium",
     background: "soldier",
     background_asi: { str: 2, con: 1 },
     origin_feat: "savage-attacker",
@@ -359,9 +363,26 @@ test("PC Customize drawer model handles armor/weapons, masteries, species/backgr
   fighter = applyPcSpecies(fighter, "elf", null, richCatalog);
   assert.equal(fighter.species, "elf");
   assert.equal(fighter.subspecies, "elven-lineage-drow");
+  assert.equal(fighter.size, "Medium");
   assert.equal("extra_origin_feat" in fighter, false);
+  // Conflicting sizes update to a legal size for the target species (#128 MF1).
+  let gnomePc = applyPcSpecies(fighter, "gnome", null, richCatalog);
+  assert.equal(gnomePc.size, "Small");
+  assert.equal(gnomePc.subspecies, "gnomish-lineage-rock-gnome");
+  let halflingPc = applyPcSpecies(fighter, "halfling", null, richCatalog);
+  assert.equal(halflingPc.size, "Small");
+  assert.equal(halflingPc.subspecies, null);
+  // Small preset -> Medium-only species (Elf) switches cleanly to Medium.
+  let halflingToElf = applyPcSpecies(halflingPc, "elf", null, richCatalog);
+  assert.equal(halflingToElf.size, "Medium");
+  // Multi-size species (Tiefling) preserves current legal size and allows explicit override.
+  let smallTiefling = applyPcSpecies(halflingPc, "tiefling", null, richCatalog);
+  assert.equal(smallTiefling.size, "Small");
+  let medTiefling = applyPcSpecies(smallTiefling, "tiefling", null, richCatalog, "Medium");
+  assert.equal(medTiefling.size, "Medium");
   fighter = applyPcSpecies(fighter, "human", null, richCatalog);
   assert.equal(fighter.subspecies, null);
+  assert.equal(fighter.size, "Medium");
   assert.ok(fighter.extra_origin_feat && fighter.extra_origin_feat !== fighter.origin_feat);
 
   fighter = applyPcBackground(fighter, "sage", richCatalog);
