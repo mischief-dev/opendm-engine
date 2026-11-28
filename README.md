@@ -181,6 +181,11 @@ bin/srd-arena bench ... --budget-usd 150 --budget-ledger runs/ledger.jsonl      
   Console logins. `anthropic:<model>` calls the Messages API, which bills API credits even with an `ant` sign-in, so
   under a cap it needs `--price`.
 
+An LLM `--enemy-agent` is metered the same way. Under a cap it needs a price and a per-match limit, or the bench
+refuses to start. Each match reserves the contender's limit plus the enemy's in one reservation, and every match pays
+for the enemy, offline contenders included. If the enemy's provider fails or the enemy goes over its match limit,
+every remaining contender stops (`enemy_out_of_credits`, `enemy_match_budget`, ...).
+
 A contender stops cleanly, with its finished matches kept and listed under "Stopped Contenders", if:
 - its provider reports no credits or quota (HTTP 402, or a quota or billing error), or a Claude subscription limit, or
 - its API key is missing, or

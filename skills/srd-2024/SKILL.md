@@ -179,9 +179,13 @@ Both `bin/srd-arena <subcommand>` and `bin/srd arena <subcommand>` expose identi
 - Save any match transcript via `--out-trace <path>` and verify deterministic replay via `bin/srd-arena replay <trace.json>` (dungeons: `--out-trace` on `dungeon`, then `dungeon-replay`). **Judge it by `deterministic_match` (and exit code 0), not by `status` or the digests:** a replay that diverges still reports `"status": "ok"`, and the two digests can match for a tampered trace. Only `deterministic_match: false` (exit 1, plus a `diffs` list naming the action) catches the difference.
 - **Paid benches are capped, and the cap fails closed.**
   - `bench --budget-usd N` needs `--budget-ledger PATH`. Create the ledger once with `--budget-ledger-init`, and share it across parallel benches.
-  - Every paid match reserves its per-match limit (`--budget-match-usd`, else a per-model default) before it starts.
+  - Every paid match reserves its per-match limit (`--budget-match-usd`, else a per-model default) before it starts: the contender's limit, plus the enemy's if `--enemy-agent` is a paid LLM.
   - A paid contender with no known price needs `--price MODEL=IN/OUT` (USD per million tokens). `claude-code:` is priced at 0.
   - A contender stops cleanly (`aborted_contenders`) when it runs out of credits or budget. Use `--matches-jsonl` to keep finished matches.
+  - A paid LLM `--enemy-agent` is priced and metered too:
+    - It needs a price (`--price MODEL=IN/OUT` if it has no default) and a per-match cap (`--budget-match-usd`, else a per-model default). Without them the bench refuses to start.
+    - A paid match reserves the contender's limit plus the enemy's, in one reservation. Match rows report `cost_usd` and `enemy_cost_usd`.
+    - If the enemy runs out of credits or goes over its match cap, every remaining contender stops with `enemy_<reason>`, and the aborted match is settled in the ledger.
 
 ### 3. Stage 3 MCP Discovery Mode (`--arena` / `SRD2024_ARENA=1`)
 - Launch **`bin/srd-mcp --arena`** (or set `SRD2024_ARENA=1`, or `bin/srd-engine-mcp --arena`) to advertise all **11 MCP tools** (5 Stage 1 + 3 Stage 2 + 3 Stage 3: `srd_arena_scenarios`, `srd_arena_run`, `srd_arena_bench`) plus `srd://arena/scenarios`.
