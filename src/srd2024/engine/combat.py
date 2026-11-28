@@ -2760,6 +2760,8 @@ def _resolve_monster_action(
     conditional_triggered: list[str] = []
     for dp in dmg_parts_ir:
         cond_req = dp.get("conditional")
+        if cond_req == "charge":  # #47: needs a straight-line move before the hit, which isn't tracked
+            continue
         if cond_req == "advantage" and mode != "advantage":
             continue
         if cond_req == "advantage":
@@ -2787,7 +2789,9 @@ def _resolve_monster_action(
     )
 
     # Rider saves & conditions (e.g., Ghoul Claw CON DC 10 -> paralyzed, Wolf Bite -> prone).
-    conds_ir = action.get("conditions_applied") or []
+    # Charge riders (#47, `trigger: "on_charge"`) need a straight-line move before the hit and are never applied.
+    conds_ir = [c for c in action.get("conditions_applied") or []
+                if not (isinstance(c, dict) and c.get("trigger") == "on_charge")]
     if isinstance(save_block, dict) and conds_ir:
         r_ab = strip_prefix(save_block.get("ability") or "con")
         r_dc = int(save_block.get("dc") or 10)

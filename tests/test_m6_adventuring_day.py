@@ -90,7 +90,11 @@ class TestM6AdventuringDay(unittest.TestCase):
             for enemy in room["enemies"]:
                 m_rec = self.rules.get_monster(enemy["monster"])
                 self.assertIsNotNone(m_rec)
-                self.assertEqual(m_rec["coverage"], "full", f"{enemy['monster']} must be full coverage")
+                # Full coverage, except that a charge rider (#47, `charge:<action>`) may be the only unmodeled clause:
+                # the engine skips it (no straight-line-move tracking) and runs the rest of the stat block.
+                gaps = m_rec["provenance"].get("unmodeled_clauses") or []
+                self.assertTrue(all(g.startswith("charge:") for g in gaps),
+                                f"{enemy['monster']} must be full coverage apart from charge riders: {gaps}")
                 pos = enemy["position"]
                 self.assertTrue(in_bounds(pos, bounds), f"{enemy['id']} out of bounds in {room['id']}")
                 self.assertFalse(is_wall(pos, terrain), f"{enemy['id']} on wall in {room['id']}")
