@@ -72,7 +72,7 @@ class TestTracePlayerInput(unittest.TestCase):
         self.assertTrue(all("nl_driver" not in r for r in cli))
 
     def test_pasted_secrets_are_redacted_in_rejected_inputs(self) -> None:
-        token = "sk-ant-api03-AbCdEfGh1234567890XyZ"
+        token = "sk-" + "ant-" + "FAKE" * 6  # built at runtime: fake, and not a literal for gitleaks
         nl = _nl([{"intent": None, "clarify": "That is not an order."}] * 2)
         t = self._play(nl, [f"use my key {token} please", f"Authorization: Bearer {token}", "e"])
         self.assertNotIn(token, json.dumps(t))
@@ -82,7 +82,7 @@ class TestTracePlayerInput(unittest.TestCase):
         self.assertIn("[REDACTED]", rows[1]["input"])
 
     def test_translation_failure_reason_is_scrubbed_too(self) -> None:
-        token = "sk-proj-ZZZZ1234567890abcdef"
+        token = "sk-" + "proj-" + "FAKE" * 6
 
         def transport(_url, _headers, _payload, _timeout):
             raise RuntimeError(f"upstream echoed {token}")
