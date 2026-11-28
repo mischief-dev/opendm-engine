@@ -1197,6 +1197,12 @@ def _combatant_to_start_entry(comb: dict[str, Any]) -> dict[str, Any]:
         "weapon_profiles": copy.deepcopy(comb.get("weapons", [])),
         "spellcasting": copy.deepcopy(comb.get("spellcasting")),
     }
+    # #126: Magic Initiate picks (#8). Without them a replay rebuilt the PC with no feat spells and the digest
+    # differed. The blocks carry the free casts left at the start of the match; feat_free_casts below restores
+    # the same counts (carryover between dungeon rooms).
+    feat_sc = [copy.deepcopy(b) for b in (comb.get("feat_spellcasting") or []) if isinstance(b, dict)]
+    if feat_sc:
+        statblock["feat_spellcasting"] = feat_sc
     if isinstance(comb.get("class_resources"), dict):
         statblock["class_resources_max"] = {
             k: {rk: rv for rk, rv in v.items() if rk != "remaining"}
@@ -1227,6 +1233,10 @@ def _combatant_to_start_entry(comb: dict[str, Any]) -> dict[str, Any]:
         entry["hit_dice"] = copy.deepcopy(comb["hit_dice"])
     if isinstance(comb.get("class_resources"), dict):
         entry["class_resources"] = copy.deepcopy(comb["class_resources"])
+    if feat_sc:
+        entry["feat_free_casts"] = {
+            str(b.get("list") or ""): copy.deepcopy(b.get("free_casts") or {}) for b in feat_sc
+        }
     return entry
 
 
