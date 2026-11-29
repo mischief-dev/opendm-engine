@@ -18,6 +18,7 @@ import {
   finishActions,
   groupMenu,
   isReplayHash,
+  itemTargetsId,
   itemsTargeting,
   logKind,
   menuBody,
@@ -30,6 +31,7 @@ import {
   KEY_BUFFER_MS,
   reachableSquares,
   readToken,
+  reconcilePickedTarget,
   resolveClickNote,
   sheetAt,
   sheetSections,
@@ -125,7 +127,6 @@ async function refresh() {
 async function send(path, body) {
   if (busy || !state) return;
   busy = true;
-  picked = null;
   paintControls();
   const got = await api("POST", path, body);
   busy = false;
@@ -144,6 +145,7 @@ function accept(raw, actionError, opts = {}) {
   window.clearTimeout(pollTimer);
   if (!checked.ok) {
     state = null;
+    picked = null;
     pendingMove = null;
     setClickNote("");
     ui.stage.hidden = true;
@@ -151,11 +153,14 @@ function accept(raw, actionError, opts = {}) {
     return;
   }
   const prevState = state;
+  const prevPicked = picked;
   state = checked.state;
+  const reconciled = reconcilePickedTarget(picked, state);
+  picked = reconciled.id;
   ui.stage.hidden = false;
   const incoming = newLines(state.log, lastSeq);
   appendLog(incoming);
-  const nextNote = resolveClickNote({
+  const resolvedNote = resolveClickNote({
     prevState,
     nextState: state,
     currentNote: currentClickNote,
@@ -165,6 +170,7 @@ function accept(raw, actionError, opts = {}) {
     actionOutcome: opts.actionOutcome || null,
     afterAction: Boolean(opts.afterAction),
   });
+  const nextNote = !resolvedNote && prevPicked && !picked && reconciled.reason ? reconciled.reason : resolvedNote;
   if (opts.afterAction || actionError || state.status !== "running") pendingMove = null;
   setClickNote(nextNote);
   if (actionError) showError("The engine rejected that action.", [actionError]);
@@ -513,7 +519,7 @@ function paintControls() {
   }
   for (const group of groupMenu(menu)) {
     const list = el("div", { class: "tt-group" }, [el("h3", { text: group.title })]);
-    for (const item of group.items) list.append(menuButton(item));
+    for (const item of group.items) list.append(menuButton(item, { highlight: Boolean(picked && itemTargetsId(item, picked)) }));
     ui.menuBox.append(list);
   }
   const rerollItem = menu.find((m) => m.intent.type === "reroll");
@@ -526,8 +532,9 @@ function paintControls() {
   paintTargets();
 }
 
-function menuButton(item) {
-  const b = el("button", { type: "button", class: `btn tt-item cat-${item.category}`, title: item.summary });
+function menuButton(item, { highlight = false } = {}) {
+  const cls = `btn tt-item cat-${item.category}${highlight ? " tt-targeted" : ""}`;
+  const b = el("button", { type: "button", class: cls, title: item.summary });
   b.append(el("span", { class: "tt-n", text: String(item.index) }), el("span", { text: item.label }));
   b.addEventListener("click", () => send("/api/action", menuBody(item, state.decision)));
   return b;

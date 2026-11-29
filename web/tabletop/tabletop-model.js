@@ -329,14 +329,75 @@ export function squareAt(x, y) {
   return { x: snap(x), y: snap(y) };
 }
 
+/** Whether a single menu item acts on one combatant (attack, spell, help, heal). */
+export function itemTargetsId(item, id) {
+  if (!id || !item || !item.intent) return false;
+  const it = item.intent;
+  if (it.type === "end_turn" || it.type === "move" || it.type === "reroll") return false;
+  if (it.target_id === id) return true;
+  return Array.isArray(it.target_ids) && it.target_ids.includes(id);
+}
+
 /** Menu items that act on one combatant (attack, spell, help, heal). */
 export function itemsTargeting(menu, id) {
-  return menu.filter((m) => {
-    const it = m.intent;
-    if (it.type === "end_turn" || it.type === "move" || it.type === "reroll") return false;
-    if (it.target_id === id) return true;
-    return Array.isArray(it.target_ids) && it.target_ids.includes(id);
+  return menu.filter((m) => itemTargetsId(m, id));
+}
+
+/**
+ * Reconcile a selected combatant target against the latest validated session state (#166).
+ *
+ * Keeps the target selected across actions within a turn (e.g. Extra Attack or moving
+ * closer) and across turn boundaries into the next turn, clearing it when:
+ * - combat ends or leaves active play (builder, short_rest, finished, paused, error, ready),
+ * - the target is missing from the board or defeated (`alive === false`),
+ * - no legal action can target it while the active seat still has action capacity or
+ *   can target another combatant right now.
+ *
+ * @param {string | null} pickedId
+ * @param {object | null} nextState
+ * @returns {{ id: string | null, reason: string | null }}
+ */
+export function reconcilePickedTarget(pickedId, nextState) {
+  if (!pickedId || !nextState) return { id: null, reason: null };
+  const status = nextState.status;
+  if (status !== "awaiting_input" && status !== "running") {
+    return { id: null, reason: null };
+  }
+  const view = nextState.view;
+  if (status === "running") {
+    if (view) {
+      const who = [view.self, ...(view.allies || []), ...(view.enemies || [])].find((u) => u && u.id === pickedId);
+      if (who && who.alive === false) {
+        return { id: null, reason: `${who.name} was defeated.` };
+      }
+    }
+    return { id: pickedId, reason: null };
+  }
+  if (!view) return { id: null, reason: null };
+  const all = [view.self, ...(view.allies || []), ...(view.enemies || [])];
+  const who = all.find((u) => u && u.id === pickedId);
+  if (!who) return { id: null, reason: null };
+  if (who.alive === false) {
+    return { id: null, reason: `${who.name} was defeated.` };
+  }
+  const menu = Array.isArray(nextState.menu) ? nextState.menu : [];
+  if (itemsTargeting(menu, pickedId).length > 0) {
+    return { id: pickedId, reason: null };
+  }
+  const r = view.self && isObj(view.self.resources) ? view.self.resources : {};
+  const hasMainAction = Boolean(r.action || r.surge_action || Number(r.attacks_remaining) > 0);
+  const selfId = view.self ? view.self.id : null;
+  const canTargetOther = menu.some((m) => {
+    const it = m && m.intent;
+    if (!it || it.type === "end_turn" || it.type === "move" || it.type === "reroll") return false;
+    if (it.target_id && it.target_id !== selfId) return true;
+    return Array.isArray(it.target_ids) && it.target_ids.some((tid) => tid && tid !== selfId);
   });
+  if (!hasMainAction && !canTargetOther) {
+    // Turn actions are spent (waiting to End turn); keep target ready for next turn.
+    return { id: pickedId, reason: null };
+  }
+  return { id: null, reason: `No legal action targets ${who.name} right now.` };
 }
 
 /**
