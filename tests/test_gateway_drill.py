@@ -142,6 +142,34 @@ class TestGatewayDrill(unittest.TestCase):
             self.assertNotIn("destroy", calls)
             self.assertEqual([p for p in os.listdir(tmp) if p.startswith("srd-drill-auth")], [], "the auth file is removed")
 
+    def test_read_back_allow_all_omitted_matches_but_true_or_string_false_mismatches(self) -> None:
+        """#209: the real API omits allow_all when it's false. Absent counts as false; a present non-false value
+        still mismatches."""
+        with tempfile.TemporaryDirectory() as tmp:
+            env, _ = self._fake_bin(tmp)
+            proc = self._live(env)  # the fake omits allow_all by default
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(proc.stdout.count("POLICY MATCHES"), 4)
+            # The fake's GET really omits it, as the real API does.
+            cfg = Path(tmp) / "auth.cfg"
+            cfg.write_text(f'header = "Authorization: Bearer {TOKEN}"\n')
+            cfg.chmod(0o600)
+            got = subprocess.run([str(Path(tmp) / "bin" / "curl"), "--config", str(cfg),
+                                  f"https://api.sprites.dev/v1/oauth/connections/{CONN}"],
+                                 capture_output=True, text=True, env={**os.environ, **env}, timeout=30)
+            policy = json.loads(got.stdout)["connection"]["access_policy"]
+            self.assertEqual(policy["name_prefix"], "srd-playtest-live")
+            self.assertNotIn("allow_all", policy)
+        for knob, shown in (("true", "True"), ("string-false", "'false'")):
+            with self.subTest(readback=knob), tempfile.TemporaryDirectory() as tmp:
+                env, _ = self._fake_bin(tmp)
+                proc = self._live({**env, "FAKE_READBACK_ALLOW_ALL": knob})
+                out = proc.stdout
+                self.assertEqual(proc.returncode, 1, out)
+                self.assertIn(f"POLICY MISMATCH: differs={{'allow_all': (False, {shown})}}", out)
+                self.assertNotIn("POLICY MATCHES", out)
+                self.assertIn("DRILL FAILED", out)
+
     def test_a_failure_right_after_the_kill_put_still_restores(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env, _ = self._fake_bin(tmp)
