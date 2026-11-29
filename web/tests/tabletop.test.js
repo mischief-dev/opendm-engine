@@ -23,6 +23,7 @@ import {
   recentActionsSinceLastTurn,
   reconcilePickedTarget,
   resolveClickNote,
+  seatFallbackSummary,
   squareAt,
   statusText,
   turnKey,
@@ -642,4 +643,47 @@ test("recentActionsSinceLastTurn surfaces other seats' actions newest-first for 
   // 7. Above-the-fold placement guard: recentBox sits in the right status panel right below `me` and above `roster`.
   const tabletopSrc = readFileSync(new URL("../tabletop/tabletop.js", import.meta.url), "utf8");
   assert.match(tabletopSrc, /const right = el\("div", \{ class: "rp-right" \}, \[\s*el\("h2", \{ class: "sec-h", text: "Status" \}\),\s*me,\s*recentBox,\s*roster,/);
+});
+
+test("validateState, statusText, and seatFallbackSummary handle live LLM seat_activity (#180)", () => {
+  const thinkingState = state({
+    status: "running",
+    decision: null,
+    menu: [],
+    seat_activity: {
+      thinking: { actor_id: "pc-talia", actor_name: "Talia Spark", profile_id: "llm:rtx3060", label: "Local RTX 3060" },
+      fallbacks: [],
+    },
+  });
+  assert.equal(validateState(thinkingState).ok, true);
+  assert.equal(statusText(thinkingState), "Talia Spark (Local RTX 3060) is thinking…");
+  assert.deepEqual(seatFallbackSummary(thinkingState), []);
+
+  const fbState = state({
+    seat_activity: {
+      thinking: null,
+      fallbacks: [
+        {
+          actor_id: "pc-talia",
+          actor_name: "Talia Spark",
+          profile_id: "llm:rtx3060",
+          label: "Local RTX 3060",
+          reason: "connection refused",
+          count: 2,
+        },
+      ],
+    },
+  });
+  assert.equal(validateState(fbState).ok, true);
+  assert.deepEqual(seatFallbackSummary(fbState), [
+    "Talia Spark (Local RTX 3060) used tactical fallback [2×]: connection refused",
+  ]);
+
+  // Malformed seat_activity fails closed.
+  assert.equal(validateState(state({ seat_activity: "bad" })).ok, false);
+  assert.equal(validateState(state({ seat_activity: { thinking: { actor_id: 123 } } })).ok, false);
+  assert.equal(
+    validateState(state({ seat_activity: { thinking: null, fallbacks: [{ actor_id: "x", count: 0 }] } })).ok,
+    false,
+  );
 });

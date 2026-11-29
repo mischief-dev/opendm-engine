@@ -37,6 +37,15 @@ export const XP_TABLE_2024 = {
 };
 
 export const ALLOWED_DRIVERS = ["heuristic-tactical", "greedy", "random"];
+export const MAX_PERSONA_NOTE_CHARS = 160;
+const LLM_PROFILE_ID_RE = /^llm:[a-z0-9][a-z0-9_-]{0,31}$/;
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;
+const OFFLINE_DRIVER_LABELS = {
+  "heuristic-tactical": "Heuristic Tactical (offline)",
+  greedy: "Greedy (offline)",
+  random: "Random (offline)",
+};
+const DEFAULT_PERSONA_ENTRY = { id: "", label: "Default (tactical)", summary: "" };
 export const REACTION_POLICIES = ["manual", "conserve", "auto", "none"];
 export const REACTION_POLICY_LABELS = {
   manual: "Manual (no auto Shield; OA/Parry stay on)",
@@ -55,6 +64,122 @@ export const POINT_BUY_COSTS = { 8: 0, 9: 1, 10: 2, 11: 3, 12: 4, 13: 5, 14: 7, 
 export const POINT_BUY_BUDGET = 27;
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
+
+function sanitizePersonaNote(raw) {
+  if (raw === null || raw === undefined) return "";
+  return String(raw).replace(CONTROL_CHARS_RE, " ").trim();
+}
+
+/**
+ * Extract validated server-configured LLM profiles from a catalog or builder state.
+ * Only safe public metadata `{ id, label, provider, model, locality }` is retained.
+ * @param {object | null | undefined} source
+ * @returns {Array<{ id: string, label: string, provider: string, model: string, locality: "local" | "cloud" }>}
+ */
+export function catalogLlmProfiles(source) {
+  const raw = Array.isArray(source?.llm_profiles)
+    ? source.llm_profiles
+    : Array.isArray(source?.character_options?.llm_profiles)
+      ? source.character_options.llm_profiles
+      : [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    if (!LLM_PROFILE_ID_RE.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const label = typeof item.label === "string" && item.label.trim() ? item.label.trim() : id;
+    const provider = typeof item.provider === "string" ? item.provider.trim() : "";
+    const model = typeof item.model === "string" ? item.model.trim() : "";
+    const locality = item.locality === "local" ? "local" : "cloud";
+    out.push({ id, label, provider, model, locality });
+  }
+  return out;
+}
+
+/**
+ * Extract validated persona presets from a catalog or builder state.
+ * Always includes the empty-id `"Default (tactical)"` entry.
+ * @param {object | null | undefined} source
+ * @returns {Array<{ id: string, label: string, summary: string }>}
+ */
+export function catalogPersonas(source) {
+  const raw = Array.isArray(source?.personas)
+    ? source.personas
+    : Array.isArray(source?.character_options?.personas)
+      ? source.character_options.personas
+      : [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    if (typeof item.id !== "string") continue;
+    const id = item.id.trim();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const label =
+      typeof item.label === "string" && item.label.trim()
+        ? item.label.trim()
+        : id || DEFAULT_PERSONA_ENTRY.label;
+    const summary = typeof item.summary === "string" ? item.summary.trim() : "";
+    out.push({ id, label, summary });
+  }
+  if (!seen.has("")) {
+    out.unshift({ ...DEFAULT_PERSONA_ENTRY });
+  }
+  return out;
+}
+
+/** Alias for `catalogPersonas(source)` for UI dropdowns and tests. */
+export const personaChoices = catalogPersonas;
+
+/**
+ * Combined selectable driver list (offline drivers first, then server-configured LLM profiles).
+ * @param {object | null | undefined} source
+ * @returns {Array<{ id: string, label: string, kind: "offline" | "llm", locality?: "local" | "cloud" }>}
+ */
+export function driverChoices(source) {
+  const offline = ALLOWED_DRIVERS.map((id) => ({
+    id,
+    label: OFFLINE_DRIVER_LABELS[id] || id,
+    kind: "offline",
+  }));
+  const llm = catalogLlmProfiles(source).map((p) => ({
+    id: p.id,
+    label: `${p.label} [${p.locality === "local" ? "local LLM" : "cloud LLM"}]`,
+    kind: "llm",
+    locality: p.locality,
+  }));
+  return [...offline, ...llm];
+}
+
+/**
+ * All allowed driver IDs for the current catalog or builder state
+ * (offline drivers plus server-configured LLM profile IDs).
+ * @param {object | null | undefined} source
+ * @returns {string[]}
+ */
+export function allowedDriverIds(source) {
+  return [...ALLOWED_DRIVERS, ...catalogLlmProfiles(source).map((p) => p.id)];
+}
+
+/** Human-friendly label for a driver ID (used in badges and summaries). */
+export function driverLabel(driverId, source = null) {
+  if (!driverId || driverId === "inherit") return "Inherit Party AI";
+  if (Object.hasOwn(OFFLINE_DRIVER_LABELS, driverId)) return OFFLINE_DRIVER_LABELS[driverId];
+  const prof = catalogLlmProfiles(source).find((p) => p.id === driverId);
+  if (prof) return prof.label;
+  return String(driverId);
+}
+
+/** Human-friendly label for a persona ID (used in badges and summaries). */
+export function personaLabel(personaId, source = null) {
+  const pid = typeof personaId === "string" ? personaId.trim() : "";
+  const found = catalogPersonas(source).find((p) => p.id === pid);
+  if (found) return found.label;
+  return pid || DEFAULT_PERSONA_ENTRY.label;
+}
 
 function makeRoom(index) {
   return {
@@ -134,6 +259,8 @@ export function setRoomMaxRounds(bstate, roomIndex, rawValue) {
 export function createBuilderState(catalog = null) {
   const limits = { ...DEFAULT_LIMITS, ...(catalog && catalog.limits ? catalog.limits : {}) };
   const presets = Array.isArray(catalog?.presets) ? catalog.presets : [];
+  const llmProfiles = catalogLlmProfiles(catalog);
+  const personas = catalogPersonas(catalog);
   const party = [];
   const defaultIds = ["fighter", "wizard-evoker"];
   for (const arch of defaultIds) {
@@ -143,6 +270,9 @@ export function createBuilderState(catalog = null) {
         id: `pc-${arch}`,
         archetype: arch,
         spec: clone(found.default_spec),
+        agent: "inherit",
+        persona: "",
+        persona_note: "",
         validation: null,
       });
     }
@@ -160,6 +290,8 @@ export function createBuilderState(catalog = null) {
     allow_short_rest: true,
     human_reactions: "manual",
     max_rounds: DEFAULT_MAX_ROUNDS,
+    llm_profiles: llmProfiles,
+    personas,
     limits,
     nextPcSeq: party.length + 1,
   };
@@ -202,7 +334,56 @@ export function addPartyMember(bstate, preset, level = 5) {
   if (next.party.some((p) => p.spec && p.spec.name === spec.name)) {
     spec.name = `${spec.name} ${seq}`;
   }
-  next.party.push({ id, archetype: preset.id, spec, validation: null });
+  next.party.push({
+    id,
+    archetype: preset.id,
+    spec,
+    agent: "inherit",
+    persona: "",
+    persona_note: "",
+    validation: null,
+  });
+  return { ok: true, error: null, state: next };
+}
+
+/** Set one PC's seat driver override (`"inherit"` or an allowed driver/LLM profile ID, #180). */
+export function setPcAgent(bstate, index, rawAgent) {
+  if (!Array.isArray(bstate.party) || index < 0 || index >= bstate.party.length) {
+    return { ok: false, error: "Invalid PC index.", state: bstate };
+  }
+  const agent = typeof rawAgent === "string" ? rawAgent.trim() : "";
+  const allowed = allowedDriverIds(bstate);
+  if (agent && agent !== "inherit" && !allowed.includes(agent)) {
+    return { ok: false, error: `Unsupported seat driver '${agent}'.`, state: bstate };
+  }
+  const next = clone(bstate);
+  next.party[index].agent = agent || "inherit";
+  return { ok: true, error: null, state: next };
+}
+
+/** Set one PC's persona preset and optional short custom voice note (<= 160 chars, #180). */
+export function setPcPersona(bstate, index, rawPersona, rawNote = undefined) {
+  if (!Array.isArray(bstate.party) || index < 0 || index >= bstate.party.length) {
+    return { ok: false, error: "Invalid PC index.", state: bstate };
+  }
+  const personas = catalogPersonas(bstate);
+  const pid = typeof rawPersona === "string" ? rawPersona.trim() : "";
+  if (pid && !personas.some((p) => p.id === pid)) {
+    return { ok: false, error: `Unsupported persona '${pid}'.`, state: bstate };
+  }
+  const next = clone(bstate);
+  next.party[index].persona = pid;
+  if (rawNote !== undefined) {
+    const cleaned = sanitizePersonaNote(rawNote);
+    if (cleaned.length > MAX_PERSONA_NOTE_CHARS) {
+      return {
+        ok: false,
+        error: `Custom voice note must be at most ${MAX_PERSONA_NOTE_CHARS} characters.`,
+        state: bstate,
+      };
+    }
+    next.party[index].persona_note = cleaned;
+  }
   return { ok: true, error: null, state: next };
 }
 
@@ -349,11 +530,29 @@ export function buildLaunchPayload(bstate) {
   if (!Array.isArray(bstate.party) || bstate.party.length < limits.min_party_size || bstate.party.length > limits.max_party_size) {
     errors.push(`Party must have ${limits.min_party_size}–${limits.max_party_size} PCs.`);
   }
-  if (!ALLOWED_DRIVERS.includes(bstate.party_agent)) {
+  const allowedDrivers = allowedDriverIds(bstate);
+  const validPersonas = new Set(catalogPersonas(bstate).map((p) => p.id));
+  if (!allowedDrivers.includes(bstate.party_agent)) {
     errors.push(`Unsupported party driver '${bstate.party_agent}'.`);
   }
-  if (!ALLOWED_DRIVERS.includes(bstate.enemy_agent)) {
+  if (!allowedDrivers.includes(bstate.enemy_agent)) {
     errors.push(`Unsupported enemy driver '${bstate.enemy_agent}'.`);
+  }
+  if (Array.isArray(bstate.party)) {
+    bstate.party.forEach((pc, idx) => {
+      const ag = typeof pc.agent === "string" ? pc.agent.trim() : "";
+      if (ag && ag !== "inherit" && !allowedDrivers.includes(ag)) {
+        errors.push(`PC ${idx + 1}: unsupported seat driver '${ag}'.`);
+      }
+      const per = typeof pc.persona === "string" ? pc.persona.trim() : "";
+      if (per && !validPersonas.has(per)) {
+        errors.push(`PC ${idx + 1}: unsupported persona '${per}'.`);
+      }
+      const note = sanitizePersonaNote(pc.persona_note);
+      if (note.length > MAX_PERSONA_NOTE_CHARS) {
+        errors.push(`PC ${idx + 1}: custom voice note must be at most ${MAX_PERSONA_NOTE_CHARS} characters.`);
+      }
+    });
   }
   const defaultMaxRounds = bstate.max_rounds === undefined || bstate.max_rounds === null ? DEFAULT_MAX_ROUNDS : bstate.max_rounds;
   if (!isValidMaxRounds(defaultMaxRounds)) {
@@ -388,7 +587,16 @@ export function buildLaunchPayload(bstate) {
   const payload = {
     mode: bstate.mode,
     name: String(bstate.name || "Custom Encounter").trim() || "Custom Encounter",
-    party: bstate.party.map((p) => ({ id: p.id, spec: clone(p.spec) })),
+    party: bstate.party.map((p) => {
+      const row = { id: p.id, spec: clone(p.spec) };
+      const ag = typeof p.agent === "string" ? p.agent.trim() : "";
+      if (ag && ag !== "inherit") row.agent = ag;
+      const per = typeof p.persona === "string" ? p.persona.trim() : "";
+      if (per) row.persona = per;
+      const note = sanitizePersonaNote(p.persona_note);
+      if (note) row.persona_note = note;
+      return row;
+    }),
     rooms: bstate.rooms.map((r) => {
       const entry = {
         id: r.id,
@@ -477,12 +685,26 @@ export function builderStateFromDraft(draft, catalog = null) {
     return { ok: false, error: `Mode '${mode}' requires ${expectedRooms} room(s).`, state: null };
   }
   const limits = { ...DEFAULT_LIMITS, ...(catalog && catalog.limits ? catalog.limits : {}) };
-  const party = draft.party.map((p, idx) => ({
-    id: String(p.id || `pc-${idx + 1}`),
-    archetype: String(p.archetype || p.spec?.class || "custom"),
-    spec: clone(p.spec),
-    validation: p.validation ? clone(p.validation) : null,
-  }));
+  const llmProfiles = catalogLlmProfiles(catalog);
+  const personas = catalogPersonas(catalog);
+  const allowedDrivers = allowedDriverIds(catalog);
+  const validPersonas = new Set(personas.map((p) => p.id));
+  const party = draft.party.map((p, idx) => {
+    const rawAgent = typeof p.agent === "string" ? p.agent.trim() : "";
+    const agent = rawAgent && rawAgent !== "inherit" && allowedDrivers.includes(rawAgent) ? rawAgent : "inherit";
+    const rawPersona = typeof p.persona === "string" ? p.persona.trim() : "";
+    const persona = rawPersona && validPersonas.has(rawPersona) ? rawPersona : "";
+    const personaNote = sanitizePersonaNote(p.persona_note).slice(0, MAX_PERSONA_NOTE_CHARS);
+    return {
+      id: String(p.id || `pc-${idx + 1}`),
+      archetype: String(p.archetype || p.spec?.class || "custom"),
+      spec: clone(p.spec),
+      agent,
+      persona,
+      persona_note: personaNote,
+      validation: p.validation ? clone(p.validation) : null,
+    };
+  });
   const partyIds = new Set(party.map((p) => p.id));
   const defaultMaxRounds = isValidMaxRounds(draft.max_rounds) ? draft.max_rounds : DEFAULT_MAX_ROUNDS;
   const rooms = draft.rooms.map((r, idx) => {
@@ -513,8 +735,8 @@ export function builderStateFromDraft(draft, catalog = null) {
     draft.play_as === "party" || draft.play_as === "dm" || partyIds.has(draft.play_as)
       ? draft.play_as
       : "party";
-  const partyAgent = ALLOWED_DRIVERS.includes(draft.party_agent) ? draft.party_agent : "heuristic-tactical";
-  const enemyAgent = ALLOWED_DRIVERS.includes(draft.enemy_agent) ? draft.enemy_agent : "heuristic-tactical";
+  const partyAgent = allowedDrivers.includes(draft.party_agent) ? draft.party_agent : "heuristic-tactical";
+  const enemyAgent = allowedDrivers.includes(draft.enemy_agent) ? draft.enemy_agent : "heuristic-tactical";
   const seed = Number.isInteger(Number(draft.seed)) ? Number(draft.seed) : 42;
   const humanReactions = REACTION_POLICIES.includes(draft.human_reactions) ? draft.human_reactions : "manual";
   return {
@@ -533,6 +755,8 @@ export function builderStateFromDraft(draft, catalog = null) {
       allow_short_rest: draft.allow_short_rest !== undefined ? Boolean(draft.allow_short_rest) : true,
       human_reactions: humanReactions,
       max_rounds: defaultMaxRounds,
+      llm_profiles: llmProfiles,
+      personas,
       limits,
       nextPcSeq: party.length + 1,
     },
