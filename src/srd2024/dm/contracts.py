@@ -226,6 +226,7 @@ class DMHookEmit(TypedDict):
 
     hook: Literal["arc_stage_changed", "choice_prompt"]
     scope: HookScope
+    viewer_ids: NotRequired[list[str]]  # required when scope == "viewer"
     payload: dict[str, Any]
 
 
@@ -451,6 +452,7 @@ class PlayerView(TypedDict):
     known_secrets: list[str]  # secret ids revealed to this viewer (ids only; text comes via narration)
     open_choice: ChoicePromptPayload | None
     hooks: list[Hook]  # recent hooks with scope party, or viewer scope naming this viewer
+    active_actor_id: NotRequired[str | None]  # whose exploration turn it is (or the combat actor)
 
 
 class TableView(TypedDict):
