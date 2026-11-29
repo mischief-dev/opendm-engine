@@ -805,7 +805,7 @@ class TabletopSession:
             base_url=eff_base,
             api_key=eff_key,
             http_transport=self._llm_http_transport,
-            reraise_out_of_credits=bool(self.config.gateway),
+            reraise_provider_errors=bool(self.config.gateway),
         )
 
     def _lookup_llm_profile(self, spec: Any) -> LLMSeatProfile | None:

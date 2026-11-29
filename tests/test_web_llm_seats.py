@@ -17,6 +17,7 @@ Covers:
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -25,8 +26,10 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from srd2024.arena.agents import HeuristicTacticalDriver
+from srd2024.arena.budget import MatchBudgetExceeded
 from srd2024.arena.builder import (
     build_pc_preset,
     compile_launch_payload,
@@ -243,6 +246,25 @@ class TestLLMSeatProfilesAndSecurity(unittest.TestCase):
         finally:
             mock.close()
 
+    def test_allow_local_llm_does_not_redirect_cloud_profiles_to_loopback(self) -> None:
+        # #180 MF1: --allow-local-llm must NOT set default_api_base for explicit cloud profiles.
+        reg = build_llm_profile_registry(
+            profile_specs=[
+                "claude=anthropic:claude-sonnet-4-6",
+                "grok=xai:grok-4",
+                "gpt=openai:gpt-4o",
+            ],
+            allow_local_llm=True,
+            local_llm_base="http://127.0.0.1:11434/v1",
+            local_llm_model="qwen2.5:7b",
+            discover_local=False,
+        )
+        self.assertEqual(reg["llm:local"].api_base, "http://127.0.0.1:11434/v1")
+        self.assertEqual(reg["llm:local"].locality, "local")
+        for pid in ("llm:claude", "llm:grok", "llm:gpt"):
+            self.assertIsNone(reg[pid].api_base, f"{pid} must not inherit local_llm_base")
+            self.assertEqual(reg[pid].locality, "cloud")
+
     def test_builder_security_boundary_rejects_unregistered_llm_and_bad_persona(self) -> None:
         pc1 = build_pc_preset("fighter", 5, self.rules)
         pc2 = build_pc_preset("wizard-evoker", 5, self.rules)
@@ -392,11 +414,90 @@ class TestLLMSeatDriverMemoryAndGatewaySeam(unittest.TestCase):
             self.assertEqual(drv.fallback_count, 1)
             self.assertEqual([e["phase"] for e in events], ["thinking", "fallback", "idle"])
             fb = events[1]
+            self.assertEqual(fb["reason"], "LLM provider unavailable or not configured")
             self.assertNotIn("sk-secret-token", fb["reason"])
             self.assertTrue(any("[LLM fallback: Lyra" in line for line in logs))
             self.assertFalse(any("sk-secret-token" in line for line in logs))
         finally:
             mock.close()
+
+    def test_loopback_profile_without_key_env_does_not_leak_openai_api_key(self) -> None:
+        # #180 MF2: a loopback profile with no api_key/key_env must pass api_key="" and NEVER send OPENAI_API_KEY.
+        mock = _MockOpenAICompatServer(self.rules, table_talk="Loopback clean!")
+        try:
+            prof = parse_llm_profile_flag(f"local=openai-compat:qwen2.5:7b;base={mock.base_url}")
+            with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-real-cloud-key-9999999999999999"}):
+                drv = make_llm_driver(prof, rules=self.rules, seed=5, actor_id="pc-2")
+                obs = {
+                    "round": 1,
+                    "self": {"id": "pc-2", "name": "Lyra", "side": "party", "position": {"x": 0, "y": 0}, "turn_resources": {"action": True, "bonus_action": True}, "conditions": [], "weapons": []},
+                    "allies": [],
+                    "enemies": [{"id": "g1", "name": "Goblin", "position": {"x": 20, "y": 0}, "alive": True, "hp_band": "unharmed"}],
+                    "legal_actions": {"actions": ["dodge", "dash", "disengage"], "weapons": [], "spells": [], "can_end_turn": True},
+                }
+                dec = drv.decide(obs)
+            self.assertEqual(dec.table_talk, "Loopback clean!")
+            self.assertEqual(len(mock.calls), 1)
+            self.assertEqual(mock.calls[0]["auth"], "")
+            self.assertNotIn("sk-real-cloud-key", mock.calls[0]["auth"])
+        finally:
+            mock.close()
+
+    def test_missing_key_fallback_uses_fixed_phrase_and_hides_env_var_name(self) -> None:
+        # #180 MF3: missing API key fallback must use a fixed phrase and never leak key_env name into status/logs.
+        secret_env = "SUPER_SECRET_CUSTOM_KEY_ENV"
+        prof = parse_llm_profile_flag(
+            f"cloud=openai:gpt-4o;key_env={secret_env}"
+        )
+        events: list[dict[str, Any]] = []
+        logs: list[str] = []
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(secret_env, None)
+            drv = make_llm_driver(
+                prof,
+                rules=self.rules,
+                seed=5,
+                actor_id="pc-2",
+                on_status=events.append,
+                output_fn=logs.append,
+            )
+            obs = {
+                "round": 1,
+                "self": {"id": "pc-2", "name": "Lyra", "side": "party", "position": {"x": 0, "y": 0}, "turn_resources": {"action": True, "bonus_action": True}, "conditions": [], "weapons": []},
+                "allies": [],
+                "enemies": [{"id": "g1", "name": "Goblin", "position": {"x": 20, "y": 0}, "alive": True, "hp_band": "unharmed"}],
+                "legal_actions": {"actions": ["dodge", "dash", "disengage"], "weapons": [], "spells": [], "can_end_turn": True},
+            }
+            drv.decide(obs)
+        fb = next(e for e in events if e["phase"] == "fallback")
+        self.assertEqual(fb["reason"], "LLM provider unavailable or not configured")
+        self.assertNotIn(secret_env, fb["reason"])
+        self.assertNotIn(secret_env, "\n".join(logs))
+
+    def test_gateway_mode_reraises_provider_unavailable_and_budget_exceeded(self) -> None:
+        # #180/#181 seam: in gateway mode, MatchBudgetExceeded and all ProviderUnavailable re-raise (no silent fallback).
+        prof = parse_llm_profile_flag("gw=openai-compat:qwen2.5:7b")
+
+        class _BudgetFailDriver:
+            name = "openai-compat:qwen2.5:7b"
+            extra_system_prompt = None
+
+            def decide(self, _obs: dict[str, Any]) -> Any:
+                raise MatchBudgetExceeded("cap")
+
+        from srd2024.arena.llm_seats import LLMSeatDriver
+
+        fb = HeuristicTacticalDriver(rules=self.rules)
+        drv = LLMSeatDriver(
+            profile=prof,
+            wrapped=_BudgetFailDriver(),
+            fallback_driver=fb,
+            actor_id="pc-2",
+            reraise_provider_errors=True,
+        )
+        with self.assertRaises(MatchBudgetExceeded):
+            drv.decide({"self": {"id": "pc-2", "name": "Lyra"}})
+        self.assertEqual(drv.fallback_count, 0)
 
 
 class TestWebServerLiveLLMEndToEnd(unittest.TestCase):
@@ -691,6 +792,99 @@ class TestWebServerLiveLLMEndToEnd(unittest.TestCase):
             self.assertTrue(all(c["auth"] == "Bearer gw-run-bearer-secret-42" for c in mock.calls))
             self.assertEqual(len(broker.ended), 1)
             self.assertEqual(broker.ended[0][0], "run-gw-180")
+        finally:
+            if server is not None:
+                server.session.shutdown()
+                server.shutdown()
+                server.server_close()
+            mock.close()
+
+    def test_gateway_mode_aborts_run_on_401_without_silent_fallback(self) -> None:
+        # #180/#181 seam: revoked bearer (401) in gateway mode must abort the run cleanly, never fall back silently.
+        mock = _MockOpenAICompatServer(self.rules, fail_mode=True)
+        server: TabletopServer | None = None
+        tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp_dir.cleanup)
+        save_path = Path(tmp_dir.name) / "gw-401-save.json"
+        trace_dir = Path(tmp_dir.name) / "traces"
+
+        class _FakeBroker:
+            def __init__(self) -> None:
+                self.opened: list[tuple[str, dict[str, str]]] = []
+                self.ended: list[tuple[str, dict[str, Any]]] = []
+
+            def open_run(self, kind: str, seats: dict[str, str]) -> dict[str, Any]:
+                self.opened.append((kind, dict(seats)))
+                return {
+                    "run_id": "run-gw-401",
+                    "run_bearer": "revoked-bearer-token-99",
+                    "base_url": mock.base_url,
+                }
+
+            def end_run(self, run_id: str, body: dict[str, Any]) -> None:
+                self.ended.append((run_id, dict(body)))
+
+        broker = _FakeBroker()
+        try:
+            args = build_parser().parse_args(
+                [
+                    "--builder",
+                    "--gateway",
+                    "--public-origin",
+                    "https://play.example",
+                    "--trace-dir",
+                    str(trace_dir),
+                    "--save",
+                    str(save_path),
+                    "--llm-profile",
+                    "gw=openai-compat:qwen2.5:7b;label=Hosted Model",
+                ]
+            )
+            cfg = config_from_args(args)
+            session = TabletopSession(cfg, rules=self.rules, broker=broker)
+            server = TabletopServer(
+                session,
+                port=0,
+                token="B" * 40,
+                public_origin=cfg.public_origin,
+            )
+            srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+            srv_thread.start()
+
+            pc1 = build_pc_preset("fighter", 5, self.rules)
+            pc2 = build_pc_preset("wizard-evoker", 5, self.rules)
+            payload = {
+                "mode": "encounter",
+                "name": "Gateway 401 Abort Test",
+                "party": [
+                    {"id": "pc-1", "spec": pc1},
+                    {"id": "pc-2", "spec": pc2, "agent": "llm:gw"},
+                ],
+                "rooms": [
+                    {"id": "room-1", "name": "Gatehouse", "map_preset": "open-hall", "max_rounds": 8, "enemies": [{"monster": "goblin-warrior", "count": 2}]}
+                ],
+                "play_as": "pc-1",
+                "party_agent": "heuristic-tactical",
+                "enemy_agent": "heuristic-tactical",
+                "seed": 42,
+            }
+            code, res = _api_call(server, "POST", "/api/builder/launch", payload)
+            self.assertEqual(code, 200, res)
+            st = res["state"]
+            steps = 0
+            while st["status"] in ("awaiting_input", "running") and steps < 20:
+                steps += 1
+                if st["status"] == "running":
+                    _, st = _api_call(server, "GET", f"/api/state?since={st['log_next']}")
+                    continue
+                menu = st["menu"]
+                pick = menu[-1]  # end_turn so pc-2 acts right away
+                _, ares = _api_call(server, "POST", "/api/action", {"kind": "menu", "index": pick["index"], "decision": st["decision"]})
+                st = ares["state"]
+
+            self.assertEqual(st["status"], "error")
+            self.assertEqual(st["seat_activity"]["fallbacks"], [])
+            self.assertEqual(broker.ended, [("run-gw-401", {"outcome": "aborted", "reason": "error"})])
         finally:
             if server is not None:
                 server.session.shutdown()

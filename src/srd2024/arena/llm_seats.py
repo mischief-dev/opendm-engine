@@ -31,11 +31,13 @@ from .agents import (
     AgentDecision,
     HeuristicTacticalDriver,
     ProviderUnavailable,
+    RetryableLLMError,
     _RefuseRedirects,
     _assert_safe_llm_url,
     create_driver,
     scrub_secrets,
 )
+from .budget import MatchBudgetExceeded
 from .human import _sanitize_hook_for_hud
 
 MAX_PERSONA_NOTE_CHARS = 160
@@ -443,14 +445,12 @@ def build_llm_profile_registry(
             ):
                 registry[prof.id] = prof
 
-    eff_default_base = default_api_base
-    if eff_default_base is None and allow_local_llm:
-        eff_default_base = assert_loopback_base_url(local_llm_base)
-
+    # Never copy local_llm_base into default_api_base: only llm:local and /models
+    # discovery use local_llm_base, so cloud profiles never send keys to loopback (#180 MF1).
     for raw in profile_specs or []:
         prof = parse_llm_profile_flag(
             raw,
-            default_api_base=eff_default_base,
+            default_api_base=default_api_base,
             default_api_key_env=default_api_key_env,
             default_temperature=default_temperature,
         )
@@ -577,6 +577,21 @@ class SeatMemory:
 # ----------------------------------------------------------------------
 
 
+def _fixed_fallback_reason(exc: BaseException) -> str:
+    """Return a safe fixed fallback phrase without interpolating str(exc) (#180 MF3)."""
+    if isinstance(exc, MatchBudgetExceeded):
+        return "match AI budget reached"
+    if isinstance(exc, ProviderUnavailable):
+        if getattr(exc, "reason", None) == "out_of_credits":
+            return "provider credit or quota limit reached"
+        return "LLM provider unavailable or not configured"
+    if isinstance(exc, (RetryableLLMError, TimeoutError, urllib.error.URLError, OSError)):
+        return "LLM endpoint unreachable or timed out"
+    if isinstance(exc, (ValueError, json.JSONDecodeError)):
+        return "invalid LLM response format"
+    return "LLM decision error"
+
+
 class LLMSeatDriver:
     """Wraps a live LLM driver with persona voice, cross-room memory, thinking status, and tactical fallback."""
 
@@ -592,7 +607,7 @@ class LLMSeatDriver:
         memory: SeatMemory | None = None,
         on_status: Callable[[dict[str, Any]], None] | None = None,
         output_fn: Callable[[str], None] | None = None,
-        reraise_out_of_credits: bool = False,
+        reraise_provider_errors: bool = False,
     ) -> None:
         self.profile = profile
         self.wrapped = wrapped
@@ -603,7 +618,7 @@ class LLMSeatDriver:
         self.memory = memory if memory is not None else SeatMemory()
         self.on_status = on_status
         self.output_fn = output_fn
-        self.reraise_out_of_credits = bool(reraise_out_of_credits)
+        self.reraise_provider_errors = bool(reraise_provider_errors)
         self.name = str(getattr(wrapped, "name", None) or profile.driver_spec)
         self.fallback_count = 0
         self.last_fallback_reason: str | None = None
@@ -665,14 +680,9 @@ class LLMSeatDriver:
                 self.memory.remember(f'Said: "{talk.strip()}"')
             return decision
         except Exception as exc:
-            if (
-                self.reraise_out_of_credits
-                and isinstance(exc, ProviderUnavailable)
-                and getattr(exc, "reason", None) == "out_of_credits"
-            ):
+            if self.reraise_provider_errors and isinstance(exc, (ProviderUnavailable, MatchBudgetExceeded)):
                 raise
-            reason = " ".join(_CONTROL_RE.sub(" ", scrub_secrets(str(exc) or type(exc).__name__)).split())
-            short_reason = reason[:140] + ("…" if len(reason) > 140 else "")
+            short_reason = _fixed_fallback_reason(exc)
             self.fallback_count += 1
             self.last_fallback_reason = short_reason
             self._emit_status(
@@ -723,7 +733,7 @@ def make_llm_driver(
     api_key_env: str | None = None,
     temperature: float | None = None,
     http_transport: Any = None,
-    reraise_out_of_credits: bool = False,
+    reraise_provider_errors: bool = False,
 ) -> LLMSeatDriver:
     """Single construction seam for live LLM seat drivers (#180, shared with #181 gateway mode).
 
@@ -733,7 +743,11 @@ def make_llm_driver(
     eff_base = base_url if base_url is not None else profile.api_base
     if eff_base is not None:
         _check_safe_url(eff_base)
-    eff_key_env = None if api_key is not None else (api_key_env if api_key_env is not None else profile.api_key_env)
+    eff_key = api_key
+    eff_key_env = None if eff_key is not None else (api_key_env if api_key_env is not None else profile.api_key_env)
+    # Never fall back to OPENAI_API_KEY when talking to a loopback server with no explicit key/key_env (#180 MF2).
+    if eff_key is None and eff_key_env is None and _is_loopback_url(eff_base):
+        eff_key = ""
     eff_temp = profile.temperature if temperature is None else float(temperature)
 
     wrapped = create_driver(
@@ -742,7 +756,7 @@ def make_llm_driver(
         seed=seed,
         api_base=eff_base,
         api_key_env=eff_key_env,
-        api_key=api_key,
+        api_key=eff_key,
         temperature=eff_temp,
         http_transport=http_transport,
     )
@@ -758,7 +772,7 @@ def make_llm_driver(
         memory=memory,
         on_status=on_status,
         output_fn=output_fn,
-        reraise_out_of_credits=reraise_out_of_credits,
+        reraise_provider_errors=reraise_provider_errors,
     )
 
 

@@ -29,11 +29,13 @@ from .agents import (
     CHECKPOINT_KEEP_TOP,
     AgentDriver,
     BaseLLMDriver,
+    ProviderUnavailable,
     create_driver,
     nl_trace_fields,
     scrub_secrets,
     scrub_trace_text,
 )
+from .budget import MatchBudgetExceeded
 from .human import HumanDriver, HumanSessionPause
 from .runner import (
     MAX_MOVE_SEGMENTS_PER_TURN,
@@ -752,6 +754,8 @@ def run_interactive_session(
                         "round": cur_round,
                         "actions_taken": len(actions),
                     }
+                except (ProviderUnavailable, MatchBudgetExceeded):
+                    raise
                 except Exception as exc:
                     err_msg = scrub_secrets(str(exc) or type(exc).__name__)
                     violations.append(
