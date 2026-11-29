@@ -76,3 +76,6 @@
 .band-bloodied circle{stroke:var(--danger);stroke-width:4;stroke-dasharray:5 3}
 .band-down circle{opacity:.45}
 .dm-choice{border-color:var(--primary)}
+.dm-say-out{margin:8px 0}
+#dm-say-text{flex:1;min-width:180px}
+.dm-say [hidden]{display:none}

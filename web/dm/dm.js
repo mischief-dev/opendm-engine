@@ -41,6 +41,7 @@ import {
   titleWords,
   visibleEnemies,
 } from "./dm-model.js";
+import { mountSay } from "./dm-say.js";
 
 const TABLE = "table";
 const MAX_LOG = 200;
@@ -67,6 +68,7 @@ const game = {
   selectedObject: null,
   lastResult: null,
   openChoice: null,
+  eventId: 0, // the last event this viewer was told about (a step may send no map delta)
 };
 
 let ui = null;
@@ -212,6 +214,7 @@ function buildTable() {
   const cmd = el("input", { type: "text", id: "dm-cmd", placeholder: "move 15 30  or  move to 15,30", "aria-label": "Typed command", spellcheck: "false", maxlength: 40 });
   const go = el("button", { class: "btn", type: "button", text: "Go" });
   const wait = el("button", { class: "btn", type: "button", text: "Wait" });
+  const sayHost = el("div", { class: "dm-say" });
   const combatBar = el("div", { class: "dm-combat-bar", hidden: true });
   const choiceCard = el("section", { class: "card dm-choice", "aria-labelledby": "dm-choice-h", hidden: true });
   const objCard = el("section", { class: "card dm-obj", "aria-labelledby": "dm-obj-h" });
@@ -227,6 +230,7 @@ function buildTable() {
         mapHost,
         mapNote,
         el("div", { class: "dm-row" }, [cmd, go, wait]),
+        sayHost,
         combatBar,
         legend,
         tokenKey,
@@ -257,7 +261,13 @@ function buildTable() {
     if (e.key === "Enter") runCommand();
   });
   wait.addEventListener("click", () => sendIntent({ type: game.mode === "combat" ? "end_turn" : "wait", actor_id: game.viewer }));
-  ui = { banner, switcher, turn, map, mapNote, cmd, go, wait, combatBar, tokenKey, props, choiceCard, objCard, result, log };
+  const say = mountSay(sayHost, { getContext: sayContext, api, send: sendIntent });
+  ui = { say, banner, switcher, turn, map, mapNote, cmd, go, wait, combatBar, tokenKey, props, choiceCard, objCard, result, log };
+}
+
+function sayContext() {
+  const { viewer, mode, openChoice, eventId, model, busy } = game;
+  return { viewer, mode, openChoice, eventId, objects: model ? model.objects : {}, busy, canSay: viewer !== TABLE && game.active === viewer && mode === "exploration" };
 }
 
 function runCommand() {
@@ -287,6 +297,7 @@ async function loadViewer(viewer) {
   const v = isTable ? r.body.table : r.body.view;
   game.model = mapFromSnapshot(v.map);
   game.mode = v.mode;
+  game.eventId = v.event_id;
   game.party = v.party || [];
   if (!isTable) {
     game.active = v.active_actor_id ?? null;
@@ -335,6 +346,7 @@ async function sendIntent(intent) {
   const applied = applyDeltas(game.model, b.deltas || []);
   game.model = applied.model;
   game.mode = b.mode;
+  game.eventId = b.event_id;
   game.party = b.party || game.party;
   game.active = b.active_actor_id ?? null;
   game.controls = b.controls || {};
@@ -377,6 +389,7 @@ function renderAll() {
   renderProps();
   renderCombatBar(mine);
   renderChoice(mine);
+  ui.say.refresh();
   renderObjectCard();
   renderResult();
   ui.log.replaceChildren(...game.log.slice(-40).map((l) => el("li", { text: l })));

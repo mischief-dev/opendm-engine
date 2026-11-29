@@ -21,6 +21,8 @@ Endpoints (all need the bearer token; POSTs also need a matching Origin):
 - `POST /api/dm/intent {viewer, intent}` -> the intent's `actor_id` must be `viewer`, a
   human seat. The engine steps, AI seats then run until a human seat is up, and the reply
   carries only that viewer's deltas, hooks and (reduced) events.
+- `POST /api/dm/say {viewer, text}` -> a proposed intent for that human seat, or a fixed
+  ask-again message (`dm.intent_mapper`). Read-only: it never steps the engine.
 - `GET  /api/dm/table` -> the `TableView` (party union; still player-safe).
 
 There is no DM view over HTTP.
@@ -46,6 +48,7 @@ from srd2024.arena.web_server import _MIME, BIND_HOST, MAX_COORD_FT, WEB_ROOT, A
 
 from .contracts import TALK_TEXT_MAX
 from .dm_stub import stub_choice_emit
+from .intent_mapper import ASK_AGAIN, SAY_TEXT_MAX, map_text
 from .module import ModuleError, load_fixture, load_module
 
 DM_MAX_BODY_BYTES = 4 * 1024
@@ -65,6 +68,7 @@ DM_STATIC_FILES: dict[str, str] = {
     "/dm/dm.js": "dm/dm.js",
     "/dm/dm-model.js": "dm/dm-model.js",
     "/dm/dm-map.js": "dm/dm-map.js",
+    "/dm/dm-say.js": "dm/dm-say.js",
     "/dm/dm.css": "dm/dm.css",
     "/styles.css": "styles.css",
 }
@@ -545,6 +549,28 @@ class DMGame:
                 "ai_stopped": str(ai.get("stopped") or "")[:32],
             }
 
+    def say(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Free text -> a proposal from this viewer's own view. Read-only: nothing is
+        stepped or emitted. The proposal may be stale by the time the player confirms it
+        through `intent`, and the engine's check there is the one that counts."""
+        if set(body) != {"viewer", "text"}:
+            raise ApiError(400, "say takes exactly {viewer, text}.")
+        text = body["text"]
+        if not isinstance(text, str) or len(text) > SAY_TEXT_MAX:
+            raise ApiError(400, f"'text' must be a string of at most {SAY_TEXT_MAX} characters.")
+        with self.lock:
+            viewer = self._need_viewer(body["viewer"])
+            if self.state.get("mode") == "ended":  # type: ignore[union-attr]
+                raise ApiError(409, "The session has ended.")
+            pv = self.engine.player_view(self.state, viewer)
+        proposal = map_text(pv, text)
+        if proposal["status"] == "matched":
+            try:
+                proposal["intent"] = validate_intent(proposal["intent"], viewer, str(pv.get("mode")))
+            except ApiError:
+                proposal = {"status": "unclear", "message": ASK_AGAIN}
+        return {"ok": True, "event_id": pv.get("event_id"), "proposal": proposal}
+
 
 # ---------------------------------------------------------------------------
 # HTTP
@@ -581,12 +607,15 @@ class _DMHandler(_Handler):
         if path == "/api/dm/start":
             self._json(200, game.start(body))
             return
+        if path == "/api/dm/say":
+            self._json(200, game.say(body))
+            return
         status, payload = game.intent(body)
         self._json(status, payload)
 
 
 _DM_GET_PATHS = {"/api/dm/lobby", "/api/dm/view", "/api/dm/table"}
-_DM_POST_PATHS = {"/api/dm/start", "/api/dm/intent"}
+_DM_POST_PATHS = {"/api/dm/start", "/api/dm/intent", "/api/dm/say"}
 
 
 class DMServer(ThreadingHTTPServer):
