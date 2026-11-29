@@ -94,6 +94,10 @@ class Limits:
     run_ttl_s: int = 2 * 3600
     max_trace_bytes: int = 8 * 1024 * 1024
     max_runs_per_tester_day: int = 20
+    # #185 (#72 gate d): a quiet connection is closed after read_timeout_s; the request line, headers and body must
+    # all arrive within request_read_deadline_s (stops byte-dribbling slow-loris that a per-read timeout alone misses).
+    read_timeout_s: float = 15.0
+    request_read_deadline_s: float = 30.0
 
 
 @dataclass(frozen=True)
