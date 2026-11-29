@@ -55,7 +55,15 @@ from srd2024.engine.store import RulesStore, strip_prefix
 
 from . import ai_players
 from . import objects as _objects
-from .contracts import EXPLORATION_MOVE_FT, HOOK_TYPES, TALK_TEXT_MAX, hook_fact_keys, player_object_result, tile_id
+from .contracts import (
+    EXPLORATION_MOVE_FT,
+    HOOK_TYPES,
+    TALK_TEXT_MAX,
+    hook_fact_keys,
+    player_object_result,
+    screen_exploration_intent,
+    tile_id,
+)
 from .module import engine_terrain, room_cells, room_of, validate_module
 from .visibility import VisibilityService
 
@@ -876,20 +884,40 @@ def _do_interact(ctx: _Ctx, actor: str, intent: dict[str, Any]) -> None:
                 return
 
 
+def _exit_room(ctx: _Ctx, toward: str) -> str | None:
+    for r in ctx.module["rooms"]:
+        for ex in r.get("exits") or []:
+            if isinstance(ex, dict) and ex.get("id") == toward:
+                dest = ex.get("to_room")
+                return dest if isinstance(dest, str) and dest else r["id"]
+    return None
+
+
 def _scout_room(ctx: _Ctx, toward: str) -> str:
+    """Room an unambiguous `toward` looks into. Room ids win only when the id is not also an exit;
+    callers reject the both-case before this runs."""
     rooms = {r["id"]: r for r in ctx.module["rooms"]}
     if toward in rooms:
         return toward
-    for r in ctx.module["rooms"]:
-        for ex in r.get("exits") or []:
-            if ex["id"] == toward:
-                return ex.get("to_room") or r["id"]
+    dest = _exit_room(ctx, toward)
+    if dest is not None:
+        return dest
     raise IntentError("'toward' must be an exit id or a room id")
 
 
 def _do_scout(ctx: _Ctx, actor: str, intent: dict[str, Any]) -> None:
     toward = _str_field(intent, "toward")
-    rid = _scout_room(ctx, toward)
+    # Optional toward_kind. Absent and unambiguous keeps the old resolution, so committed traces replay.
+    # bad_action only when the id is both kinds and no kind was given, or a given kind does not match.
+    rejection = screen_exploration_intent(ctx.st, intent, module=ctx.module, event_id=ctx.st["event_id"] + 1)
+    if rejection is not None:
+        raise IntentError(rejection["detail"], rejection=rejection)
+    if intent.get("toward_kind") == "exit":
+        rid = _exit_room(ctx, toward)
+        if rid is None:
+            raise IntentError("'toward' must be an exit id or a room id")
+    else:
+        rid = _scout_room(ctx, toward)
     _advance(ctx)
     ev = ctx.event("scouted", actor, {"toward": toward})
     tiles, objs, cast = _visible_in_room(ctx, [actor], rid)

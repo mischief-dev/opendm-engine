@@ -20,11 +20,13 @@ Ground rules (docs/dm/CONTRACTS.md has the long form):
   named by its 5-ft-aligned corner, and its id is `"x,y"` (see `tile_id`).
 
 After I1, changes to this file go through CTO only. Additive fields are versioned by
-`CONTRACTS_VERSION`.
+`CONTRACTS_VERSION`. Version 2 is the post-freeze tightening: `ScoutIntent.toward_kind`,
+the interact actor-id gate, and the closed `EngineEvent.type` set.
 """
 
 from __future__ import annotations
 
+from enum import Enum
 from typing import Any, Literal, TypedDict
 
 try:  # Python 3.11+ has NotRequired in typing.
@@ -32,7 +34,7 @@ try:  # Python 3.11+ has NotRequired in typing.
 except ImportError:  # pragma: no cover
     from typing_extensions import NotRequired  # type: ignore[assignment]
 
-CONTRACTS_VERSION = 1
+CONTRACTS_VERSION = 2
 
 # ---------------------------------------------------------------------------
 # Grid primitives
@@ -114,15 +116,118 @@ HookScope = Literal["party", "viewer", "dm"]
 or `dm` (DM layer and admins only, never sent to a player)."""
 
 
+# Exploration events from dm/exploration.py `event()`, plus every type engine/combat.py
+# emits (`_StepTracker.emit`, the shield don/doff ternary, and `heroic_inspiration_spent`).
+# A refusal is an ObjectRejection, not an event: `object_rejected` is not in this set.
+EXPLORATION_EVENT_TYPES: tuple[str, ...] = (
+    "choice_made",
+    "dm_hook",
+    "mode_changed",
+    "moved",
+    "object_result",
+    "retreated",
+    "scouted",
+    "session_started",
+    "talked",
+    "waited",
+)
+COMBAT_EVENT_TYPES: tuple[str, ...] = (
+    "action_dash",
+    "action_disengage",
+    "action_dodge",
+    "action_help",
+    "attack_roll",
+    "class_feature_used",
+    "combatant_defeated",
+    "combatant_died",
+    "concentration_ended",
+    "concentration_started",
+    "condition_applied",
+    "condition_ended",
+    "condition_immune",
+    "damage_applied",
+    "death_burst",
+    "death_save",
+    "death_save_damage_failure",
+    "effect_expired",
+    "encounter_ended",
+    "encounter_started",
+    "feat_free_cast_used",
+    "healing_applied",
+    "heroic_inspiration_spent",
+    "initiative_rolled",
+    "legendary_resistance_used",
+    "mastery_skipped",
+    "mastery_triggered",
+    "monster_save_action",
+    "moved",
+    "multiattack",
+    "opportunity_attack",
+    "pc_stabilized",
+    "pc_unconscious",
+    "reaction_parry",
+    "saving_throw",
+    "shield_doffed",
+    "shield_donned",
+    "sneak_attack_triggered",
+    "spell_attack_roll",
+    "spell_blocked",
+    "spell_cast",
+    "spell_cast_narrative",
+    "spell_damage_unresolved",
+    "spell_target_blocked",
+    "stood_up",
+    "teleported",
+    "temp_hp_applied",
+    "turn_ended",
+    "turn_started",
+)
+ENGINE_EVENT_TYPES: tuple[str, ...] = tuple(sorted(set(EXPLORATION_EVENT_TYPES) | set(COMBAT_EVENT_TYPES)))
+
+EngineEventType = Enum(  # str enum: json.dumps writes the value, a plain string
+    "EngineEventType",
+    [(name.upper(), name) for name in ENGINE_EVENT_TYPES],
+    type=str,
+    module=__name__,
+)
+"""Closed set of `EngineEvent.type`. Members compare equal to their string values."""
+
+
+class ContractError(ValueError):
+    """An engine payload failed contract validation."""
+
+
 class EngineEvent(TypedDict):
-    """One committed engine event. `event_id` is monotonic per session, starting at 1."""
+    """One committed engine event. `event_id` is monotonic per session, starting at 1.
+
+    `type` is an `EngineEventType`. Traces store it as a plain string (the enum value),
+    so replay stays byte-identical. `validate_engine_event` rejects any other string.
+    """
 
     event_id: int
     turn: int  # exploration turn counter, or combat round while in combat
     mode: Mode
-    type: str  # e.g. "moved", "object_result", "object_rejected", "talked", "mode_changed", or a combat event type
+    type: EngineEventType
     actor_id: str | None
     data: dict[str, Any]
+
+
+def validate_engine_event(event: Any) -> dict[str, Any]:
+    """Return `event` unchanged when `type` is a known engine event type.
+
+    Does not rewrite `type`, so a plain string stays a plain string. An unknown type,
+    or a payload that isn't an object, raises `ContractError`.
+    """
+    if not isinstance(event, dict):
+        raise ContractError("EngineEvent must be an object")
+    et = event.get("type")
+    if not isinstance(et, str):
+        raise ContractError("unknown EngineEvent.type")
+    try:
+        EngineEventType(et)
+    except ValueError:
+        raise ContractError(f"unknown EngineEvent.type {et!r}") from None
+    return event
 
 
 class Hook(TypedDict):
@@ -317,10 +422,15 @@ class InteractIntent(TypedDict):
     object: "ObjectIntent"
 
 
+ScoutTowardKind = Literal["exit", "room"]
+"""What `ScoutIntent.toward` names. `exit` is an exit id; `room` is a room id."""
+
+
 class ScoutIntent(TypedDict):
     type: Literal["scout"]
     actor_id: str
-    toward: str  # exit id or room id, looked into from where the actor stands
+    toward: str  # exit id or room id; toward_kind disambiguates when it is both
+    toward_kind: NotRequired[ScoutTowardKind]  # optional; absent infers iff the id is exactly one kind
 
 
 class ChooseIntent(TypedDict):
@@ -659,6 +769,117 @@ def player_object_result(result: ObjectResult) -> PlayerObjectResult:
         "items_transferred": [dict(t) for t in result.get("items_transferred") or []],
         "noise": bool(result.get("noise")),
     }
+
+
+# ---------------------------------------------------------------------------
+# Pre-resolution gate (F1, F2). No dice. Callers keep the state they passed in.
+# ---------------------------------------------------------------------------
+
+BAD_ACTION_DETAIL = "You can't do that with it."
+"""Player-safe detail for the existing `bad_action` object rejection."""
+
+SCOUT_BAD_ACTION_DETAIL = "You can't look that way."
+"""Same sentence for an ambiguous id (both an exit and a room, with no kind) and
+for a present kind that does not match, so the answer doesn't reveal which."""
+
+_ID_ECHO_MAX = 64
+
+
+def _echo_id(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value[:_ID_ECHO_MAX]
+
+
+def _bad_action(event_id: Any, actor_id: Any, object_id: Any, action: Any, detail: str) -> ObjectRejection:
+    eid = int(event_id) if isinstance(event_id, int) and not isinstance(event_id, bool) else 0
+    return {
+        "event_id": eid,
+        "actor_id": _echo_id(actor_id),
+        "object_id": _echo_id(object_id),
+        "action": _echo_id(action),
+        "reason": "bad_action",
+        "detail": detail,
+    }
+
+
+def _room_ids(module: Any) -> set[str]:
+    if not isinstance(module, dict):
+        return set()
+    rooms = module.get("rooms")
+    if not isinstance(rooms, list):
+        return set()
+    return {r["id"] for r in rooms if isinstance(r, dict) and isinstance(r.get("id"), str)}
+
+
+def _exit_ids(module: Any) -> set[str]:
+    if not isinstance(module, dict):
+        return set()
+    rooms = module.get("rooms")
+    if not isinstance(rooms, list):
+        return set()
+    found: set[str] = set()
+    for room in rooms:
+        if not isinstance(room, dict):
+            continue
+        exits = room.get("exits")
+        if not isinstance(exits, list):
+            continue
+        for ex in exits:
+            if isinstance(ex, dict) and isinstance(ex.get("id"), str):
+                found.add(ex["id"])
+    return found
+
+
+def screen_exploration_intent(
+    state: Any,
+    intent: Any,
+    rng: Any = None,
+    *,
+    module: Any = None,
+    event_id: int = 0,
+) -> ObjectRejection | None:
+    """Gate one exploration intent before resolution. Never draws from `rng`.
+
+    Returns the existing `bad_action` rejection, and does not write to `state`, when:
+
+    - an `interact` intent's `actor_id` differs from its inner `object.actor_id`
+      (a missing inner `actor_id` is not this rejection);
+    - a `scout` whose `toward_kind`, when present, does not match the id, or whose
+      `toward_kind` is absent and the id is both an exit and a room (ambiguous).
+      An absent kind with an id that is exactly one of those is inferred. An id
+      that is neither is not this rejection.
+
+    Any other intent, including a well-formed interact or scout, returns None.
+    Garbage never raises: it is either a rejection or None.
+    """
+    del state, rng  # accepted so the caller can pass the session; neither is read or advanced
+    if not isinstance(intent, dict):
+        return None
+    kind = intent.get("type")
+    if kind == "interact":
+        outer = intent.get("actor_id")
+        oi = intent.get("object")
+        if not isinstance(oi, dict) or "actor_id" not in oi:
+            return None
+        if oi.get("actor_id") == outer:
+            return None
+        return _bad_action(event_id, outer, oi.get("object_id"), oi.get("action"), BAD_ACTION_DETAIL)
+    if kind == "scout":
+        toward = intent.get("toward")
+        is_exit = isinstance(toward, str) and toward in _exit_ids(module)
+        is_room = isinstance(toward, str) and toward in _room_ids(module)
+        # Omitted or JSON null: infer when the id is exactly one kind.
+        # bad_action only when that id is both (ambiguous), or a present kind does not match.
+        if "toward_kind" not in intent or intent.get("toward_kind") is None:
+            if is_exit and is_room:
+                return _bad_action(event_id, intent.get("actor_id"), toward, "scout", SCOUT_BAD_ACTION_DETAIL)
+            return None
+        specified = intent.get("toward_kind")
+        if (specified == "exit" and is_exit) or (specified == "room" and is_room):
+            return None
+        return _bad_action(event_id, intent.get("actor_id"), toward, "scout", SCOUT_BAD_ACTION_DETAIL)
+    return None
 
 
 __all__ = [name for name in dir() if not name.startswith("_")]
