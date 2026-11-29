@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Invite-only hosted playtest gateway (#182). Binds 127.0.0.1 unless --bind says otherwise; deploys nothing."""
+
+from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = str(REPO_ROOT / "src")
+if SRC_DIR not in sys.path:
+    sys.path.insert(0, SRC_DIR)
+
+from srd2024.gateway.server import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())
