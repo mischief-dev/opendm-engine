@@ -379,7 +379,7 @@ class DMWebSecurityTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b'id="dm-chronicle" data-owner="dm-swarm"', body)
         self.assertIn("default-src 'none'", hdrs["content-security-policy"])
-        for path in ("/dm/dm.js", "/dm/dm-model.js", "/dm/dm-map.js", "/dm/dm.css", "/styles.css"):
+        for path in ("/dm/dm.js", "/dm/dm-model.js", "/dm/dm-map.js", "/dm/dm-chronicle.js", "/dm/dm.css", "/styles.css"):
             self.assertEqual(self.live.raw("GET", path)[0], 200, path)
         for path in ("/tabletop.js", "/dm/../../README.md", "/src/srd2024/dm/fixtures/lamplighters-vault.module.json", "/dm/"):
             self.assertEqual(self.live.raw("GET", path)[0], 404, path)

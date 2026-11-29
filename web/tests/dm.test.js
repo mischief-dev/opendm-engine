@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { applyEvent, chronicleRows, emptyChronicle, epilogueModel, narratedObjectEvents, speakerLabel } from "../dm/dm-chronicle.js";
 import {
   applyDelta,
   applyDeltas,
@@ -213,7 +214,7 @@ test("lobby seats and token", () => {
 });
 
 test("dm client: no innerHTML, no inline styles, chronicle mount and dm:event seam", () => {
-  for (const f of ["dm.js", "dm-map.js", "dm-model.js"]) {
+  for (const f of ["dm.js", "dm-map.js", "dm-model.js", "dm-chronicle.js"]) {
     const src = readFileSync(new URL(`../dm/${f}`, import.meta.url), "utf8");
     assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML/, f);
     assert.doesNotMatch(src, /\.style\b/, f);
@@ -222,4 +223,76 @@ test("dm client: no innerHTML, no inline styles, chronicle mount and dm:event se
   const html = readFileSync(new URL("../dm/index.html", import.meta.url), "utf8");
   assert.match(html, /<section id="dm-chronicle" data-owner="dm-swarm"/);
   assert.match(readFileSync(new URL("../dm/dm.js", import.meta.url), "utf8"), /new CustomEvent\("dm:event"/);
+});
+
+function told(eventId, text, { viewer = "bram", beat = "scene_enter", n = 0, speaker = { kind: "narrator" } } = {}) {
+  return { speaker, beat, line: { request_id: `${viewer}:${eventId}:${n}`, event_id: eventId, text, source: "offline", audience: "viewer", viewer_ids: [viewer] } };
+}
+
+function detail(over) {
+  return { viewer: "bram", event_id: 10, mode: "exploration", events: [], hooks: [], narration: [], ...over };
+}
+
+test("chronicle: event order, no duplicates on reconnect, never ahead of the event", () => {
+  const a = told(1, "Opening");
+  const b = told(5, "First", { n: 0 });
+  const c = told(5, "Second", { n: 1 });
+  let s = applyEvent(emptyChronicle(), detail({ narration: [b, c, told(11, "Too early"), a] }));
+  assert.deepEqual(chronicleRows(s).map((r) => r.text), ["Opening", "First", "Second"]);
+  const before = JSON.stringify(s);
+  const again = applyEvent(s, detail({ narration: [a, b, c] })); // the view after a reconnect
+  assert.equal(JSON.stringify(s), before, "the input state is not changed");
+  assert.deepEqual(chronicleRows(again), chronicleRows(s));
+  // A dropped early line shows once its event has arrived.
+  s = applyEvent(again, detail({ event_id: 11, narration: [told(11, "Too early")] }));
+  assert.equal(chronicleRows(s).at(-1).text, "Too early");
+  assert.deepEqual({ ...chronicleRows(s)[0] }, { id: "bram:1:0", speaker: "Narrator", npc: false, beat: "Scene opening", text: "Opening", source: "template" });
+});
+
+test("chronicle: each viewer has its own lines, the party view has none, junk is ignored", () => {
+  let s = applyEvent(emptyChronicle(), detail({ narration: [told(2, "Only Bram")] }));
+  s = applyEvent(s, detail({ viewer: "talia", narration: [told(2, "Only Bram"), told(3, "Only Talia", { viewer: "talia" })] }));
+  assert.deepEqual(chronicleRows(s).map((r) => r.text), ["Only Talia"]);
+  s = applyEvent(s, detail({ viewer: "table" }));
+  assert.deepEqual(chronicleRows(s), []);
+  s = applyEvent(s, detail({}));
+  assert.deepEqual(chronicleRows(s).map((r) => r.text), ["Only Bram"]);
+  for (const bad of [null, {}, { viewer: "bram" }, { viewer: 5, event_id: 1 }]) assert.equal(applyEvent(s, bad), s);
+  const junk = applyEvent(s, detail({ hooks: [null, {}, { hook: "choice_prompt", payload: { options: [null, {}, 5] } }], narration: [null, {}, { line: {} }, { line: { text: 5 } }] }));
+  assert.deepEqual(chronicleRows(junk), chronicleRows(s));
+  for (const name of ["__proto__", "constructor"]) {
+    const odd = applyEvent(emptyChronicle(), detail({ viewer: name, narration: [told(1, "x", { viewer: name, beat: name })] }));
+    assert.deepEqual(chronicleRows(odd).map((r) => [r.text, r.beat]), [["x", ""]]);
+  }
+});
+
+test("chronicle: speaker labels and narrated object results", () => {
+  assert.equal(speakerLabel({ kind: "narrator" }), "Narrator");
+  assert.equal(speakerLabel(undefined), "Narrator");
+  assert.equal(speakerLabel({ kind: "npc", id: "wren", name: "Wren" }), "NPC · Wren");
+  assert.equal(speakerLabel({ kind: "npc", id: "wren" }), "NPC");
+  assert.deepEqual(narratedObjectEvents([told(4, "x"), told(7, "y", { beat: "object_used" }), null]), [7]);
+  assert.deepEqual(narratedObjectEvents(undefined), []);
+});
+
+test("epilogue: outcome and public label from hooks, told once, no resolution id", () => {
+  const prompt = { hook: "choice_prompt", event_id: 4, payload: { choice_id: "fate", options: [{ id: "free", label: "Free her" }] } };
+  const resolution = (outcome, facts) => ({ hook: "resolution", event_id: 9, payload: { resolution_id: "SECRET-ending", outcome, summary_facts: facts } });
+  let s = applyEvent(emptyChronicle(), detail({ hooks: [prompt] }));
+  assert.equal(epilogueModel(s), null);
+  assert.equal(epilogueModel(applyEvent(s, detail({ event_id: 8, hooks: [resolution("choice", {})] }))), null, "not before its event");
+  s = applyEvent(s, detail({ hooks: [resolution("choice", { choice_id: "fate", option_id: "free" })], narration: [told(9, "It ends.", { beat: "resolution" })] }));
+  assert.deepEqual(epilogueModel(s), { title: "Epilogue: the choice is made", outcome: "Choice made", choice: "Free her", text: "It ends.", source: "template" });
+  assert.deepEqual(chronicleRows(s), [], "the epilogue line is not repeated in the Chronicle");
+  assert.doesNotMatch(JSON.stringify(epilogueModel(s)), /SECRET/);
+  // Narrator off, an unknown outcome, no choice: still a plain panel.
+  const plain = applyEvent(emptyChronicle(), detail({ hooks: [resolution("constructor", undefined)] }));
+  assert.deepEqual(epilogueModel(plain), { title: "Epilogue", outcome: "Ended", choice: "", text: "", source: "" });
+  const retreat = applyEvent(emptyChronicle(), detail({ hooks: [resolution("retreat", { exit_id: "stairs" })] }));
+  assert.equal(epilogueModel(retreat).title, "Epilogue: the story is unfinished");
+});
+
+test("chronicle script loads before dm.js so it hears the first dm:event", () => {
+  const html = readFileSync(new URL("../dm/index.html", import.meta.url), "utf8");
+  assert.ok(html.indexOf("/dm/dm-chronicle.js") > 0 && html.indexOf("/dm/dm-chronicle.js") < html.indexOf('src="/dm/dm.js"'));
 });
