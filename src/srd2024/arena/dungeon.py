@@ -1957,6 +1957,8 @@ def run_interactive_dungeon(
     api_base: str | None = None,
     api_key_env: str | None = None,
     temperature: float = 0.0,
+    narrator: Any = None,
+    narrator_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Run an interactive multi-room CLI dungeon with Short Rest prompts between rooms."""
     if not isinstance(human_reactions, str) or human_reactions not in REACTION_POLICIES:
@@ -1972,6 +1974,33 @@ def run_interactive_dungeon(
     rests_records: list[dict[str, Any]] = []
     rooms_cleared = 0
     last_winner = "enemy"
+    viewer_side = "enemy" if str(play_as or "").strip().lower() == "dm" else "party"
+    narration_seq_box = [0]
+
+    def _emit_dungeon_narration(kind: str, text: Any, *, round_num: int | None, room_index: int | None) -> None:
+        if not isinstance(text, str) or not text.strip():
+            return
+        from .narrator import NARRATION_SOURCES, make_narration_entry
+
+        source = str(getattr(narrator, "last_source", None) or getattr(narrator, "source", "offline") or "offline")
+        if source not in NARRATION_SOURCES:
+            source = "offline"
+        narration_seq_box[0] += 1
+        entry = make_narration_entry(
+            narration_seq_box[0],
+            kind,
+            text,
+            source=source,
+            round=round_num,
+            room_index=room_index,
+        )
+        if not entry["text"]:
+            return
+        if narrator_callback is not None:
+            narrator_callback(entry)
+        else:
+            entry_text = entry["text"]
+            output_fn(f"[DM] {entry_text}")
 
     output_fn(
         f"=== Starting Dungeon: {compiled['name']} ({total_rooms} rooms, Tier {compiled['tier']}) ==="
@@ -2001,6 +2030,10 @@ def run_interactive_dungeon(
             api_base=api_base,
             api_key_env=api_key_env,
             temperature=temperature,
+            narrator=narrator,
+            narrator_callback=narrator_callback,
+            room_index=room_idx,
+            emit_finish=False,
         )
         if room_result.get("status") == "paused":
             return {
@@ -2072,6 +2105,23 @@ def run_interactive_dungeon(
                         "per_pc": {},
                     }
                 )
+            if narrator is not None and rests_records:
+                try:
+                    rest_ctx = {
+                        "dungeon_name": str(compiled.get("name") or ""),
+                        "room_name": str(room.get("name") or f"Room {room_idx + 1}"),
+                        "next_room_name": str(
+                            compiled["rooms"][room_idx + 1].get("name") or f"Room {room_idx + 2}"
+                        ),
+                        "room_index": room_idx,
+                        "total_rooms": total_rooms,
+                        "pc_names": {str(pc["id"]): str(pc["name"]) for pc in compiled["party"]},
+                        "viewer_side": viewer_side,
+                    }
+                    rest_text = narrator.narrate_short_rest(copy.deepcopy(rests_records[-1]), rest_ctx)
+                    _emit_dungeon_narration("rest", rest_text, round_num=None, room_index=room_idx)
+                except Exception:
+                    pass
             if not _has_conscious_living_pc(party_carryover):
                 break
 
@@ -2115,6 +2165,48 @@ def run_interactive_dungeon(
     scrub_dungeon_trace(trace)
     trace["scorecard"] = score_dungeon(trace, rules)
     trace["digest"] = compute_dungeon_digest(trace)
+
+    if narrator is not None:
+        try:
+            total_rounds = sum(int(r.get("rounds") or 0) for r in rooms_traces)
+            survivor_names = [
+                str(co["name"])
+                for co in party_carryover.values()
+                if bool(co.get("alive", False)) and int(co.get("hp", 0)) > 0
+            ]
+            fallen_names = [
+                str(co["name"])
+                for co in party_carryover.values()
+                if not (bool(co.get("alive", False)) and int(co.get("hp", 0)) > 0)
+            ]
+            last_room_idx = max(0, len(rooms_traces) - 1) if rooms_traces else 0
+            finish_result = {
+                "winner": winner,
+                "rounds": total_rounds,
+                "rooms_cleared": rooms_cleared,
+                "total_rooms": total_rooms,
+                "kind": "dungeon_trace",
+                "party_alive": len(survivor_names),
+                "party_total": len(party_carryover),
+                "survivor_names": survivor_names,
+                "fallen_names": fallen_names,
+            }
+            finish_ctx = {
+                "scenario_name": str(compiled.get("name") or ""),
+                "dungeon_name": str(compiled.get("name") or ""),
+                "room_index": last_room_idx,
+                "total_rooms": total_rooms,
+                "viewer_side": viewer_side,
+            }
+            finish_text = narrator.narrate_finish(finish_result, finish_ctx)
+            _emit_dungeon_narration(
+                "finish",
+                finish_text,
+                round_num=total_rounds,
+                room_index=last_room_idx,
+            )
+        except Exception:
+            pass
 
     if out_trace is not None:
         trace_path = Path(out_trace).expanduser()

@@ -19,6 +19,17 @@ from .human import (
     build_human_action_menu,
     render_tactical_hud,
 )
+from .narrator import (
+    DM_STYLES,
+    NARRATION_KINDS,
+    NARRATION_SOURCES,
+    LLMNarrator,
+    Narrator,
+    OfflineNarrator,
+    create_narrator,
+    make_narration_entry,
+    sanitize_narration_text,
+)
 from .render import (
     render_benchmark_markdown,
     render_match_markdown,
@@ -82,4 +93,13 @@ __all__ = [
     "render_match_markdown",
     "render_benchmark_markdown",
     "render_replay_markdown",
+    "DM_STYLES",
+    "NARRATION_KINDS",
+    "NARRATION_SOURCES",
+    "Narrator",
+    "OfflineNarrator",
+    "LLMNarrator",
+    "create_narrator",
+    "make_narration_entry",
+    "sanitize_narration_text",
 ]

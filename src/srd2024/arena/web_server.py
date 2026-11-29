@@ -39,6 +39,7 @@ import copy
 import hmac
 import json
 import os
+import queue
 import re
 import secrets
 import sys
@@ -66,6 +67,7 @@ from .builder import (
     validate_pc_spec,
 )
 from .human import HumanDriver, _sanitize_hook_for_hud, build_human_action_menu
+from .narrator import DM_STYLES, NARRATION_SOURCES, LLMNarrator, create_narrator, make_narration_entry
 from .scenarios import load_scenario
 from .gateway_child import (
     BROKER_CHILD_KEY_ENV,
@@ -87,6 +89,9 @@ MAX_COORD_FT = 1000
 MAX_LOG_LINES = 20000
 MAX_LOG_LINE_CHARS = 2000
 MAX_LOG_PER_RESPONSE = 2000
+MAX_NARRATION_ENTRIES = 2000
+MAX_NARRATION_PER_RESPONSE = 200
+MAX_NARRATION_QUEUE = 64
 DEFAULT_WAIT_S = 20.0
 GATEWAY_TOKEN_ENV = "SRD_WEB_TOKEN"
 _GATEWAY_LOCK_TEXT = {
@@ -112,6 +117,7 @@ STATIC_FILES: dict[str, str] = {
     "/builder-view.js": "tabletop/builder-view.js",
     "/feedback-model.js": "tabletop/feedback-model.js",
     "/feedback-view.js": "tabletop/feedback-view.js",
+    "/narrator-view.js": "tabletop/narrator-view.js",
     "/tabletop.css": "tabletop/tabletop.css",
     "/styles.css": "styles.css",
     "/lib/board-view.js": "lib/board-view.js",
@@ -198,6 +204,8 @@ class TabletopConfig:
     gateway: bool = False
     public_origin: str | None = None
     trace_dir: Path | None = None  # gateway mode: every finished run's trace goes here (#181)
+    narrator_spec: str | None = None
+    dm_style: str = "classic"
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -550,6 +558,60 @@ class WebHumanDriver(HumanDriver):
         self._session._note_rejection(reason)
 
 
+class _AsyncWebNarrator:
+    """Non-blocking FIFO proxy for LLMNarrator inside TabletopSession."""
+
+    def __init__(self, session: "TabletopSession", delegate: LLMNarrator) -> None:
+        self._session = session
+        self.style = delegate.style
+        self.source = delegate.source
+        self.last_source = delegate.last_source
+
+    def narrate_scene(self, context: dict[str, Any]) -> None:
+        self._session._enqueue_narration(
+            "scene",
+            int(context.get("round") or 1),
+            context.get("room_index"),
+            "narrate_scene",
+            (copy.deepcopy(context),),
+        )
+        return None
+
+    def narrate_action(self, action_record: dict[str, Any], context: dict[str, Any]) -> None:
+        round_raw = action_record.get("round", context.get("round"))
+        round_num = int(round_raw) if round_raw is not None else None
+        self._session._enqueue_narration(
+            "action",
+            round_num,
+            context.get("room_index"),
+            "narrate_action",
+            (copy.deepcopy(action_record), copy.deepcopy(context)),
+        )
+        return None
+
+    def narrate_short_rest(self, rest_record: dict[str, Any], context: dict[str, Any]) -> None:
+        self._session._enqueue_narration(
+            "rest",
+            None,
+            context.get("room_index"),
+            "narrate_short_rest",
+            (copy.deepcopy(rest_record), copy.deepcopy(context)),
+        )
+        return None
+
+    def narrate_finish(self, result: dict[str, Any], context: dict[str, Any]) -> None:
+        round_raw = result.get("rounds")
+        round_num = int(round_raw) if round_raw is not None else None
+        self._session._enqueue_narration(
+            "finish",
+            round_num,
+            context.get("room_index"),
+            "narrate_finish",
+            (copy.deepcopy(result), copy.deepcopy(context)),
+        )
+        return None
+
+
 class TabletopSession:
     """One interactive table, run on a worker thread, driven by HTTP requests."""
 
@@ -560,10 +622,15 @@ class TabletopSession:
         rules: RulesStore,
         nl_driver: BaseLLMDriver | None = None,
         broker: Any = None,
+        narrator: Any = None,
     ) -> None:
         if not isinstance(config.human_reactions, str) or config.human_reactions not in REACTION_POLICIES:
             raise ValueError(
                 f"human_reactions must be one of {', '.join(REACTION_POLICIES)}, got {config.human_reactions!r}."
+            )
+        if not isinstance(config.dm_style, str) or config.dm_style not in DM_STYLES:
+            raise ValueError(
+                f"dm_style must be one of {', '.join(DM_STYLES)}, got {config.dm_style!r}."
             )
         self.config = config
         self.rules = rules
@@ -573,7 +640,23 @@ class TabletopSession:
         self.gateway_lock: dict[str, Any] | None = None  # why the broker refused the last run, for the UI
         self._last_exc: BaseException | None = None
         self._offline_runs = 0
+        self.narrator = narrator if narrator is not None else build_narrator(config)
         self._cv = threading.Condition()
+        self._narration: list[dict[str, Any]] = []
+        self._narration_seq = 0
+        self._narration_epoch = 0
+        self._narration_pending = 0
+        self._narrator_queue: queue.Queue[Any] = queue.Queue(maxsize=MAX_NARRATION_QUEUE)
+        self._narrator_thread: threading.Thread | None = None
+        self._async_narrator: _AsyncWebNarrator | None = None
+        if isinstance(self.narrator, LLMNarrator):
+            self._async_narrator = _AsyncWebNarrator(self, self.narrator)
+            self._narrator_thread = threading.Thread(
+                target=self._narrator_worker,
+                name="srd-web-narrator",
+                daemon=True,
+            )
+            self._narrator_thread.start()
         self.status = "builder" if config.builder_mode else "ready"  # builder | ready | running | awaiting_input | short_rest | finished | paused | error
         self._pending: str | None = None
         self._pending_rest: dict[str, Any] | None = None
@@ -631,6 +714,145 @@ class TabletopSession:
                 self._log.append({"seq": self._log_seq, "text": _hud_line(line)})
             if len(self._log) > MAX_LOG_LINES:
                 del self._log[: len(self._log) - MAX_LOG_LINES]
+
+    def _session_narrator(self) -> Any:
+        if self._async_narrator is not None:
+            return self._async_narrator
+        return self.narrator
+
+    def _record_narration(self, entry: dict[str, Any]) -> None:
+        if not isinstance(entry, dict):
+            return
+        with self._cv:
+            self._narration_seq += 1
+            stored = dict(entry)
+            stored["seq"] = self._narration_seq
+            self._narration.append(stored)
+            if len(self._narration) > MAX_NARRATION_ENTRIES:
+                del self._narration[: len(self._narration) - MAX_NARRATION_ENTRIES]
+
+    def _enqueue_narration(
+        self,
+        kind: str,
+        round_num: int | None,
+        room_index: int | None,
+        method_name: str,
+        args_copy: tuple[Any, ...],
+    ) -> None:
+        with self._cv:
+            epoch = self._narration_epoch
+            self._narration_pending += 1
+        item = (epoch, kind, round_num, room_index, method_name, args_copy)
+        try:
+            self._narrator_queue.put_nowait(item)
+        except queue.Full:
+            try:
+                self._narrator_queue.get_nowait()
+                with self._cv:
+                    if self._narration_pending > 0:
+                        self._narration_pending -= 1
+            except queue.Empty:
+                pass
+            try:
+                self._narrator_queue.put_nowait(item)
+            except queue.Full:
+                with self._cv:
+                    if self._narration_pending > 0:
+                        self._narration_pending -= 1
+
+    def _drain_narration_queue(self) -> None:
+        while True:
+            try:
+                self._narrator_queue.get_nowait()
+            except queue.Empty:
+                break
+
+    def _reset_narration_epoch(self) -> None:
+        """Advance narration epoch and drop queued stale beats (call under `self._cv`)."""
+        self._narration_epoch += 1
+        self._drain_narration_queue()
+        self._narration_pending = 0
+
+    def _narrator_worker(self) -> None:
+        while True:
+            item = self._narrator_queue.get()
+            if item is None:
+                return
+            epoch, kind, round_num, room_index, method_name, args_copy = item
+            with self._cv:
+                if epoch != self._narration_epoch:
+                    continue
+            text: str | None = None
+            try:
+                fn = getattr(self.narrator, method_name)
+                raw = fn(*args_copy)
+                if isinstance(raw, str) and raw.strip():
+                    text = raw
+            except Exception:
+                text = None
+            with self._cv:
+                if epoch != self._narration_epoch:
+                    continue
+                if text:
+                    source = str(
+                        getattr(self.narrator, "last_source", None)
+                        or getattr(self.narrator, "source", "offline")
+                        or "offline"
+                    )
+                    if source not in NARRATION_SOURCES:
+                        source = "offline"
+                    self._narration_seq += 1
+                    entry = make_narration_entry(
+                        self._narration_seq,
+                        kind,
+                        text,
+                        source=source,
+                        round=round_num,
+                        room_index=room_index,
+                    )
+                    if entry["text"]:
+                        self._narration.append(entry)
+                        if len(self._narration) > MAX_NARRATION_ENTRIES:
+                            del self._narration[: len(self._narration) - MAX_NARRATION_ENTRIES]
+                if self._narration_pending > 0:
+                    self._narration_pending -= 1
+
+    def _narrate_dungeon_beat(
+        self,
+        kind: str,
+        method_name: str,
+        payload: dict[str, Any],
+        ctx: dict[str, Any],
+        *,
+        round_num: int | None,
+        room_index: int | None,
+    ) -> None:
+        narrator_obj = self._session_narrator()
+        if narrator_obj is None:
+            return
+        try:
+            fn = getattr(narrator_obj, method_name)
+            text = fn(copy.deepcopy(payload), ctx)
+            if isinstance(text, str) and text.strip():
+                source = str(
+                    getattr(narrator_obj, "last_source", None)
+                    or getattr(narrator_obj, "source", "offline")
+                    or "offline"
+                )
+                if source not in NARRATION_SOURCES:
+                    source = "offline"
+                entry = make_narration_entry(
+                    1,
+                    kind,
+                    text,
+                    source=source,
+                    round=round_num,
+                    room_index=room_index,
+                )
+                if entry["text"]:
+                    self._record_narration(entry)
+        except Exception:
+            pass
 
     def _input(self, _prompt: str) -> str:
         with self._cv:
@@ -837,6 +1059,8 @@ class TabletopSession:
                     api_base=cfg.api_base,
                     api_key_env=cfg.api_key_env,
                     temperature=cfg.temperature,
+                    narrator=self._session_narrator(),
+                    narrator_callback=self._record_narration,
                 )
             except Exception as exc:  # surfaced to the browser, never a traceback
                 self._last_exc = exc
@@ -944,6 +1168,10 @@ class TabletopSession:
                     api_base=cfg.api_base,
                     api_key_env=cfg.api_key_env,
                     temperature=cfg.temperature,
+                    narrator=self._session_narrator(),
+                    narrator_callback=self._record_narration,
+                    room_index=r_idx,
+                    emit_finish=False,
                 )
                 if room_res.get("status") == "paused":
                     with self._cv:
@@ -1007,6 +1235,23 @@ class TabletopSession:
                     rests.append(rest_entry)
                     with self._cv:
                         self._last_rest_record = copy.deepcopy(rest_entry)
+                    viewer_side = "enemy" if str(cfg.play_as or "").strip().lower() == "dm" else "party"
+                    self._narrate_dungeon_beat(
+                        "rest",
+                        "narrate_short_rest",
+                        rest_entry,
+                        {
+                            "dungeon_name": str(compiled.get("name") or ""),
+                            "room_name": str(room.get("name") or f"Room {r_idx + 1}"),
+                            "next_room_name": str(next_room.get("name") or f"Room {r_idx + 2}"),
+                            "room_index": r_idx,
+                            "total_rooms": total_rooms,
+                            "pc_names": {str(pc["id"]): str(pc["name"]) for pc in compiled["party"]},
+                            "viewer_side": viewer_side,
+                        },
+                        round_num=None,
+                        room_index=r_idx,
+                    )
                     if not dungeon_mod._has_conscious_living_pc(party_carryover):
                         break
 
@@ -1049,6 +1294,43 @@ class TabletopSession:
             dungeon_mod.scrub_dungeon_trace(result)
             result["scorecard"] = dungeon_mod.score_dungeon(result, self.rules)
             result["digest"] = dungeon_mod.compute_dungeon_digest(result)
+            viewer_side = "enemy" if str(cfg.play_as or "").strip().lower() == "dm" else "party"
+            total_rounds = sum(int(r.get("rounds") or 0) for r in room_traces)
+            survivor_names = [
+                str(co["name"])
+                for co in party_carryover.values()
+                if bool(co.get("alive", False)) and int(co.get("hp", 0)) > 0
+            ]
+            fallen_names = [
+                str(co["name"])
+                for co in party_carryover.values()
+                if not (bool(co.get("alive", False)) and int(co.get("hp", 0)) > 0)
+            ]
+            last_room_idx = max(0, len(room_traces) - 1) if room_traces else 0
+            self._narrate_dungeon_beat(
+                "finish",
+                "narrate_finish",
+                {
+                    "winner": winner,
+                    "rounds": total_rounds,
+                    "rooms_cleared": rooms_cleared,
+                    "total_rooms": total_rooms,
+                    "kind": "dungeon_trace",
+                    "party_alive": len(survivor_names),
+                    "party_total": len(party_carryover),
+                    "survivor_names": survivor_names,
+                    "fallen_names": fallen_names,
+                },
+                {
+                    "scenario_name": str(compiled.get("name") or ""),
+                    "dungeon_name": str(compiled.get("name") or ""),
+                    "room_index": last_room_idx,
+                    "total_rooms": total_rooms,
+                    "viewer_side": viewer_side,
+                },
+                round_num=total_rounds,
+                room_index=last_room_idx,
+            )
         except KeyboardInterrupt:
             with self._cv:
                 self.status = "paused"
@@ -1195,13 +1477,14 @@ class TabletopSession:
             elif self.status != "ready":
                 raise ApiError(409, f"The session is {self.status}; it can't be started again.")
             mark = self._log_seq
+            narration_mark = self._narration_seq
             self.status = "running"
             self.pause_reason = None
             self.notice = None
             self._thread = threading.Thread(target=self._run, name="srd-web-session", daemon=True)
             self._thread.start()
             self._wait_quiet(wait_s)
-            return self.snapshot(since=mark)
+            return self.snapshot(since=mark, narration_since=narration_mark)
 
     def restart(self, wait_s: float = DEFAULT_WAIT_S) -> dict[str, Any]:
         """Start a fresh run of the current scenario or dungeon after finish/pause/error."""
@@ -1236,12 +1519,14 @@ class TabletopSession:
             self.checkpoint_written = False
             self._view = None
             self._menu = []
+            self._reset_narration_epoch()
             mark = self._log_seq
+            narration_mark = self._narration_seq
             self.status = "running"
             self._thread = threading.Thread(target=self._run, name="srd-web-session", daemon=True)
             self._thread.start()
             self._wait_quiet(wait_s)
-            return self.snapshot(since=mark)
+            return self.snapshot(since=mark, narration_since=narration_mark)
 
     def _wait_quiet(self, wait_s: float) -> None:
         deadline = time.monotonic() + max(0.0, wait_s)
@@ -1259,6 +1544,7 @@ class TabletopSession:
             if decision is not None and decision != self._decision_id:
                 raise ApiError(409, "That menu is out of date. Refresh and choose again.", decision=self._decision_id)
             mark = self._log_seq
+            narration_mark = self._narration_seq
             rej_mark = len(self._rejections)
             self._pending = line
             self.status = "running"
@@ -1270,7 +1556,7 @@ class TabletopSession:
             for entry in self._log:
                 if entry["seq"] > mark and entry["text"].strip().startswith(_REJECTED_PREFIX):
                     error = entry["text"].strip()[len(_REJECTED_PREFIX):].strip()
-            return self.snapshot(since=mark), error
+            return self.snapshot(since=mark, narration_since=narration_mark), error
 
     def launch_custom(
         self,
@@ -1336,7 +1622,9 @@ class TabletopSession:
             self.checkpoint_written = False
             self._view = None
             self._menu = []
+            self._reset_narration_epoch()
             mark = self._log_seq
+            narration_mark = self._narration_seq
             build_notice = self._write_build(compiled_spec)
             if build_notice:
                 self.notice = build_notice
@@ -1344,7 +1632,7 @@ class TabletopSession:
             self._thread = threading.Thread(target=self._run, name="srd-web-session", daemon=True)
             self._thread.start()
             self._wait_quiet(wait_s)
-            return self.snapshot(since=mark)
+            return self.snapshot(since=mark, narration_since=narration_mark)
 
     def edit_builder(self) -> tuple[dict[str, Any], dict[str, Any]]:
         """Return to the Custom Builder lobby pre-populated with the last launched payload."""
@@ -1382,9 +1670,11 @@ class TabletopSession:
             self._view = None
             self._menu = []
             self._party_entries = {}
+            self._reset_narration_epoch()
             mark = self._log_seq
+            narration_mark = self._narration_seq
             self.status = "builder"
-            return self.snapshot(since=mark), draft
+            return self.snapshot(since=mark, narration_since=narration_mark), draft
 
     def builder_draft(self) -> dict[str, Any] | None:
         with self._cv:
@@ -1413,12 +1703,13 @@ class TabletopSession:
             if self.status != "short_rest":
                 raise ApiError(409, f"Not waiting for a Short Rest (session is {self.status}).")
             mark = self._log_seq
+            narration_mark = self._narration_seq
             self._last_rest_record = None
             self._pending_rest = {"take_rest": bool(take_rest), "plan": copy.deepcopy(plan) if plan is not None else None}
             self.status = "running"
             self._cv.notify_all()
             self._wait_quiet(wait_s)
-            return self.snapshot(since=mark), copy.deepcopy(self._last_rest_record)
+            return self.snapshot(since=mark, narration_since=narration_mark), copy.deepcopy(self._last_rest_record)
 
     def current_menu(self) -> tuple[int, list[dict[str, Any]], dict[str, Any] | None]:
         with self._cv:
@@ -1426,9 +1717,10 @@ class TabletopSession:
                 raise ApiError(409, f"Not waiting for your input (session is {self.status}).")
             return self._decision_id, copy.deepcopy(self._menu), copy.deepcopy(self._view)
 
-    def snapshot(self, *, since: int = 0) -> dict[str, Any]:
+    def snapshot(self, *, since: int = 0, narration_since: int = 0) -> dict[str, Any]:
         with self._cv:
             lines = [e for e in self._log if e["seq"] > since][:MAX_LOG_PER_RESPONSE]
+            narration_entries = [e for e in self._narration if e["seq"] > narration_since][:MAX_NARRATION_PER_RESPONSE]
             result = None
             if self.transcript is not None:
                 sc = self.transcript.get("scorecard") or {}
@@ -1471,7 +1763,12 @@ class TabletopSession:
                     ),
                     "edit_builder": self.status in ("finished", "paused", "error")
                     and self._last_builder_payload is not None,
+                    "narrator": self.narrator is not None,
                 },
+                "dm_style": self.config.dm_style if self.narrator is not None else None,
+                "narration": copy.deepcopy(narration_entries),
+                "narration_next": narration_entries[-1]["seq"] if narration_entries else narration_since,
+                "narration_pending": bool(self._narration_pending > 0),
                 "decision": self._decision_id if live else None,
                 "view": copy.deepcopy(self._view),
                 "menu": copy.deepcopy(self._menu) if live else [],
@@ -1505,10 +1802,22 @@ class TabletopSession:
     def shutdown(self, timeout: float = 5.0) -> None:
         with self._cv:
             self._abort = True
+            self._reset_narration_epoch()
             self._cv.notify_all()
             thread = self._thread
+            narrator_thread = self._narrator_thread
         if thread is not None:
             thread.join(timeout)
+        if narrator_thread is not None:
+            try:
+                self._narrator_queue.put_nowait(None)
+            except queue.Full:
+                self._drain_narration_queue()
+                try:
+                    self._narrator_queue.put_nowait(None)
+                except queue.Full:
+                    pass
+            narrator_thread.join(min(2.0, timeout))
 
 
 # ---- action validation ---------------------------------------------------------
@@ -1800,7 +2109,13 @@ class _Handler(BaseHTTPRequestHandler):
                 if not raw.isdigit():
                     raise ApiError(400, "'since' must be a non-negative integer.")
                 since = int(raw)
-            self._json(200, session.snapshot(since=since))
+            narration_since = 0
+            if "narration_since" in query:
+                raw_n = query["narration_since"][0]
+                if not raw_n.isdigit():
+                    raise ApiError(400, "'narration_since' must be a non-negative integer.")
+                narration_since = int(raw_n)
+            self._json(200, session.snapshot(since=since, narration_since=narration_since))
             return
         if method == "GET" and path == "/api/trace":
             trace = session.trace()
@@ -2071,6 +2386,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--party-agent", default="heuristic-tactical", help="AI driver for non-human party seats.")
     p.add_argument("--enemy-agent", default="heuristic-tactical", help="AI driver for non-human enemy seats.")
     p.add_argument("--nl-driver", default=None, help="Optional LLM driver spec for natural-language orders.")
+    p.add_argument(
+        "--narrator",
+        dest="narrator",
+        default=None,
+        help="Optional AI DM / Narrator spec: 'offline' or a live LLM spec (anthropic:<model>, openai:<model>, xai:<model>, gemini:<model>, openai-compat:<model>, typesafe:<model>).",
+    )
+    p.add_argument(
+        "--dm-style",
+        dest="dm_style",
+        choices=list(DM_STYLES),
+        default="classic",
+        help="Narrator prose style preset: classic (default), terse, or cinematic.",
+    )
     p.add_argument("--api-base", default=None, help="Optional API base URL for live LLM seat or NL driver.")
     p.add_argument("--api-key-env", default=None, help="Environment variable holding the LLM API key.")
     p.add_argument("--temperature", type=float, default=0.0)
@@ -2109,6 +2437,18 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _check_gateway_narrator(spec: Any) -> None:
+    """In --gateway mode, refuse any narrator except absent (None) or 'offline'."""
+    if spec is None:
+        return
+    if isinstance(spec, str) and spec.strip().lower() == "offline":
+        return
+    raise ValueError(
+        "--narrator with a live LLM spec is not allowed with --gateway "
+        "(only absent or --narrator offline is allowed)."
+    )
+
+
 def config_from_args(args: argparse.Namespace) -> TabletopConfig:
     from srd2024.runtime.arena_bridge import _parse_scenario_arg
 
@@ -2144,6 +2484,7 @@ def config_from_args(args: argparse.Namespace) -> TabletopConfig:
         ):
             if value is not None:
                 raise ValueError(f"{flag} is not allowed with --gateway.")
+        _check_gateway_narrator(getattr(args, "narrator", None))
         check_gateway_spec(args.party_agent, "--party-agent")
         check_gateway_spec(args.enemy_agent, "--enemy-agent")
         for raw in args.seats or []:
@@ -2204,6 +2545,19 @@ def config_from_args(args: argparse.Namespace) -> TabletopConfig:
         gateway=gateway,
         public_origin=public_origin,
         trace_dir=Path(trace_dir_raw).expanduser() if trace_dir_raw is not None else None,
+        narrator_spec=getattr(args, "narrator", None),
+        dm_style=getattr(args, "dm_style", "classic"),
+    )
+
+
+def build_narrator(config: TabletopConfig) -> Any:
+    if config.gateway:
+        _check_gateway_narrator(config.narrator_spec)
+    return create_narrator(
+        config.narrator_spec,
+        style=config.dm_style,
+        api_base=config.api_base,
+        api_key_env=config.api_key_env,
     )
 
 
@@ -2276,6 +2630,7 @@ __all__ = [
     "TabletopSession",
     "WebHumanDriver",
     "action_to_line",
+    "build_narrator",
     "build_parser",
     "client_view",
     "config_from_args",
