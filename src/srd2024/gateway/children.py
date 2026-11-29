@@ -137,6 +137,8 @@ class ChildManager:
             cmd += ["--resume", str(save)]
         if cfg.builder:
             cmd += ["--builder"]
+        if cfg.narrator != "off":
+            cmd += ["--narrator", cfg.narrator]
         lim = cfg.limits
         return [sys.executable, "-m", "srd2024.gateway.launch_child", str(lim.child_mem_mb), str(lim.child_cpu_s),
                 str(lim.child_nofile), str(CHILD_FSIZE_MB), "--", *cmd]
