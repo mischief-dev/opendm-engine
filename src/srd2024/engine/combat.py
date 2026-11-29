@@ -2144,14 +2144,12 @@ def _resolve_single_weapon_attack(
     if hit:  # Shield (Reaction) can turn the hit into a miss (#33)
         # #158: expected damage from exactly what this hit would roll (dice, bonus, Sneak Attack) after defenses.
         hint_mod = int(attacker["ability_mods"].get(str(weapon.get("attack_ability") or "str"), 0))
-        hint_raw = max(
-            0.0,
-            _expected_dice(_weapon_damage_dice(weapon, two_handed))
-            + _weapon_damage_bonus(weapon, hint_mod, omit_positive_mod),
+        hint_dist = _damage_distribution(
+            _weapon_damage_dice(weapon, two_handed), _weapon_damage_bonus(weapon, hint_mod, omit_positive_mod)
         )
         if _sneak_attack_trigger(state, attacker, target, mode, props, w_range, use_sneak_attack, rules):
-            hint_raw += _expected_dice(_sneak_attack_dice(attacker))
-        exp_dmg = _expected_after_defenses(target, [(hint_raw, str(weapon.get("damage_type") or "bludgeoning"))], rules)
+            hint_dist = _add_distributions(hint_dist, _damage_distribution(_sneak_attack_dice(attacker)))
+        exp_dmg = _expected_after_defenses(target, [(hint_dist, str(weapon.get("damage_type") or "bludgeoning"))], rules)
         shielded_ac = _maybe_reactive_shield(
             state, target_id, attacker_id, d20, total_to_hit, target_ac, rules, tracker, expected_damage=exp_dmg
         )
@@ -2750,7 +2748,7 @@ def _resolve_monster_action(
         exp_dmg = _expected_after_defenses(
             target,
             [
-                (_expected_dice(p.get("dice") or "1"), str(p.get("type") or "bludgeoning"))
+                (_damage_distribution(p.get("dice") or "1"), str(p.get("type") or "bludgeoning"))
                 for p in _monster_parts_that_apply(list(action.get("damage_parts") or []), mode)
             ],
             rules,
@@ -3162,26 +3160,66 @@ def _expected_dice(expr: Any) -> float:
     return float(sum(sign * count * (sides + 1) / 2 for sign, count, sides in terms) + flat)
 
 
-def _expected_after_defenses(target: dict[str, Any], parts: list[tuple[float, str]], rules: RulesStore) -> float:
-    """Expected damage after immunity, resistance and vulnerability, per damage type, as `_apply_damage_parts`
-    applies them (#158): immune 0, resistant half, vulnerable double, both cancel."""
+def _damage_distribution(expr: Any, flat: int = 0) -> dict[int, float]:
+    """Exact distribution of `max(0, roll(expr) + flat)`, the amount one damage roll deals before defenses (#158).
+
+    The integer outcomes matter: resistance deals `amount // 2`, so the expectation has to be taken per outcome.
+    Anything unparsable is a certain 0.
+    """
+    try:
+        terms, expr_flat = parse_dice_expr(str(expr))
+    except (ValueError, TypeError):
+        return {0: 1.0}
+    dist: dict[int, float] = {int(expr_flat) + int(flat): 1.0}
+    for sign, count, sides in terms:
+        for _ in range(int(count)):
+            nxt: dict[int, float] = {}
+            for v, pv in dist.items():
+                for face in range(1, int(sides) + 1):
+                    k = v + sign * face
+                    nxt[k] = nxt.get(k, 0.0) + pv / sides
+            dist = nxt
+    out: dict[int, float] = {}
+    for v, pv in dist.items():
+        out[max(0, v)] = out.get(max(0, v), 0.0) + pv
+    return out
+
+
+def _add_distributions(a: dict[int, float], b: dict[int, float]) -> dict[int, float]:
+    """Distribution of the sum of two independent damage rolls (a weapon hit plus its Sneak Attack dice)."""
+    out: dict[int, float] = {}
+    for va, pa in a.items():
+        for vb, pb in b.items():
+            out[va + vb] = out.get(va + vb, 0.0) + pa * pb
+    return out
+
+
+def _expected_after_defenses(
+    target: dict[str, Any], parts: list[tuple[dict[str, float] | dict[int, float], str]], rules: RulesStore
+) -> float:
+    """Expected damage after immunity, resistance and vulnerability, as `_apply_damage_parts` applies them (#158).
+
+    `parts` are grouped exactly as the damage path groups them (one total per weapon hit including Sneak Attack, one
+    per monster or spell damage part), each as the distribution of its raw amount. Per part: immune 0, resistant
+    `amount // 2`, vulnerable `amount * 2`, both cancel.
+    """
     immunities = {strip_prefix(x) for x in (target.get("damage_immunities") or [])}
     resistances = {strip_prefix(x) for x in (target.get("damage_resistances") or [])}
     vulnerabilities = {strip_prefix(x) for x in (target.get("damage_vulnerabilities") or [])}
     resist_all = _has_modifier_flag(target, "resist_all_damage", rules)
     total = 0.0
-    for amount, dtype in parts:
+    for dist, dtype in parts:
         dt = strip_prefix(dtype or "bludgeoning")
-        amt = max(0.0, float(amount))
         if dt in immunities:
             continue
         is_res = resist_all or dt in resistances
         is_vuln = dt in vulnerabilities
         if is_res and not is_vuln:
-            amt /= 2
+            total += sum(pv * (int(v) // 2) for v, pv in dist.items())
         elif is_vuln and not is_res:
-            amt *= 2
-        total += amt
+            total += sum(pv * int(v) * 2 for v, pv in dist.items())
+        else:
+            total += sum(pv * int(v) for v, pv in dist.items())
     return total
 
 
@@ -4750,9 +4788,12 @@ def step(
                         t,
                         [
                             (
-                                max(0.0, _expected_dice(_spell_attack_part_dice(
-                                    d_idx, str(d["dice"]), spell_slug, spell_level, scaling, caster_level, upcast
-                                )) + (spell_mod if d.get("add_spell_mod") else 0)),
+                                _damage_distribution(
+                                    _spell_attack_part_dice(
+                                        d_idx, str(d["dice"]), spell_slug, spell_level, scaling, caster_level, upcast
+                                    ),
+                                    spell_mod if d.get("add_spell_mod") else 0,
+                                ),
                                 str(d.get("type") or "force"),
                             )
                             for d_idx, d in enumerate(dmg_list)

@@ -35,7 +35,6 @@ class TestConserveExpectedDamage(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.rules = RulesStore()
-        cls._starts: dict[str, dict[str, Any]] = {}
 
     def _start(self, sid: str, extra: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         scen = load_scenario(sid, self.rules)
@@ -109,7 +108,8 @@ class TestConserveExpectedDamage(unittest.TestCase):
         cases = [
             ("normal", {}, False, 5.5),                                     # Scimitar 1d6+2
             ("with advantage", {}, True, 8.0),                              # + the Advantage rider 1d4
-            ("slashing resistance", {"damage_resistances": ["slashing"]}, False, 2.75),
+            # Resistance deals amount // 2 per roll: E[(1d6+2) // 2] = 2.5, not 5.5 / 2 (CTO r1 MF1)
+            ("slashing resistance", {"damage_resistances": ["slashing"]}, False, 2.5),
             ("slashing immunity", {"damage_immunities": ["slashing"]}, False, 0.0),
             ("slashing vulnerability", {"damage_vulnerabilities": ["slashing"]}, False, 11.0),
         ]
@@ -126,6 +126,24 @@ class TestConserveExpectedDamage(unittest.TestCase):
                 self.assertEqual(len(hints), 1)
                 self.assertAlmostEqual(hints[0], want)
 
+    def test_resisted_scimitar_against_11_hp_skips_shield_under_conserve(self) -> None:
+        """Boundary: 25% of 11 HP is 2.75. A resisted Scimitar expects 2.5 (floor-half), so conserve keeps the slot;
+        unresisted (5.5) it casts."""
+        base = self._start("goblin-ambush")
+        for label, defenses, want_shield in (("resisted", {"damage_resistances": ["slashing"]}, False),
+                                             ("unresisted", {}, True)):
+            with self.subTest(label):
+                st = copy.deepcopy(base)
+                st["active_index"] = st["turn_order"].index("goblin-1")
+                self._adjacent(st, "goblin-1", "pc-talia")
+                st["combatants"]["pc-talia"].update(hp=11, hp_max=20, reaction_policy="conserve", **defenses)
+                self.assertEqual(st["combatants"]["pc-talia"]["spellcasting"]["slots"], {"1": 2}, "not the last slot")
+                r = step(st, {"type": "attack", "actor_id": "goblin-1", "action": "Scimitar", "target_ids": ["pc-talia"]},
+                         self.rules, roll_overrides=[9, 3, 3])
+                self.assertEqual(r["status"], "ok", r.get("error"))
+                cast = any(e["type"] == "spell_cast" and e.get("spell") == "shield" for e in r["events"])
+                self.assertEqual(cast, want_shield)
+
     # -- 3. spell attacks ---------------------------------------------------------------------------------------
 
     def test_spell_hints(self) -> None:
@@ -138,7 +156,7 @@ class TestConserveExpectedDamage(unittest.TestCase):
                                         "slot_level": 2, "target_ids": ["ghoul-1"]})
         with self.subTest("guiding bolt at L2"):
             self.assertEqual(hints, [17.5])
-        # Fire Bolt at L5 is 2d10 (11); against fire resistance, half.
+        # Fire Bolt at L5 is 2d10 (11); against fire resistance, E[2d10 // 2] = 5.25.
         st_fb = copy.deepcopy(st)
         st_fb["active_index"] = st_fb["turn_order"].index("pc-lyra")
         self._adjacent(st_fb, "pc-lyra", "ghoul-1")
@@ -146,7 +164,8 @@ class TestConserveExpectedDamage(unittest.TestCase):
         hints = self._hint_step(st_fb, {"type": "cast_spell", "actor_id": "pc-lyra", "spell": "fire-bolt",
                                         "target_ids": ["ghoul-1"]})
         with self.subTest("fire bolt vs fire resistance"):
-            self.assertEqual(hints, [5.5])
+            self.assertEqual(len(hints), 1)
+            self.assertAlmostEqual(hints[0], 5.25)
 
     def test_eldritch_blast_hint_is_per_beam(self) -> None:
         spec = build_pc_preset("warlock", 5, self.rules)
