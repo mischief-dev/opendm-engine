@@ -38,7 +38,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from .contracts import TILE_FT, MapSnapshot, ObjectView, Tile, TokenView, VisibilityDelta, tile_id
+from .contracts import TILE_FT, MapSnapshot, ObjectView, PartyTokenView, Tile, TokenView, VisibilityDelta, tile_id
+from .contracts import hp_band as _contract_hp_band
 from .module import engine_terrain, room_cells
 
 TABLE_VIEWER = "table"
@@ -149,22 +150,12 @@ def _int_or_none(v: Any) -> int | None:
 
 
 def hp_band(hp: Any, hp_max: Any) -> str:
-    """unhurt / hurt / bloodied (at or below half) / down (0 HP)."""
-    try:
-        h = int(hp)
-    except (TypeError, ValueError):
+    """`contracts.hp_band` that tolerates missing or malformed numbers (unhurt then)."""
+    h = _int_or_none(hp)
+    if h is None:
         return "unhurt"
-    try:
-        m = int(hp_max)
-    except (TypeError, ValueError):
-        m = h
-    if h <= 0:
-        return "down"
-    if m <= 0 or h >= m:
-        return "unhurt"
-    if 2 * h <= m:
-        return "bloodied"
-    return "hurt"
+    m = _int_or_none(hp_max)
+    return _contract_hp_band(h, h if m is None else m)
 
 
 def _cell_sort(c: Cell) -> tuple[int, int]:
@@ -347,9 +338,14 @@ class VisibilityService:
             "room_id": self._room.get(c),
         }
 
-    def _token_view(self, tok: dict[str, Any]) -> TokenView:
-        side = tok.get("side") if tok.get("side") in _SIDES else "neutral"
+    def _token_view(self, tok: dict[str, Any]) -> TokenView | PartyTokenView:
+        """Every token carries `hp_band`. Only party tokens (side "party", or a party id)
+        carry `hp` and `hp_max`; enemy and neutral tokens never carry a numeric field
+        (`contracts.TOKEN_NUMERIC_FIELDS`)."""
         tid = str(tok.get("id"))
+        side = tok.get("side") if tok.get("side") in _SIDES else "neutral"
+        if tid in self.party_ids:
+            side = "party"
         view: dict[str, Any] = {
             "id": tid,
             "pos": {"x": int(tok["pos"]["x"]), "y": int(tok["pos"]["y"])},
@@ -358,13 +354,14 @@ class VisibilityService:
         }
         if tok.get("name") is not None:
             view["name"] = str(tok["name"])
-        if side == "party" or tid in self.party_ids:
-            for key in ("hp", "hp_max"):
-                n = _int_or_none(tok.get(key))
-                if n is not None:
-                    view[key] = n
-        else:
-            view["hp_band"] = hp_band(tok.get("hp"), tok.get("hp_max"))
+        view["hp_band"] = hp_band(tok.get("hp"), tok.get("hp_max"))
+        if side == "party":
+            hp = _int_or_none(tok.get("hp"))
+            hp_max = _int_or_none(tok.get("hp_max"))
+            if hp is None:
+                hp = hp_max if hp_max is not None else 0
+            view["hp"] = hp
+            view["hp_max"] = hp_max if hp_max is not None else hp
         view["conditions"] = sorted({str(c) for c in tok.get("conditions") or []})
         return view  # type: ignore[return-value]
 
