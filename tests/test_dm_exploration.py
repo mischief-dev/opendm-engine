@@ -228,10 +228,11 @@ class GoldenTraceTests(_Base):
         f = self.trace["final"]
         self.assertEqual(f["mode"], "ended")
         self.assertEqual(f["resolution"], {"resolution_id": "wren-handed-over", "outcome": "choice"})
-        kinds = [s["intent"]["type"] for s in self.trace["steps"]]
+        kinds = [s["intent"]["type"] for s in self.trace["steps"] if s["kind"] == "intent"]
+        self.assertEqual([s["emit"]["hook"] for s in self.trace["steps"] if s["kind"] == "dm_hook"], ["choice_prompt"])
         for k in ("move", "interact", "talk", "choose", "attack", "end_turn"):
             self.assertIn(k, kinds)
-        talk = next(s["intent"] for s in self.trace["steps"] if s["intent"]["type"] == "talk")
+        talk = next(s["intent"] for s in self.trace["steps"] if s["kind"] == "intent" and s["intent"]["type"] == "talk")
         self.assertEqual(talk["text"], "Who chained you here, and why?")
 
     def test_replay_detects_tampering(self):
@@ -308,6 +309,9 @@ class GoldenTraceTests(_Base):
                 blob = json.dumps(payload)
                 for txt in story + list(secret_text.values()):
                     self.assertNotIn(txt, blob, who)
+                self.assertNotIn('"dc"', blob, who)
+                self.assertNotIn('"object_hp"', blob, who)
+                self.assertNotIn('"result_dm"', blob, who)
                 for oid in hidden_objects:
                     self.assertNotIn(f'"{oid}"', blob, who)
                 for sid in secret_text:
@@ -335,11 +339,11 @@ class GoldenTraceTests(_Base):
     def test_narrator_setting_cannot_change_state(self):
         """The engine never reads narration: any narrator mode gives the same digest."""
         digests = set()
-        for narrator in ("off", "template", "gemini"):
+        for narrator in ("off", "offline", "broker"):
             s = ex.new_session(self.module, self.trace["party"], self.trace["seed"], self.rules)
             lines = []
             for st in self.trace["steps"]:
-                res = ex.step_exploration(s, st["intent"], self.rules)
+                res = ex.step_exploration(s, st["intent"], self.rules) if st["kind"] == "intent" else ex.emit_dm_hook(s, st["emit"])
                 if narrator != "off":  # a narrator reads hooks and writes text, which nothing feeds back
                     for h in res["hooks"]:
                         lines.append(f"[{narrator}] {h['hook']} @ {h['event_id']}")
@@ -349,11 +353,214 @@ class GoldenTraceTests(_Base):
         self.assertEqual(len(digests), 1)
 
 
+class FixRound1Tests(_Base):
+    """CTO I1 review round 1: MF1, MF3, MF4, MF6 and player-safe errors."""
+
+    def _to_combat(self, module=None):
+        s = ex.new_session(module or self.module, copy.deepcopy(PARTY), 7, self.rules)
+        for intent in (
+            {"type": "move", "actor_id": "bram", "to": {"x": 20, "y": 30}},
+            {"type": "wait", "actor_id": "talia"},
+            {"type": "wait", "actor_id": "aldric"},
+            {"type": "interact", "actor_id": "bram", "object": {"actor_id": "bram", "object_id": "door-guard", "action": "open"}},
+            {"type": "wait", "actor_id": "talia"},
+            {"type": "wait", "actor_id": "aldric"},
+            {"type": "move", "actor_id": "bram", "to": {"x": 30, "y": 30}},
+        ):
+            s = self.ok(s, intent)["state"]
+        self.assertEqual(s["mode"], "combat")
+        return s
+
+    def test_choice_prompt_comes_only_from_the_dm(self):
+        s = self.new()
+        self.bad(s, {"type": "choose", "actor_id": "bram", "choice_id": "wren-fate", "option_id": "free"})
+        good = ex.choice_prompt_emit(self.module, "wren-fate")
+        for bad in (
+            {**good, "payload": {**good["payload"], "choice_id": "made-up"}},
+            {**good, "payload": {**good["payload"], "options": good["payload"]["options"][:2]}},
+            {**good, "payload": {**good["payload"], "options": [{"id": "free", "label": "Kill everyone"}] + good["payload"]["options"][1:]}},
+            {**good, "scope": "dm"},
+        ):
+            r = ex.emit_dm_hook(s, bad)
+            self.assertEqual(r["status"], "invalid_intent", bad)
+            self.assertIsNone(r["state"]["open_choice"])
+        r = ex.emit_dm_hook(s, good)
+        self.assertEqual(r["status"], "ok")
+        s2 = r["state"]
+        view = ex.player_view(s2, "talia")
+        self.assertEqual(view["open_choice"]["choice_id"], "wren-fate")
+        res = self.ok(s2, {"type": "choose", "actor_id": "bram", "choice_id": "wren-fate", "option_id": "free"})
+        self.assertEqual(res["mode"], "ended")
+        self.assertEqual(ex.emit_dm_hook(res["state"], good)["status"], "invalid_intent")
+
+    def test_engine_never_emits_choice_prompt(self):
+        trace = ex.play_fixture_script(self.rules)
+        s = ex.new_session(self.module, trace["party"], trace["seed"], self.rules)
+        self.assertNotIn("choice_prompt", [h["hook"] for h in s["hooks"]])
+        for st in trace["steps"]:
+            if st["kind"] == "intent":
+                res = ex.step_exploration(s, st["intent"], self.rules)
+                self.assertNotIn("choice_prompt", [h["hook"] for h in res["hooks"]])
+            else:
+                res = ex.emit_dm_hook(s, st["emit"])
+            s = res["state"]
+
+    def test_secret_fallback_at_the_choice_without_chest_or_talk(self):
+        s = self.new()
+        r = ex.emit_dm_hook(s, ex.choice_prompt_emit(self.module, "wren-fate"))
+        reveals = [h for h in r["hooks"] if h["hook"] == "secret_revealed"]
+        self.assertEqual(sorted(h["payload"]["secret_id"] for h in reveals), ["ledger-debt", "wren-confession"])
+        self.assertTrue(all(h["payload"]["source"] == "scene" and h["scope"] == "party" for h in reveals))
+        for p in PARTY:
+            self.assertEqual(ex.player_view(r["state"], p["seat_id"])["known_secrets"], ["ledger-debt", "wren-confession"])
+        res = self.ok(r["state"], {"type": "choose", "actor_id": "bram", "choice_id": "wren-fate", "option_id": "leave"})
+        self.assertNotIn("secret_revealed", [h["hook"] for h in res["hooks"]])
+
+    def test_enter_room_fallback_never_double_fires(self):
+        mod = copy.deepcopy(self.module)
+        sec = next(x for x in mod["secrets"] if x["id"] == "ledger-debt")
+        sec["fallback"] = {"trigger": "enter_room", "room": "gatehouse"}
+        s = ex.new_session(mod, copy.deepcopy(PARTY), 7, self.rules)
+        start = [h for h in s["hooks"] if h["hook"] == "secret_revealed"]
+        self.assertEqual([(h["payload"]["secret_id"], h["payload"]["source"]) for h in start], [("ledger-debt", "scene")])
+        s = self.ok(s, {"type": "move", "actor_id": "bram", "to": {"x": 15, "y": 30}})["state"]  # still in the gatehouse
+        self.assertEqual(sum(h["hook"] == "secret_revealed" for h in s["hooks"]), 1)
+        r = ex.emit_dm_hook(s, ex.choice_prompt_emit(mod, "wren-fate"))
+        self.assertEqual([h["payload"]["secret_id"] for h in r["hooks"] if h["hook"] == "secret_revealed"], ["wren-confession"])
+
+    def test_endings_and_on_victory(self):
+        mod = copy.deepcopy(self.module)
+        mod["endings"]["on_defeat"] = "party-fell"
+        s = self._to_combat(mod)
+        won = copy.deepcopy(s)
+        for g in ("goblin-a", "goblin-b"):
+            c = won["combat"]["state"]["combatants"][g]
+            c["hp"], c["alive"] = 0, False
+        res = self.ok(won, {"type": "end_turn", "actor_id": ex.active_actor(won)})
+        self.assertEqual(res["mode"], "exploration")  # no on_victory: keep exploring
+        mod["encounters"][0]["on_victory"] = "wren-freed"
+        s = self._to_combat(mod)
+        won = copy.deepcopy(s)
+        for g in ("goblin-a", "goblin-b"):
+            c = won["combat"]["state"]["combatants"][g]
+            c["hp"], c["alive"] = 0, False
+        st = self.ok(won, {"type": "end_turn", "actor_id": ex.active_actor(won)})["state"]
+        self.assertEqual(st["mode"], "ended")
+        self.assertEqual(st["resolution"], {"resolution_id": "wren-freed", "outcome": "choice"})
+
+    def test_last_pc_dropping_keeps_combat_running_for_death_saves(self):
+        """CTO MF1: all PCs at 0 HP is not the end; the engine keeps the fight for death saves."""
+        s = self._to_combat()
+        for seat in s["party"]:
+            seat["seat"], seat["policy"] = "ai", "heuristic"
+        cs = s["combat"]["state"]
+        for cid, c in cs["combatants"].items():
+            if c["side"] == "party":
+                c["hp"] = 1
+                for r in (c.get("class_resources") or {}).values():
+                    r["remaining"] = 0  # no Second Wind / Lay on Hands to climb back
+                if isinstance(c.get("spellcasting"), dict):
+                    c["spellcasting"]["slots"] = {k: 0 for k in c["spellcasting"].get("slots") or {}}
+            else:
+                c["hp"] = c["hp_max"] = 200  # goblins outlast the party
+        party = [c for c in cs["combatants"] if cs["combatants"][c]["side"] == "party"]
+        s["combat"]["max_rounds"] = 20  # let the engine, not our timeout, end it
+
+        def conscious(st):
+            cc = st["combat"]["state"]["combatants"]
+            return [p for p in party if cc[p]["alive"] and cc[p]["hp"] > 0]
+
+        dropped = None
+        for _ in range(400):
+            before = s
+            run = ai_players.run_ai_turns(s, self.rules, max_steps=1)
+            self.assertEqual(run["steps"], 1)
+            s = run["state"]
+            if conscious(before) and s["mode"] == "combat" and not conscious(s):
+                dropped = (before, run["results"][0], s)
+                break
+        self.assertIsNotNone(dropped, "no goblin hit dropped the last PC")
+        before, res, s = dropped
+        attacker = ex.active_actor(before)
+        self.assertEqual(s["combat"]["state"]["combatants"][attacker]["side"], "enemy")
+        self.assertEqual(s["mode"], "combat")
+        self.assertIsNone(s["resolution"])
+        self.assertNotIn("resolution", [h["hook"] for h in res["hooks"]])
+        self.assertEqual(s["combat"]["state"]["status"], "active")
+        self.assertEqual(ex.active_actor(s), attacker)  # the attacker's turn isn't cut short
+        events: list = []
+        run = ai_players.run_ai_turns(s, self.rules, max_steps=400)
+        events = run["events"]
+        self.assertIn("death_save", [e["type"] for e in events])
+        for e in events:
+            if e["type"] == "death_save":
+                self.assertIn(e["actor_id"], party)
+        end = run["state"]
+        if end["mode"] == "ended":
+            reason = [h for h in run["hooks"] if h["hook"] == "resolution"][-1]["payload"]["summary_facts"]["reason"]
+            if reason == "party_down":  # only the engine's own encounter_ended ends it this way
+                self.assertIn("encounter_ended", [e["type"] for e in events])
+            else:  # stable PCs at 0 HP and goblins that don't finish them: the round timeout
+                self.assertEqual(reason, "max_rounds")
+            self.assertEqual(end["resolution"], {"resolution_id": self.module["endings"]["on_defeat"], "outcome": "defeat"})
+        else:  # a PC stabilized or rose; the session goes on
+            self.assertIn(end["mode"], ("combat", "exploration"))
+
+    def test_refusal_errors_name_no_one(self):
+        s = self._to_combat()
+        names = [c["id"] for c in self.module["cast"]] + [c["name"] for c in self.module["cast"]] + [o["id"] for o in self.module["objects"]]
+        active = ex.active_actor(s)
+        other = next(p for p in ("bram", "talia", "aldric") if p != active)
+        res = self.bad(s, {"type": "end_turn", "actor_id": other})
+        self.assertEqual(res["error"], "It isn't your turn.")
+        res = self.bad(s, {"type": "attack", "actor_id": active, "target_id": "goblin-a", "weapon": "no-such-weapon"})
+        for n in names:
+            self.assertNotIn(n, res["error"])
+        e = self.new()
+        self.assertEqual(self.bad(e, {"type": "wait", "actor_id": "talia"})["error"], "It isn't your turn.")
+
+    def test_lever_link_reaches_players_only_through_sight(self):
+        trace = ex.play_fixture_script(self.rules)
+        s = ex.new_session(self.module, trace["party"], trace["seed"], self.rules)
+        found = False
+        for st in trace["steps"]:
+            res = ex.step_exploration(s, st["intent"], self.rules) if st["kind"] == "intent" else ex.emit_dm_hook(s, st["emit"])
+            s = res["state"]
+            pulled = any(
+                e["type"] == "object_result" and e["data"]["result"]["object_id"] == "lever-01" and e["data"]["result"]["success"]
+                for e in res["events"]
+            )
+            if not pulled:
+                continue
+            found = True
+            vis = ex._vis_of(s)
+            door = next(o for o in self.module["objects"] if o["id"] == "vault-door")["pos"]
+            party_hooks = [h for h in res["hooks"] if h["scope"] == "party"]
+            self.assertNotIn("vault-door", json.dumps(party_hooks))
+            dm_copy = [h for h in res["hooks"] if h["hook"] == "object_used" and h["scope"] == "dm"]
+            self.assertEqual(dm_copy[0]["payload"]["result_dm"]["linked_effects"][0]["object_id"], "vault-door")
+            for p in s["party"]:
+                sees = vis.can_see(p["id"], door)
+                view = ex.player_view(s, p["id"])
+                blob = json.dumps({"view": view, "delta": res["deltas"].get(p["id"])})
+                known = [o for o in view["map"]["objects"] if o["id"] == "vault-door"]
+                if not sees:
+                    self.assertTrue(all(o["state"] == "barred" for o in known), p["id"])
+                    self.assertNotIn('"locked"', blob)
+        self.assertTrue(found)
+
+
 class AIPlayerTests(_Base):
     def test_ai_party_plays_to_a_resolution(self):
         party = [dict(p, seat="ai") for p in PARTY]
         s = self.new(party=party, seed=3)
-        run = ai_players.run_ai_turns(s, self.rules, max_steps=600)
+        run = ai_players.run_ai_turns(s, self.rules, max_steps=200)
+        self.assertEqual(run["stopped"], "max_steps")  # no DM: nobody prompts the choice
+        s = run["state"]
+        self.assertIn("vault", s["rooms_visited"])
+        self.assertIsNone(s["open_choice"])
+        s = ex.emit_dm_hook(s, ex.choice_prompt_emit(self.module, "wren-fate"))["state"]
+        run = ai_players.run_ai_turns(s, self.rules, max_steps=50)
         self.assertEqual(run["stopped"], "ended")
         self.assertEqual(run["state"]["resolution"]["outcome"], "choice")
 
