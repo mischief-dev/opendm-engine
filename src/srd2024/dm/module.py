@@ -60,6 +60,7 @@ REUSE = ("unlimited", "once")  # or a positive int (N uses)
 CAST_SIDES = ("enemy", "neutral", "ally")
 TRIGGERS = ("enter_room", "object", "talk", "manual")
 OUTCOMES = ("victory", "defeat", "retreat", "choice", "other")
+SECRET_FALLBACKS = ("enter_room", "choice")  # reveal to the party on entering the room, or when the choice opens
 MAX_PARTY_LIMIT = 6
 ID_MAX = 64
 TEXT_MAX = 4000
@@ -319,6 +320,14 @@ def _validate(raw: dict[str, Any], p: list[str]) -> None:  # noqa: C901 - a flat
                 ok = False
         if not ok:
             continue
+        if bounds is None:
+            continue  # can't place a room without valid bounds; never rasterize unbounded rects
+        for i, (x1, y1, x2, y2) in enumerate(area):
+            if not (in_bounds((x1, y1)) and in_bounds((x2, y2))):
+                p.append(f"rooms.{rid}.area[{i}] is outside map.bounds")
+                ok = False
+        if not ok:
+            continue
         for c in room_cells(room):
             if not in_bounds(c):
                 p.append(f"rooms.{rid} cell {c} is outside map.bounds")
@@ -499,38 +508,8 @@ def _validate(raw: dict[str, Any], p: list[str]) -> None:  # noqa: C901 - a flat
             if mode == "damage" and act.get("on_break") in state_ids:
                 for s in frm:
                     edges.setdefault(s, set()).add(act["on_break"])
-        # Reachability: every state an action can move to must be reachable from start.
-        start = obj.get("start_state")
-        if start in state_ids:
-            seen = _Set({start})
-            todo = [start]
-            while todo:
-                cur = todo.pop()
-                for nxt in edges.get(cur, ()):
-                    if nxt not in seen:
-                        seen.add(nxt)
-                        todo.append(nxt)
-            # Linked effects can also move the object: count them as edges from any state.
-            for other in objects.values():
-                for act in other.get("actions") or []:
-                    for branch in ("on_success", "on_failure"):
-                        for link in ((act.get(branch) or {}).get("links") or []) if isinstance(act, dict) else []:
-                            if isinstance(link, dict) and link.get("object_id") == oid:
-                                srcs = link.get("from_states") or list(seen)
-                                if any(s in seen for s in srcs):
-                                    seen.add(link.get("set_state"))
-            # Re-close over edges after links.
-            todo = list(seen)
-            while todo:
-                cur = todo.pop()
-                for nxt in edges.get(cur, ()):
-                    if nxt not in seen:
-                        seen.add(nxt)
-                        todo.append(nxt)
-            for act in actions:
-                if isinstance(act, dict) and isinstance(act.get("from_states"), list):
-                    if not any(s in seen for s in act["from_states"]):
-                        p.append(f"{where}.actions.{act.get('id')} can never run: no from_state is reachable from {start!r}")
+
+    runnable = _reachability(objects, p)
 
     # Cast and encounters --------------------------------------------------------
     for cid, c in cast.items():
@@ -608,6 +587,67 @@ def _validate(raw: dict[str, Any], p: list[str]) -> None:  # noqa: C901 - a flat
             p.append(f"resolutions.{rid}.outcome must be one of {OUTCOMES}")
         text_ok(res.get("text"), f"resolutions.{rid}.text")
 
+    # Secrets: critical ones need two reveal paths and a fallback (MF3) ----------------
+    paths: dict[str, int] = {}
+    for oid, obj in objects.items():
+        for act in obj.get("actions") or []:
+            if not isinstance(act, dict) or (oid, act.get("id")) not in runnable:
+                continue
+            for branch in ("on_success", "on_failure"):
+                out = act.get(branch)
+                for sid in (out.get("reveal_secrets") if isinstance(out, dict) else None) or []:
+                    if isinstance(sid, str):
+                        paths[sid] = paths.get(sid, 0) + 1
+    for c in cast.values():
+        for sid in c.get("talk_reveals") or []:
+            if isinstance(sid, str):
+                paths[sid] = paths.get(sid, 0) + 1
+    for sid, sec in secrets.items():
+        where = f"secrets.{sid}"
+        if not isinstance(sec.get("critical", False), bool):
+            p.append(f"{where}.critical must be true or false")
+        fb = sec.get("fallback")
+        if fb is not None:
+            if not isinstance(fb, dict) or fb.get("trigger") not in SECRET_FALLBACKS:
+                p.append(f"{where}.fallback.trigger must be one of {SECRET_FALLBACKS}")
+            elif fb["trigger"] == "enter_room" and fb.get("room") not in rooms:
+                p.append(f"{where}.fallback.room is not a room")
+            elif fb["trigger"] == "choice" and fb.get("choice") not in choices:
+                p.append(f"{where}.fallback.choice is not a choice")
+        if sec.get("critical") is True:
+            if paths.get(sid, 0) < 2:
+                p.append(f"{where} is critical but has {paths.get(sid, 0)} reveal path(s); it needs at least 2")
+            if fb is None:
+                p.append(f"{where} is critical but has no fallback")
+
+    # Endings: every resolution is reachable from something (MF4) ------------------
+    endings = raw.get("endings")
+    referenced: set[str] = set()
+    if not isinstance(endings, dict):
+        p.append("endings must be an object with on_retreat and on_defeat")
+    else:
+        for key, outcome in (("on_retreat", "retreat"), ("on_defeat", "defeat")):
+            rid = endings.get(key)
+            if rid not in resolutions:
+                p.append(f"endings.{key} must name a resolution")
+            else:
+                referenced.add(rid)
+                if resolutions[rid].get("outcome") != outcome:
+                    p.append(f"endings.{key} must name a resolution with outcome {outcome!r}")
+        for key in endings:
+            if key not in ("on_retreat", "on_defeat"):
+                p.append(f"endings.{key} is not a known ending")
+    for ch in choices.values():
+        for opt in ch.get("options") or []:
+            if isinstance(opt, dict) and isinstance(opt.get("resolution"), str):
+                referenced.add(opt["resolution"])
+    for enc in encounters.values():
+        if isinstance(enc.get("on_victory"), str):
+            referenced.add(enc["on_victory"])
+    for rid in resolutions:
+        if rid not in referenced:
+            p.append(f"resolutions.{rid} is never used (no choice option, encounter or ending names it)")
+
     # Prefabs and start -----------------------------------------------------------
     for pid, pf in prefabs.items():
         text_ok(pf.get("name"), f"prefabs.{pid}.name", required=True)
@@ -630,6 +670,59 @@ def _validate(raw: dict[str, Any], p: list[str]) -> None:  # noqa: C901 - a flat
                     if pt in seen_spots:
                         p.append(f"start.positions[{k}] repeats {pt}")
                     seen_spots.add(pt)
+
+
+def _reachability(objects: dict[str, dict[str, Any]], p: list[str]) -> set[tuple[str, str]]:
+    """Fixed point over every object's states (MF2). A state is reachable if it is the
+    start state, the result of a runnable action of that object, or the result of a link
+    fired by a runnable action of another object. Returns the runnable (object, action) pairs
+    and reports every action that can never run."""
+    reach: dict[str, _Set] = {}
+    for oid, obj in objects.items():
+        st = obj.get("start_state")
+        reach[oid] = _Set({st} if isinstance(st, str) else set())
+    runnable: set[tuple[str, str]] = set()
+    changed = True
+    while changed:
+        changed = False
+
+        def add(oid: str, state: Any) -> None:
+            nonlocal changed
+            if isinstance(state, str) and oid in reach and state not in reach[oid]:
+                reach[oid].add(state)
+                changed = True
+
+        for oid, obj in objects.items():
+            for act in obj.get("actions") or []:
+                if not isinstance(act, dict) or not isinstance(act.get("id"), str):
+                    continue
+                frm = act.get("from_states")
+                if not isinstance(frm, list) or not any(s in reach[oid] for s in frm):
+                    continue
+                runnable.add((oid, act["id"]))
+                if act.get("resolve") == "damage":
+                    add(oid, act.get("on_break"))
+                for branch in ("on_success", "on_failure"):
+                    out = act.get(branch)
+                    if not isinstance(out, dict):
+                        continue
+                    add(oid, out.get("set_state"))
+                    links = out.get("links")
+                    for link in links if isinstance(links, list) else []:
+                        if not isinstance(link, dict):
+                            continue
+                        tgt = link.get("object_id")
+                        if not isinstance(tgt, str) or tgt not in reach:
+                            continue
+                        srcs = link.get("from_states")
+                        if srcs is None or (isinstance(srcs, list) and any(x in reach[tgt] for x in srcs)):
+                            add(tgt, link.get("set_state"))
+    for oid, obj in objects.items():
+        for act in obj.get("actions") or []:
+            if isinstance(act, dict) and isinstance(act.get("id"), str) and (oid, act["id"]) not in runnable:
+                if isinstance(act.get("from_states"), list):
+                    p.append(f"objects.{oid}.actions.{act['id']} can never run: no from_state is reachable")
+    return runnable
 
 
 def load_module(source: str | Path | dict[str, Any]) -> dict[str, Any]:

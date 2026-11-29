@@ -608,7 +608,8 @@
        "toll-ledger"
       ],
       "reveal_secrets": [
-       "ledger-debt"
+       "ledger-debt",
+       "wren-confession"
       ]
      }
     }
@@ -633,11 +634,21 @@
  "secrets": [
   {
    "id": "ledger-debt",
-   "text": "The lamplighters' guild has been paying the marsh smugglers to keep the road lamps dark on chosen nights."
+   "text": "The lamplighters' guild has been paying the marsh smugglers to keep the road lamps dark on chosen nights.",
+   "critical": true,
+   "fallback": {
+    "trigger": "choice",
+    "choice": "wren-fate"
+   }
   },
   {
    "id": "wren-confession",
-   "text": "Wren lit the false lamps that drew the last caravan into the mire, and the goblins took her for it."
+   "text": "Wren lit the false lamps that drew the last caravan into the mire, and the goblins took her for it.",
+   "critical": true,
+   "fallback": {
+    "trigger": "choice",
+    "choice": "wren-fate"
+   }
   }
  ],
  "cast": [
@@ -675,7 +686,8 @@
    },
    "story": "A wiry lamplighter in a soot-black coat, chained to the wall. Frightened, guilty, quick to bargain.",
    "talk_reveals": [
-    "wren-confession"
+    "wren-confession",
+    "ledger-debt"
    ]
   }
  ],
@@ -955,5 +967,9 @@
     "y": 35
    }
   ]
+ },
+ "endings": {
+  "on_retreat": "retreated",
+  "on_defeat": "party-fell"
  }
 }
