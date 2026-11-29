@@ -23,6 +23,7 @@
 .tt-item.cat-attack{border-left:4px solid var(--mon)}
 .tt-item.cat-spell{border-left:4px solid var(--spell)}
 .tt-item.cat-move{border-left:4px solid var(--primary)}
+.tt-item.tt-targeted{background:var(--primary-soft);border-color:var(--primary)}
 .tt-move,.tt-say,.tt-nl{margin-top:12px}
 .tt-num{width:6em;min-height:36px;padding:0 8px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--surface);color:var(--text)}
 .tt-text{flex:1 1 240px;min-width:0;min-height:40px;padding:0 10px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--surface);color:var(--text)}
