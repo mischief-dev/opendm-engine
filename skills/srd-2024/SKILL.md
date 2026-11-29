@@ -278,6 +278,14 @@ Stage 4 extends the 5e 2024 (SRD 5.2) pack with interactive human-in-the-loop ta
 
 ---
 
+## AI DM: contracts and module format (I1, in progress)
+
+The AI DM work (#219) adds a non-combat layer around the combat engine in `src/srd2024/dm/`. It is engine-only today, with no CLI or web entry point yet.
+
+- **Contracts:** `srd2024.dm.contracts` holds the frozen shapes. They include the hook vocabulary (`scene_enter`, `encounter_start`, `secret_revealed`, `object_used`, `arc_stage_changed`, `choice_prompt`, `resolution`, `retreat`, `party_status`), exploration intents (`move`, `talk`, `interact`, `scout`, `choose`, `retreat`, `wait`), `ObjectIntent`, `ObjectResult` and `ObjectRejection` (reason codes), `VisibilityDelta`, `MapSnapshot`, `PlayerView`, `TableView`, `DMView`, and `NarrationRequest` and `NarrationLine`. The long form is `docs/dm/CONTRACTS.md`.
+- **Modules:** `srd2024.dm.module.load_module(path|dict)` validates a `srd2024.dm.module/1` document and raises `ModuleError` listing every problem. `validate_module` returns the list and never raises. The original test module is `load_fixture()` ("The Lamplighter's Vault").
+- **Rules for agents:** the engine resolves everything, and the DM layer only narrates. Hook payloads carry ids, never story or secret text. Never put a module's `story`, `secrets[].text`, `hook`, object `contents` or links, or any hidden object, tile or token into a player-facing payload.
+
 ## Attribution (CC-BY-4.0)
 
 When quoting or summarizing rules from this pack, include this notice:
