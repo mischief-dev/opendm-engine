@@ -13,20 +13,25 @@ launch with a named error (E_*) and a hint. Nothing starts half-hardened.
 Steps, in order:
 1. Must start as root (E_NOT_ROOT). The Sprites docs don't say which user a service runs as, so the service runs
    the launcher through `sudo -n`; if that still doesn't give root, we stop.
-2. Re-exec inside a private mount namespace (`unshare --mount --propagation private`) (E_NO_MOUNT_NS).
-3. Root-side checks: app code matches the install manifest, root-owned and not writable by anyone else
-   (E_CODE_TAMPERED, E_CODE_PERMS); config is root:srdgw 0640, provider.auth "none", no key fields
+2. Re-exec inside a private mount namespace AND a new PID namespace with its own /proc
+   (`unshare --mount --propagation private --pid --fork --mount-proc`), so no process outside is visible (E_NO_MOUNT_NS).
+3. Root-side checks: app code matches the install manifest; every app file and directory, every exec'd binary and
+   every directory from / down to them is root-owned and not group/other writable (E_CODE_TAMPERED, E_CODE_PERMS); config is root:srdgw 0640, provider.auth "none", no key fields
    (E_CONFIG); data dir is srdgw 0700 (E_DATA_PERMS); user srdgw is uid/gid 10001 with no sudo-capable group
    (E_USER); the Sprite's egress policy allows exactly api.sprites.dev (E_EGRESS_POLICY).
 4. Hide /.sprite (the management socket, policies and logs) under an empty read-only tmpfs, in this namespace
-   only (E_HIDE_FAILED).
+   only; refuse if /.sprite is missing or can't be listed first (E_HIDE_FAILED).
 5. Drop to srdgw with setpriv (no supplementary groups, no_new_privs, empty inheritable and bounding capability
    sets) and run the self-test AS srdgw (E_DROP_FAILED): uid/gid 10001 (E_STILL_PRIVILEGED); every capability
    set empty and NoNewPrivs 1 (E_CAPS); `sudo -n true` fails (E_SUDO_WORKS); /.sprite is empty and api.sock
-   can't be reached (E_API_SOCK); the app code isn't writable (E_CODE_WRITABLE); no key-like variable in the
-   environment (E_KEY_IN_ENV); no Google API key in config, data or code (E_KEY_IN_FILES); a non-allowlisted
-   domain doesn't resolve while api.sprites.dev does (E_EGRESS_OPEN, E_EGRESS_BLOCKED).
-6. exec the gateway (or the CLI) as srdgw, with the same setpriv flags and a minimal environment.
+   can't be reached (E_API_SOCK); no uid-10001 process lives in another mount namespace (E_FOREIGN_NS); the app
+   code isn't writable (E_CODE_WRITABLE); no key-like variable in the
+   environment (E_KEY_IN_ENV); no Google API key in config, data or code (E_KEY_IN_FILES); egress proven closed:
+   the canary's DNS answer is REFUSED/NXDOMAIN and a raw-IP connect fails, while api.sprites.dev resolves
+   (E_EGRESS_OPEN, E_EGRESS_UNPROVEN, E_EGRESS_BLOCKED).
+6. Start the gateway as srdgw, with the same setpriv flags and a minimal environment. In serve mode the launcher
+   stays PID 1 of the namespace as a tiny init (reaps orphans; SIGTERM becomes SIGINT, the gateway's clean
+   shutdown); the CLI is exec'd directly.
 
 Exit codes: 0 ok; 78 (EX_CONFIG) refused, with the error printed; 2 usage.
 """
@@ -41,6 +46,7 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -63,6 +69,10 @@ API_SOCK = SPRITE_DIR / "api.sock"
 NETWORK_POLICY = SPRITE_DIR / "policy" / "network.json"
 ALLOWED_EGRESS = "api.sprites.dev"
 EGRESS_CANARY = "example.com"
+# A raw-IP connect the egress policy must block ("Raw IP connections are blocked unless the IP was resolved from an
+# allowed domain", Sprites docs). Public anycast resolver; any reachable answer means egress is open.
+EGRESS_RAW_IP = ("1.1.1.1", 443)
+DNS_REFUSED, DNS_NXDOMAIN = 5, 3
 PORT = 8080
 EX_CONFIG = 78
 SUDO_GROUPS = frozenset({"sudo", "admin", "wheel", "root"})
@@ -134,6 +144,65 @@ class Host:
         except OSError:
             return False
 
+    def dns_rcode(self, name: str, timeout: float = 3.0) -> int | None:
+        """The DNS rcode for an A query to the first nameserver in /etc/resolv.conf, or None (no answer)."""
+        try:
+            ns = next(line.split()[1] for line in Path("/etc/resolv.conf").read_text().splitlines()
+                      if line.startswith("nameserver") and len(line.split()) > 1)
+        except (OSError, StopIteration):
+            return None
+        qid = os.urandom(2)
+        q = qid + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + b"".join(
+            bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\x00\x00\x01\x00\x01"
+        family = socket.AF_INET6 if ":" in ns else socket.AF_INET
+        s = socket.socket(family, socket.SOCK_DGRAM)
+        s.settimeout(timeout)
+        try:
+            s.sendto(q, (ns, 53))
+            data, _ = s.recvfrom(4096)
+        except OSError:
+            return None
+        finally:
+            s.close()
+        if len(data) < 4 or data[:2] != qid:
+            return None
+        return data[3] & 0x0F
+
+    def tcp_connect(self, ip: str, port: int, timeout: float = 3.0) -> bool:
+        try:
+            with socket.create_connection((ip, port), timeout=timeout):
+                return True
+        except OSError:
+            return False
+
+    def walk_dirs(self, path: Path):  # every directory under `path` (not following symlinks)
+        for dirpath, _dirs, _files in os.walk(path, followlinks=False):
+            yield Path(dirpath)
+
+    def processes(self) -> list[tuple[int, int, str | None]]:
+        """(pid, real uid, mount-namespace link) for every visible process."""
+        out = []
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            try:
+                uid = int(next(line.split()[1] for line in Path(f"/proc/{d}/status").read_text().splitlines()
+                               if line.startswith("Uid:")))
+            except (OSError, StopIteration, ValueError):
+                continue
+            try:
+                ns = os.readlink(f"/proc/{d}/ns/mnt")
+            except OSError:
+                ns = None
+            out.append((int(d), uid, ns))
+        return out
+
+    def own_mntns(self) -> str | None:
+        try:
+            return os.readlink("/proc/self/ns/mnt")
+        except OSError:
+            return None
+
     def unix_connect(self, path: Path) -> bool:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(2)
@@ -203,10 +272,36 @@ def check_manifest(h: Host, app: Path = APP, manifest: Path = MANIFEST) -> None:
             raise LaunchError("E_CODE_TAMPERED", f"{rel} doesn't match its pinned hash")
 
 
-def check_code_perms(h: Host, app: Path = APP) -> None:
-    for p in [app, *h.walk(app)]:
-        st = h.stat(p)
-        if stat.S_ISLNK(st.st_mode):
+def exec_binaries() -> list[Path]:
+    """Everything the launcher execs as srdgw: the interpreter (resolved), setpriv and the gateway entry point."""
+    out = [Path(os.path.realpath(sys.executable)), APP / "bin" / "srd-gateway"]
+    sp = shutil.which("setpriv")
+    if sp:
+        out.append(Path(os.path.realpath(sp)))
+    return out
+
+
+def ancestors(path: Path) -> list[Path]:
+    return list(reversed(path.parents))  # "/", ..., the parent directory
+
+
+def check_code_perms(h: Host, app: Path = APP, binaries: list[Path] | None = None) -> None:
+    """#203 MF3: every directory under APP, every file in it, every exec'd binary and EVERY directory from / down to
+    each of them must be root-owned and not group/other writable (a writable ancestor could swap the code)."""
+    paths: list[Path] = []
+    for b in (binaries if binaries is not None else exec_binaries()):
+        paths += ancestors(b) + [b]
+    paths += ancestors(app) + list(h.walk_dirs(app)) + list(h.walk(app))
+    seen: set[str] = set()
+    for p in paths:
+        if str(p) in seen:
+            continue
+        seen.add(str(p))
+        try:
+            st = h.stat(p)
+        except OSError as exc:
+            raise LaunchError("E_CODE_PERMS", f"{p} is missing: {exc}") from exc
+        if stat.S_ISLNK(st.st_mode) and str(p).startswith(str(app)):
             raise LaunchError("E_CODE_PERMS", f"symlink in the app tree: {p}")
         if st.st_uid != 0 or st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
             raise LaunchError("E_CODE_PERMS", f"{p} must be root-owned and not group/other writable "
@@ -271,8 +366,15 @@ def check_egress_policy(h: Host, path: Path = NETWORK_POLICY) -> None:
 
 
 def hide_sprite_dir(h: Host, sprite_dir: Path = SPRITE_DIR) -> None:
+    """#203 MF1: /.sprite must exist and be listable (as root) before we cover it; anything else means we don't
+    know what we're hiding, so refuse."""
     if not h.exists(sprite_dir):
-        return
+        raise LaunchError("E_HIDE_FAILED", f"{sprite_dir} is missing: this doesn't look like a Sprite, or the layout "
+                                           "changed", "Refusing rather than guess what to hide.")
+    try:
+        h.listdir(sprite_dir)
+    except OSError as exc:
+        raise LaunchError("E_HIDE_FAILED", f"{sprite_dir} can't be listed as root before the hide: {exc}") from exc
     rc, out = h.run(["mount", "-t", "tmpfs", "-o", "ro,nosuid,nodev,noexec,size=4k,mode=000", "tmpfs",
                      str(sprite_dir)])
     if rc != 0:
@@ -316,6 +418,10 @@ def inner_checks(h: Host, *, egress: bool = True, scan_paths: tuple[Path, ...] =
         listed = []
     if listed or h.exists(API_SOCK) or h.unix_connect(API_SOCK):
         failed.append("E_API_SOCK")
+    own = h.own_mntns()
+    if own is None or any(uid == UID and ns != own for _pid, uid, ns in h.processes()):
+        # #203 MF1: a same-uid process in another mount namespace exposes the real /.sprite via /proc/<pid>/root.
+        failed.append("E_FOREIGN_NS")
     if h.access_w(APP):
         failed.append("E_CODE_WRITABLE")
     if [k for k in h.environ if KEY_ENV_RE.search(k)]:
@@ -323,11 +429,24 @@ def inner_checks(h: Host, *, egress: bool = True, scan_paths: tuple[Path, ...] =
     if _key_in_files(h, scan_paths):
         failed.append("E_KEY_IN_FILES")
     if egress:
-        if h.resolves(EGRESS_CANARY):
-            failed.append("E_EGRESS_OPEN")
-        if not h.resolves(ALLOWED_EGRESS):
-            failed.append("E_EGRESS_BLOCKED")
+        failed += egress_checks(h)
     return failed
+
+
+def egress_checks(h: Host) -> list[str]:
+    """#203 MF2: egress is closed only on POSITIVE proof: the canary's DNS answer is REFUSED or NXDOMAIN (a timeout or
+    SERVFAIL proves nothing) AND a raw-IP connect fails. The allowed domain must still resolve."""
+    out: list[str] = []
+    rcode = h.dns_rcode(EGRESS_CANARY)
+    if rcode == 0:
+        out.append("E_EGRESS_OPEN")
+    elif rcode not in (DNS_REFUSED, DNS_NXDOMAIN):
+        out.append("E_EGRESS_UNPROVEN")
+    if h.tcp_connect(*EGRESS_RAW_IP):
+        out.append("E_EGRESS_OPEN")
+    if not h.resolves(ALLOWED_EGRESS):
+        out.append("E_EGRESS_BLOCKED")
+    return sorted(set(out), key=out.index)
 
 
 def _key_in_files(h: Host, paths: tuple[Path, ...]) -> bool:
@@ -356,7 +475,12 @@ INNER_HINTS = {
     "E_CODE_WRITABLE": "srdgw can write the app code.",
     "E_KEY_IN_ENV": "a key-like variable is in the gateway's environment; the key must live only in the connector.",
     "E_KEY_IN_FILES": "a Google API key pattern was found in config, data or code.",
-    "E_EGRESS_OPEN": f"{EGRESS_CANARY} resolves: the egress policy isn't enforced.",
+    "E_EGRESS_OPEN": f"{EGRESS_CANARY} resolves or a raw-IP connect to {EGRESS_RAW_IP[0]} succeeds: the egress policy "
+                     "isn't enforced.",
+    "E_EGRESS_UNPROVEN": f"the DNS answer for {EGRESS_CANARY} wasn't a definite REFUSED/NXDOMAIN (timeout or "
+                         "SERVFAIL): egress can't be proven closed.",
+    "E_FOREIGN_NS": f"a uid-{UID} process is in another mount namespace (its /proc/<pid>/root would show the real "
+                    "/.sprite).",
     "E_EGRESS_BLOCKED": f"{ALLOWED_EGRESS} doesn't resolve: the connector gateway is unreachable.",
 }
 
@@ -400,14 +524,56 @@ def in_namespace(h: Host, mode: str, cli_args: list[str] | None) -> int:
     if mode == "self-test":
         print(json.dumps({"ok": True, "checks": "all passed"}))
         return 0
-    os.execvpe(SETPRIV_DROP[0], SETPRIV_DROP + gateway_argv(cli_args), MIN_ENV)
-    return 0  # pragma: no cover
+    if mode == "cli":
+        os.execvpe(SETPRIV_DROP[0], SETPRIV_DROP + gateway_argv(cli_args), MIN_ENV)
+    return run_as_init(SETPRIV_DROP + gateway_argv(None))
+
+
+def run_as_init(argv: list[str], popen: Callable[..., Any] = subprocess.Popen,
+                waitpid: Callable[[int, int], tuple[int, int]] = os.waitpid) -> int:
+    """We're PID 1 of the new PID namespace (#203 MF1). PID 1 ignores signals it has no handler for, so the gateway
+    can't be PID 1: it runs as our child. We reap orphans, and turn SIGTERM (a service stop, passed on by
+    `unshare --kill-child=SIGTERM`) into SIGINT, which the gateway handles by stopping every child (auto-save)."""
+    child = popen(argv, env=MIN_ENV)
+
+    def forward(signum: int, _frame: Any) -> None:
+        try:
+            child.send_signal(signal.SIGINT if signum == signal.SIGTERM else signum)
+        except OSError:
+            pass
+
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, forward)
+    while True:
+        try:
+            pid, status = waitpid(-1, 0)
+        except ChildProcessError:
+            return 1
+        except InterruptedError:
+            continue
+        if pid == child.pid:
+            return os.waitstatus_to_exitcode(status)
+
+
+def unshare_argv(rest: list[str]) -> list[str]:
+    """#203 MF1: a private mount namespace AND a new PID namespace with its own /proc, so nothing in here can see
+    (or reach via /proc/<pid>/root) a process outside it."""
+    return ["unshare", "--mount", "--propagation", "private", "--pid", "--fork", "--mount-proc",
+            "--kill-child=SIGTERM", "--",
+            sys.executable, "-I", str(Path(__file__).resolve()), "--in-ns", *rest]
 
 
 def main(argv: list[str], h: Host | None = None) -> int:
     h = h or Host()
     if argv[:1] == ["--write-manifest"] and len(argv) == 3:
         print(f"manifest: {write_manifest(h, Path(argv[1]), Path(argv[2]))} files", file=sys.stderr)
+        return 0
+    if argv[:1] == ["--check-egress-policy"]:  # setup.sh's precondition (#203 MF4)
+        try:
+            check_egress_policy(h)
+        except LaunchError as exc:
+            print(f"srd-playtest-launch: [{exc.code}]: {exc.message}\n  {exc.hint}", file=sys.stderr)
+            return EX_CONFIG
         return 0
     if argv[:1] == ["--inner-check"]:
         failed = inner_checks(h, egress="--no-egress" not in argv)
@@ -430,8 +596,7 @@ def main(argv: list[str], h: Host | None = None) -> int:
         check_root(h)
         if not h.which("unshare") or not h.which("setpriv") or not h.which("mount"):
             raise LaunchError("E_NO_MOUNT_NS", "unshare, setpriv and mount (util-linux) are required")
-        os.execvpe("unshare", ["unshare", "--mount", "--propagation", "private", "--", sys.executable, "-I",
-                               str(Path(__file__).resolve()), "--in-ns", *rest], MIN_ENV)
+        os.execvpe("unshare", unshare_argv(rest), MIN_ENV)
     except LaunchError as exc:
         print(f"srd-playtest-launch: REFUSING TO START [{exc.code}]: {exc.message}"
               + (f"\n  {exc.hint}" if exc.hint else ""), file=sys.stderr)

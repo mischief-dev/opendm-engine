@@ -62,6 +62,11 @@ class FakeHost(L.Host):
         self.groups = kw.pop("groups", {"srdgw": [], "sudo": ["sprite"]})
         self.sprite_listing = kw.pop("sprite_listing", [])
         self.sprite_exists = kw.pop("sprite_exists", True)
+        self.sprite_unlistable = kw.pop("sprite_unlistable", False)
+        self.rcode = kw.pop("rcode", getattr(L, "DNS_REFUSED", 5))
+        self.raw_ip_ok = kw.pop("raw_ip_ok", False)
+        self.procs = kw.pop("procs", [(1, 10001, "mnt:[42]"), (7, 10001, "mnt:[42]")])
+        self.mntns = kw.pop("mntns", "mnt:[42]")
 
     def run(self, argv: list[str], timeout: float = 30) -> tuple[int, str]:
         self.cmds.append(argv)
@@ -79,8 +84,22 @@ class FakeHost(L.Host):
 
     def listdir(self, path: Path) -> list[str]:
         if path == L.SPRITE_DIR:
+            if self.sprite_unlistable:
+                raise PermissionError(13, "Permission denied")
             return list(self.sprite_listing)
         return os.listdir(path)
+
+    def dns_rcode(self, name: str, timeout: float = 3.0) -> int | None:
+        return self.rcode
+
+    def tcp_connect(self, ip: str, port: int, timeout: float = 3.0) -> bool:
+        return self.raw_ip_ok
+
+    def processes(self) -> list[tuple[int, int, str | None]]:
+        return list(self.procs)
+
+    def own_mntns(self) -> str | None:
+        return self.mntns
 
     def exists(self, path: Path) -> bool:
         if path == L.SPRITE_DIR:
@@ -150,11 +169,31 @@ class TestRootSide(Base):
 
     def test_code_must_be_root_owned_and_not_group_writable(self) -> None:
         h = FakeHost(self.tmp)
-        L.check_code_perms(h, self.app)
+        b = [self.app / "bin" / "srd-gateway"]
+        L.check_code_perms(h, self.app, binaries=b)
         h.owners[str(self.app / "src.py")] = (10001, 10001, stat.S_IFREG | 0o644)
-        self.expect("E_CODE_PERMS", L.check_code_perms, h, self.app)
+        self.expect("E_CODE_PERMS", L.check_code_perms, h, self.app, binaries=b)
         h.owners[str(self.app / "src.py")] = (0, 0, stat.S_IFREG | 0o664)
-        self.expect("E_CODE_PERMS", L.check_code_perms, h, self.app)
+        self.expect("E_CODE_PERMS", L.check_code_perms, h, self.app, binaries=b)
+        h.owners.pop(str(self.app / "src.py"))
+        self.expect("E_CODE_PERMS", L.check_code_perms, h, self.app, binaries=[self.tmp / "missing" / "python3"])
+
+    def test_every_directory_under_app_and_up_the_exec_chain_is_checked(self) -> None:
+        """#203 MF3: directories, not just files."""
+        h = FakeHost(self.tmp)
+        binary = self.app / "bin" / "srd-gateway"
+        L.check_code_perms(h, self.app, binaries=[binary])
+        h.owners[str(self.app / "bin")] = (0, 0, stat.S_IFDIR | 0o775)  # a group-writable dir under APP
+        self.expect("E_CODE_PERMS", L.check_code_perms, h, self.app, binaries=[binary])
+        h.owners.pop(str(self.app / "bin"))
+        h.owners[str(self.tmp)] = (10001, 10001, stat.S_IFDIR | 0o755)  # an ancestor owned by srdgw
+        self.expect("E_CODE_PERMS", L.check_code_perms, h, self.app, binaries=[binary])
+        h.owners.pop(str(self.tmp))
+        interp = self.tmp / "py" / "bin" / "python3"
+        interp.parent.mkdir(parents=True)
+        interp.write_text("")
+        h.owners[str(self.tmp / "py")] = (0, 0, stat.S_IFDIR | 0o777)  # a writable dir above the interpreter
+        self.expect("E_CODE_PERMS", L.check_code_perms, h, self.app, binaries=[interp])
 
     def _config(self, **over: Any) -> Path:
         cfg = {"data_dir": str(L.DATA), "client_ip_header": None,
@@ -225,9 +264,13 @@ class TestRootSide(Base):
                           FakeHost(self.tmp, cmd_results={"mount": (32, "permission denied")}))
         self.assertIn("probe unknown", err.hint)
         self.expect("E_HIDE_FAILED", L.hide_sprite_dir, FakeHost(self.tmp, sprite_listing=["api.sock"]))
+        # #203 MF1: a missing or unlistable /.sprite is refused, never silently skipped.
         h2 = FakeHost(self.tmp, sprite_exists=False)
-        L.hide_sprite_dir(h2)
-        self.assertEqual(h2.cmds, [], "nothing to hide")
+        self.expect("E_HIDE_FAILED", L.hide_sprite_dir, h2)
+        self.assertEqual(h2.cmds, [], "nothing mounted")
+        h3 = FakeHost(self.tmp, sprite_unlistable=True)
+        self.expect("E_HIDE_FAILED", L.hide_sprite_dir, h3)
+        self.assertEqual(h3.cmds, [])
 
 
 class TestInnerChecks(Base):
@@ -248,8 +291,13 @@ class TestInnerChecks(Base):
             "E_API_SOCK ": dict(sock_ok=True),
             "E_CODE_WRITABLE": dict(writable={str(L.APP)}),
             "E_KEY_IN_ENV": dict(environ={**L.MIN_ENV, "GEMINI_API_KEY": "x"}),
-            "E_EGRESS_OPEN": dict(dns={L.ALLOWED_EGRESS: True, L.EGRESS_CANARY: True}),
+            "E_EGRESS_OPEN": dict(rcode=0),
+            "E_EGRESS_OPEN ": dict(raw_ip_ok=True),
+            "E_EGRESS_UNPROVEN": dict(rcode=None),
+            "E_EGRESS_UNPROVEN ": dict(rcode=2),  # SERVFAIL proves nothing
             "E_EGRESS_BLOCKED": dict(dns={L.ALLOWED_EGRESS: False, L.EGRESS_CANARY: False}),
+            "E_FOREIGN_NS": dict(procs=[(1, 10001, "mnt:[42]"), (99, 10001, "mnt:[1]")]),
+            "E_FOREIGN_NS ": dict(mntns=None),
         }
         for code, kw in cases.items():
             with self.subTest(code):
@@ -261,8 +309,22 @@ class TestInnerChecks(Base):
         self.assertIn("E_KEY_IN_FILES", L.inner_checks(self._ok(), scan_paths=(self.app,)))
 
     def test_no_egress_mode_skips_the_dns_probe(self) -> None:
-        h = self._ok(dns={})
+        h = self._ok(dns={}, rcode=None, raw_ip_ok=True)
         self.assertEqual(L.inner_checks(h, egress=False, scan_paths=(self.app,)), [])
+
+    def test_egress_needs_positive_proof(self) -> None:
+        """#203 MF2: only REFUSED/NXDOMAIN plus a failed raw-IP connect proves egress is closed."""
+        for rcode in (L.DNS_REFUSED, L.DNS_NXDOMAIN):
+            self.assertEqual(L.egress_checks(self._ok(rcode=rcode)), [], rcode)
+        self.assertEqual(L.egress_checks(self._ok(rcode=None)), ["E_EGRESS_UNPROVEN"])
+        self.assertEqual(L.egress_checks(self._ok(rcode=L.DNS_REFUSED, raw_ip_ok=True)), ["E_EGRESS_OPEN"])
+
+    def test_a_same_uid_process_outside_the_namespace_is_refused(self) -> None:
+        """#203 MF1: /proc/<pid>/root of a same-uid process in another mount namespace shows the real /.sprite."""
+        h = self._ok(procs=[(1, 10001, "mnt:[42]"), (300, 10001, "mnt:[4026531841]"), (2, 0, "mnt:[1]")])
+        self.assertIn("E_FOREIGN_NS", L.inner_checks(h, scan_paths=(self.app,)))
+        h = self._ok(procs=[(1, 10001, "mnt:[42]"), (2, 0, "mnt:[1]")])  # other uids don't matter
+        self.assertNotIn("E_FOREIGN_NS", L.inner_checks(h, scan_paths=(self.app,)))
 
 
 class TestOrchestration(Base):
@@ -287,16 +349,47 @@ class TestOrchestration(Base):
         self.assertIn("--inner-check", drop)
         self.assertIn('"ok": true', out.getvalue())
 
-    def test_serve_mode_execs_the_gateway_as_srdgw_with_a_minimal_env(self) -> None:
+    def test_serve_mode_runs_the_gateway_as_srdgw_under_a_pid1_init(self) -> None:
         h = self._host_for_ns((0, json.dumps({"failed": []})))
-        with self._patch_checks(), mock.patch.object(L.os, "execvpe") as ex:
+        with self._patch_checks(), mock.patch.object(L, "run_as_init", return_value=0) as init, \
+                mock.patch.object(L.os, "execvpe") as ex:
             L.in_namespace(h, "serve", None)
-        prog, argv, env = ex.call_args.args
-        self.assertEqual(prog, "setpriv")
+        ex.assert_not_called()
+        argv = init.call_args.args[0]
         self.assertEqual(argv[:len(L.SETPRIV_DROP)], L.SETPRIV_DROP)
         self.assertEqual(argv[-6:], ["--config", str(L.CONFIG), "serve", "--bind", "0.0.0.0", "--port", "8080"][-6:])
-        self.assertEqual(env, L.MIN_ENV)
-        self.assertNotIn("SRD_GATEWAY_PROVIDER_KEY", env)
+
+    def test_the_namespace_is_mount_and_pid_with_its_own_proc(self) -> None:
+        """#203 MF1: a new PID namespace (and /proc) so no outside process is visible or reachable."""
+        argv = L.unshare_argv(["--self-test"])
+        for flag in ("--mount", "--propagation", "private", "--pid", "--fork", "--mount-proc", "--kill-child=SIGTERM"):
+            self.assertIn(flag, argv)
+        self.assertLess(argv.index("--mount-proc"), argv.index("--"))
+
+    def test_init_reaps_orphans_and_turns_sigterm_into_the_gateways_clean_sigint(self) -> None:
+        import signal
+
+        sent: list[int] = []
+        child = SimpleNamespace(pid=50, send_signal=lambda sig: sent.append(sig))
+        events = iter([(77, 0), (50, 3 << 8)])  # an orphan, then the gateway exiting 3
+        saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+        self.addCleanup(lambda: [signal.signal(k, v) for k, v in saved.items()])
+        env: dict[str, Any] = {}
+
+        def popen(argv: list[str], env: dict[str, str]) -> Any:
+            got.update(argv=argv, env=env)
+            return child
+
+        got: dict[str, Any] = {}
+
+        def waitpid(pid: int, flags: int) -> tuple[int, int]:
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)  # a service stop arrives
+            return next(events)
+
+        self.assertEqual(L.run_as_init(["setpriv", "x"], popen=popen, waitpid=waitpid), 3)
+        self.assertIn(signal.SIGINT, sent)
+        self.assertNotIn(signal.SIGTERM, sent, "SIGTERM is translated, not passed through")
+        self.assertEqual(got["env"], L.MIN_ENV)
 
     def test_an_inner_failure_or_crash_refuses_to_start(self) -> None:
         for out, code in (((1, json.dumps({"failed": ["E_SUDO_WORKS", "E_API_SOCK"]})), "E_SUDO_WORKS"),
@@ -350,13 +443,19 @@ class TestPinsAndSetup(unittest.TestCase):
         p = self._setup(self.GOOD)
         self.assertEqual(p.returncode, 0, p.stderr)
         out = p.stdout
-        order = ["useradd --system --uid 10001", "chown -R root:root", "--write-manifest",
+        order = ["--check-egress-policy", "useradd --system --uid 10001", "chown -R root:root", "--write-manifest",
                  "install -o root -g srdgw -m 0640", "install -d -o srdgw -g srdgw -m 0700",
                  "install -o root -g root -m 0755", "--self-test", "services create srd-gateway"]
         idx = [out.index(s) for s in order]
         self.assertEqual(idx, sorted(idx), out)
         self.assertIn("--shell /usr/sbin/nologin", out)
         self.assertIn("--cmd /usr/bin/sudo --args -n,/usr/local/sbin/srd-playtest-launch --http-port 8080", out)
+
+    def test_readme_applies_egress_before_setup(self) -> None:
+        """#203 MF4: setup checks the egress policy and its final self-test needs it, so egress goes first."""
+        text = (SPRITE_DIR / "README.md").read_text()
+        steps = text[text.index("## Operator steps"):]
+        self.assertLess(steps.index("network-policy.json"), steps.index("setup.sh app.tar"))
 
     def test_setup_refuses_tampered_launcher_bad_config_and_bad_sha(self) -> None:
         self.assertIn("doesn't match the pinned", self._setup(self.GOOD, tamper=True).stderr)

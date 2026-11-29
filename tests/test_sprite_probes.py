@@ -235,8 +235,15 @@ class TestProbePolicy(unittest.TestCase):
                 rep = self._probe(FakeSprite(wrapped=wrapped)).go()
                 self.assertIsNone(rep["failure"], rep["failure"])
                 self.assertEqual(rep["case_failures"], [])
-        rep = self._probe(FakeSprite(initial_policy=dict(self.mod.DENY_ALL))).go()
-        self.assertIsNone(rep["failure"], "a probe connector left in deny-all is still recognised")
+
+
+    def test_a_killed_connector_is_refused_never_repolicied_or_deleted(self) -> None:
+        """#203 MF5: the deny-all prefix is also the kill policy. A killed LIVE connector must never pass."""
+        fake = FakeSprite(initial_policy=dict(self.mod.DENY_ALL))
+        with self.assertRaises(self.mod.ProbeError):
+            self._probe(fake).go()
+        self.assertEqual(fake.puts(), [])
+        self.assertFalse(any("DELETE" in a for a, _ in fake.calls))
 
     def test_every_put_is_the_full_object_and_teardown_deletes_and_verifies_404(self) -> None:
         fake = FakeSprite()

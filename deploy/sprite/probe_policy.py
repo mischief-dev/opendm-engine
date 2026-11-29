@@ -8,8 +8,9 @@ machine (it uses the `sprite` CLI and its login), after Patrick OKs the probe sp
 
 Guarantees (CTO MF3):
 - It refuses to touch any connector that isn't the probe connector, checked with a GET before anything else: the id
-  passed on the command line, provider `gemini`, and a current policy already scoped to `srdtest-dryrun` (or
-  deny-all). Provider connectors have no name. The live connector (prefix `srd-playtest-live`) can't pass.
+  passed on the command line, provider `gemini`, and a current policy already scoped to `srdtest-dryrun` (only:
+  the deny-all prefix is also the kill policy, so a killed live connector must never pass). Provider connectors
+  have no name. The live connector (prefix `srd-playtest-live`) can't pass.
 - Every PUT is the FULL access_policy object: `allow_all: false`, `name_prefix: srdtest-dryrun`, and both endpoint
   lists. A partial PUT would replace the policy and could open the key to every Sprite.
 - After each PUT it GETs the policy back and diffs it BEFORE any traffic. Any difference (e.g. endpoint lists
@@ -38,7 +39,7 @@ sys.path.insert(0, str(HERE))
 from probe_connector import PROBE_PREFIX, phases  # noqa: E402
 
 # Provider connectors have no name (#189 r4): the probe connector is identified by the connection id the operator
-# passes, its provider, and a current policy that already scopes it to the probe prefix (or the deny-all policy).
+# passes, its provider, and a current policy that already scopes it to the probe prefix (never the deny-all one).
 PROBE_PROVIDER = "gemini"
 DENY_ALL = {"allow_all": False, "name_prefix": "srd-killed-nomatch", "sprite_labels": ["srd-killed=nomatch"],
             "blocked_endpoints": ["/*"]}
@@ -173,7 +174,7 @@ class Probe:
 
     def check_connector(self) -> None:
         """Refuse unless this is the probe connector: the id the operator named, provider gemini, and a current policy
-        already scoped to the probe prefix (or deny-all). The live connector (prefix srd-playtest-live) never passes."""
+        already scoped to the probe prefix. The live connector never passes, killed (deny-all prefix) or not."""
         status, data = self.api("GET", self.get_path)
         conn = self.unwrap(data)
         if status != 200 or not isinstance(conn, dict):
@@ -186,7 +187,9 @@ class Probe:
             problems.append(f"id is {cid!r}")
         if provider != PROBE_PROVIDER:
             problems.append(f"provider is {provider!r}")
-        if prefix not in (PROBE_PREFIX, DENY_ALL["name_prefix"]) or pol.get("allow_all"):
+        # #203 MF5: srdtest-dryrun ONLY. The deny-all prefix is also the kill policy, so a killed LIVE connector
+        # would otherwise pass this check and get repolicied and DELETEd.
+        if prefix != PROBE_PREFIX or pol.get("allow_all"):
             problems.append(f"its current policy isn't probe-scoped (name_prefix {prefix!r}, "
                             f"allow_all {pol.get('allow_all')!r})")
         if problems:

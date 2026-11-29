@@ -50,9 +50,17 @@ The Sprites docs don't cover these, and the throwaway probe couldn't establish t
 
 ## Operator steps (Infra Ops, after sign-off and approval)
 
+The order matters (#203 MF4). The egress policy goes on **before** setup, because setup checks it first and the self-test that ends setup needs it. Setup itself needs no network: everything is pushed with `sprite file push`.
+
 1. **Create the Sprite** `srd-playtest-live` with the label `srd-key=gemini-live`. Keep `url-auth sprite`.
 2. **Push the code:** `git archive --format=tar <reviewed-sha> > app.tar`, then push `app.tar`, `deploy/sprite/` and the reviewed `gateway.json` (from `docs/gateway.sprite.example.json`: the connector `base_url`, `api: gemini`) with `sprite file push`.
-3. **Install:** `sprite exec -s srd-playtest-live -- sudo bash deploy/sprite/setup.sh app.tar gateway.json <reviewed-sha>`. It stops at the first refusal. Its last steps run `--self-test` and register the `srd-gateway` service.
-4. **Egress:** from outside, `sprite api -o <org> /v1/sprites/srd-playtest-live/policy/network -- -X POST -H 'Content-Type: application/json' --data-binary @deploy/sprite/network-policy.json`, then read it back. Do this **after** step 3, because once it's applied the Sprite can reach nothing but `api.sprites.dev`. Then restart the service (`sprite-env services restart srd-gateway`); the launcher's egress checks only pass once the policy is applied.
-5. **Connector policy:** a full PUT of the reviewed live policy (the native `generateContent` + `streamGenerateContent` allowlist; see #194's follow-up), then read it back and diff.
-6. **Proof:** `srdgw calibrate --runs 1` returns 200 with usage, and a non-matching Sprite gets 403 (CTO's final proof). That's real spend, so it needs Patrick's OK.
+3. **Egress, from outside:** `sprite api -o <org> /v1/sprites/srd-playtest-live/policy/network -- -X POST -H 'Content-Type: application/json' --data-binary @deploy/sprite/network-policy.json`. Read it back, and check that `/.sprite/policy/network.json` inside the Sprite shows exactly `allow api.sprites.dev`.
+4. **Install:** `sprite exec -s srd-playtest-live -- sudo bash deploy/sprite/setup.sh app.tar gateway.json <reviewed-sha>`. It checks the egress policy first and stops at the first refusal. Its last steps run `--self-test` and, only if that passes, register the `srd-gateway` service.
+5. **Connector policy:** a full PUT of the reviewed live policy (the native `generateContent` + `streamGenerateContent` allowlist), then read it back and diff.
+6. **Live proof** (the deploy checklist): see below.
+7. **First paid call:** `srdgw calibrate --runs 1` returns 200 with usage, and a non-matching Sprite gets 403 (CTO's final proof). That's real spend, so it needs Patrick's OK.
+
+### Deploy checklist: live proof
+
+- [ ] `sprite exec -s srd-playtest-live -- sudo -n /usr/local/sbin/srd-playtest-launch --self-test` prints `{"ok": true, ...}`. Attach the JSON to #189.
+- [ ] *CTO's manual `srdgw` checks: to be filled in verbatim from the CTO's gate file.*

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # H1 (#189): one-time setup INSIDE the live Sprite `srd-playtest-live`, run as root by Infra Ops, only after the
-# CTO's sign-off and Patrick's approval.
+# CTO's sign-off and Patrick's approval. Apply the egress policy (deploy/sprite/network-policy.json) from outside
+# FIRST: setup checks it before installing anything, and the final self-test needs it.
 #
 #   sudo bash setup.sh <app.tar> <gateway.json> <commit-sha>
 #
@@ -57,6 +58,15 @@ ok = (p.get("auth") == "none" and not p.get("api_key_env") and not p.get("api_ke
       and p.get("api") == "gemini")
 sys.exit(0 if ok else 1)
 PY
+
+# 2b. The egress policy must already be applied (from outside) BEFORE setup: the self-test at the end checks it,
+#     and setup needs no network (everything was pushed with `sprite file push`). (#203 MF4)
+if [ "$DRY_RUN" = 1 ]; then
+  run python3 "$HERE/srd_playtest_launch.py" --check-egress-policy
+else
+  python3 "$HERE/srd_playtest_launch.py" --check-egress-policy \
+    || die "apply deploy/sprite/network-policy.json from outside first (README step 3), then re-run setup"
+fi
 
 # 3. The service user: no shell, no sudo-capable group.
 if ! id srdgw >/dev/null 2>&1; then
