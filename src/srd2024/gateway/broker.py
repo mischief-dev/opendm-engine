@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import math
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -28,6 +29,9 @@ from .httputil import RUN_ID_RE, BadRequest
 from .store import AuditLog, Store, sha256_hex
 
 Transport = Callable[[str, dict[str, str], bytes, float], tuple[int, bytes]]
+# Transport outcomes that aren't HTTP answers (#200 MF1): the request may or may not have reached the provider.
+NOT_SENT = 598  # connect/DNS failure: nothing was sent, nothing billed
+LOST_AFTER_SEND = 599  # timeout, short read, any read error: the provider may have billed; charge the reservation
 _ROLES = frozenset({"system", "user", "assistant"})
 MAX_MESSAGES = 200
 CHARS_PER_TOKEN_FLOOR = 2.0  # conservative prompt-token estimate for the reservation
@@ -37,10 +41,32 @@ def urllib_transport(url: str, headers: dict[str, str], body: bytes, timeout: fl
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     opener = urllib.request.build_opener(_NoRedirect)
     try:
-        with opener.open(req, timeout=timeout) as resp:
-            return int(resp.status), resp.read(4 * 1024 * 1024)
+        resp = opener.open(req, timeout=timeout)
     except urllib.error.HTTPError as exc:
-        return int(exc.code), exc.read(64 * 1024)
+        try:
+            return int(exc.code), exc.read(64 * 1024)
+        except Exception:  # noqa: BLE001 - a broken error body still came from the provider
+            return int(exc.code), b""
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, (ConnectionRefusedError, socket.gaierror)):
+            return NOT_SENT, b""
+        return LOST_AFTER_SEND, b""
+    except (ConnectionRefusedError, socket.gaierror):
+        return NOT_SENT, b""
+    except Exception:  # noqa: BLE001 - timeout or anything else once the request may be out
+        return LOST_AFTER_SEND, b""
+    cap = 4 * 1024 * 1024
+    try:
+        with resp:
+            data = resp.read(cap)
+            # read(amt) returns a short body silently when the peer closes early: anything still owed by
+            # Content-Length (or more than the cap) means the response was lost after send.
+            if (resp.length or 0) > 0 or (len(data) == cap and resp.read(1)):
+                return LOST_AFTER_SEND, b""
+            return int(resp.status), data
+    except Exception:  # noqa: BLE001 - IncompleteRead, timeout mid-body, reset: the call happened
+        return LOST_AFTER_SEND, b""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -315,14 +341,11 @@ class Broker:
         parts_text: list[str] = []
         finish: str | None = None
         meta: dict[str, int] = {}
+        final_meta: dict[str, int] | None = None
         for ch in chunks:
             if not isinstance(ch, dict):
                 continue
             um = ch.get("usageMetadata")
-            if isinstance(um, dict):  # streamed chunks repeat running totals: keep the largest seen
-                for k, v in um.items():
-                    if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
-                        meta[k] = max(meta.get(k, 0), v)
             cands = ch.get("candidates")
             if isinstance(cands, list) and cands and isinstance(cands[0], dict):
                 c0 = cands[0]
@@ -332,8 +355,20 @@ class Broker:
                         parts_text.append(part["text"])
                 if isinstance(c0.get("finishReason"), str):
                     finish = c0["finishReason"]
+                    # Bill ONLY the final event's usage (#200 MF1): earlier chunks carry partial running totals.
+                    final_meta = {k: v for k, v in (um or {}).items()
+                                  if isinstance(v, int) and not isinstance(v, bool) and v >= 0} \
+                        if isinstance(um, dict) else {}
         if not chunks:
             return None, None
+        if self.config.provider.gemini_stream:
+            if final_meta is None or not final_meta:
+                return None, None  # truncated or no final usage: the caller charges the reservation and 502s
+            meta = final_meta
+        else:
+            um = chunks[-1].get("usageMetadata") if isinstance(chunks[-1], dict) else None
+            meta = {k: v for k, v in (um or {}).items() if isinstance(v, int) and not isinstance(v, bool) and v >= 0} \
+                if isinstance(um, dict) else {}
         usage = self._gemini_usage(meta)
         reason = {"STOP": "stop", "MAX_TOKENS": "length"}.get(finish or "", (finish or "").lower() or None)
         completion = {
@@ -400,11 +435,12 @@ class Broker:
             url, wire = self._upstream_request(req)
             try:
                 status, raw = self.transport(url, headers, wire, p.timeout_s)
-            except OSError:
-                status, raw = 599, b""
-            payload, usage = self._parse_upstream(raw)
-            if usage is None and 200 <= status < 300:
-                prompt, output, cached, cost = 0, 0, 0, reserve  # no usage reported: charge the reservation
+            except Exception:  # noqa: BLE001 - a transport that raises after send: treat the call as made
+                status, raw = LOST_AFTER_SEND, b""
+            payload, usage = self._parse_upstream(raw) if status != LOST_AFTER_SEND else (None, None)
+            if usage is None and (200 <= status < 300 or status == LOST_AFTER_SEND):
+                # No settled usage for a call that went out (or may have): charge the worst-case reservation.
+                prompt, output, cached, cost = 0, 0, 0, reserve
             elif usage is None:
                 prompt, output, cached, cost = 0, 0, 0, 0.0
             else:

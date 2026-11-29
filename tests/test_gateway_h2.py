@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -156,6 +157,122 @@ class TestGeminiNative(GatewayCase):
 
 class TestGeminiNativeStream(TestGeminiNative):
     stream = True
+
+
+class _Scripted:
+    """A transport that returns a fixed SSE body, or raises, for the #200 MF1 billing tests."""
+
+    def __init__(self, body: bytes | None = None, exc: BaseException | None = None) -> None:
+        self.body, self.exc, self.calls = body, exc, 0
+
+    def __call__(self, url: str, headers: dict[str, str], body: bytes, timeout: float) -> tuple[int, bytes]:
+        self.calls += 1
+        if self.exc is not None:
+            raise self.exc
+        return 200, self.body or b""
+
+
+def _sse(*chunks: dict[str, Any]) -> bytes:
+    return "".join(f"data: {json.dumps(c)}\r\n\r\n" for c in chunks).encode()
+
+
+class TestStreamBilling(unittest.TestCase):
+    """#200 MF1: dropped or odd Gemini streams must never be under-billed."""
+
+    def _broker(self, transport: Any) -> tuple[Gateway, str]:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        gw = Gateway(make_config(Path(tmp.name) / "gw", provider={**NATIVE, "gemini_stream": True}),
+                     transport=transport, clock=Clock())
+        self.addCleanup(gw.store.close)
+        tid = gw.store.create_tester("t", start_tokens=1, token_ttl_days=1)
+        _, bearer = gw.store.create_run(tid, "encounter", 3600, "k")
+        return gw, bearer
+
+    def _call(self, transport: Any) -> tuple[int, dict[str, Any], Any, float]:
+        gw, bearer = self._broker(transport)
+        status, out = gw.broker.chat(bearer, {"messages": [{"role": "user", "content": "x" * 200}]})
+        row = gw.store.one("SELECT * FROM calls")
+        reserve = gw.config.provider.pricing.cost(100 + 64, 512 + 2048)  # chars/2 + 64 in, max_tokens + low reserve
+        self.assertEqual(gw.broker._inflight, {}, "reservation released")
+        return status, out, row, reserve
+
+    def test_a_truncated_stream_is_charged_the_full_reservation_and_502s(self) -> None:
+        early = {"candidates": [{"content": {"parts": [{"text": "att"}]}}],
+                 "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 1, "totalTokenCount": 11}}
+        status, _, row, reserve = self._call(_Scripted(_sse(early)))
+        self.assertEqual(status, 502)
+        self.assertIsNotNone(row, "a ledger row is written")
+        self.assertAlmostEqual(row["cost_usd"], reserve)
+
+    def test_a_final_event_without_usage_is_charged_the_reservation(self) -> None:
+        final = {"candidates": [{"content": {"parts": [{"text": "x"}]}, "finishReason": "STOP"}]}
+        status, _, row, reserve = self._call(_Scripted(_sse(final)))
+        self.assertEqual(status, 502)
+        self.assertAlmostEqual(row["cost_usd"], reserve)
+
+    def test_a_timeout_or_short_read_after_send_is_charged_the_reservation(self) -> None:
+        import http.client
+        import socket
+
+        for exc in (socket.timeout("timed out"), TimeoutError(), http.client.IncompleteRead(b"data: {"),
+                    ConnectionResetError(), RuntimeError("transport bug")):
+            with self.subTest(exc=type(exc).__name__):
+                status, _, row, reserve = self._call(_Scripted(exc=exc))
+                self.assertEqual(status, 502)
+                self.assertIsNotNone(row, "no silent skip of the ledger")
+                self.assertAlmostEqual(row["cost_usd"], reserve)
+
+    def test_only_the_final_events_usage_is_billed_not_the_max_over_chunks(self) -> None:
+        early = {"candidates": [{"content": {"parts": [{"text": "a"}]}}],
+                 "usageMetadata": {"promptTokenCount": 1000, "cachedContentTokenCount": 900,
+                                   "candidatesTokenCount": 5, "totalTokenCount": 1005}}
+        final = {"candidates": [{"content": {"parts": [{"text": "ttack"}]}, "finishReason": "STOP"}],
+                 "usageMetadata": {"promptTokenCount": 1000, "cachedContentTokenCount": 100,
+                                   "candidatesTokenCount": 20, "thoughtsTokenCount": 30, "totalTokenCount": 1050}}
+        status, out, row, _ = self._call(_Scripted(_sse(early, final)))
+        self.assertEqual(status, 200)
+        self.assertEqual(out["choices"][0]["message"]["content"], "attack")
+        self.assertEqual((row["prompt_tokens"], row["completion_tokens"], row["cached_tokens"]), (1000, 50, 100))
+        self.assertAlmostEqual(row["cost_usd"], (900 * 3 + 100 * 0.15 + 50 * 15) / 1e6)
+
+
+class TestUrllibTransportOutcomes(unittest.TestCase):
+    """The default transport tells "never sent" (free) from "lost after send" (charged)."""
+
+    def test_refused_timeout_and_short_read(self) -> None:
+        import socket
+        import threading
+
+        from srd2024.gateway.broker import LOST_AFTER_SEND, NOT_SENT, urllib_transport
+
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        free_port = s.getsockname()[1]
+        s.close()
+        self.assertEqual(urllib_transport(f"http://127.0.0.1:{free_port}/x", {}, b"{}", 2)[0], NOT_SENT)
+
+        def server(mode: str) -> int:
+            srv = socket.socket()
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+
+            def run() -> None:
+                conn, _ = srv.accept()
+                conn.recv(65536)
+                if mode == "short":
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\ndata: {")
+                    conn.close()
+                else:
+                    time.sleep(3)
+                    conn.close()
+                srv.close()
+
+            threading.Thread(target=run, daemon=True).start()
+            return srv.getsockname()[1]
+
+        self.assertEqual(urllib_transport(f"http://127.0.0.1:{server('short')}/x", {}, b"{}", 5)[0], LOST_AFTER_SEND)
+        self.assertEqual(urllib_transport(f"http://127.0.0.1:{server('slow')}/x", {}, b"{}", 1)[0], LOST_AFTER_SEND)
 
 
 class TestSpriteExampleConfig(unittest.TestCase):
