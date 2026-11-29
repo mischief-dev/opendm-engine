@@ -48,13 +48,15 @@ def calibrate(gw: Any, *, runs: int = 3, scenario: str = DEFAULT_SCENARIO, seed:
     out_runs: list[dict[str, Any]] = []
     try:
         for i in range(runs):
-            handle = f"calibrate-{int(time.time())}-{i}-{secrets.token_hex(2)}"
-            tester_id = store.create_tester(handle, start_tokens=1, token_ttl_days=1)
-            child_key = secrets.token_urlsafe(32)
-            keys[sha256_hex(child_key)] = tester_id
-            gw.audit.write("calibrate_start", tester=tester_id, scenario=scenario, seed=seed + i)
             entry: dict[str, Any] = {"index": i, "scenario": scenario, "seed": seed + i}
+            tester_id: str | None = None
             try:
+                # Created inside the try, so the finally revokes it whatever fails after this line (#195 MF3).
+                handle = f"calibrate-{int(time.time())}-{i}-{secrets.token_hex(2)}"
+                tester_id = store.create_tester(handle, start_tokens=1, token_ttl_days=1)
+                child_key = secrets.token_urlsafe(32)
+                keys[sha256_hex(child_key)] = tester_id
+                gw.audit.write("calibrate_start", tester=tester_id, scenario=scenario, seed=seed + i)
                 status, issued = broker.issue_run(child_key, {"kind": "encounter"})
                 if status != 200:
                     entry.update(error=f"run refused: {status} {issued.get('reason') or issued.get('error')}")
@@ -94,8 +96,12 @@ def calibrate(gw: Any, *, runs: int = 3, scenario: str = DEFAULT_SCENARIO, seed:
                     entry["error"] = match_error
                 out_runs.append(entry)
             finally:
-                store.revoke_tester(tester_id)
-                gw.audit.write("calibrate_end", tester=tester_id)
+                if tester_id is not None:
+                    store.revoke_tester(tester_id)
+                    try:
+                        gw.audit.write("calibrate_end", tester=tester_id)
+                    except OSError:
+                        pass  # the revoke already happened; a failing audit disk mustn't hide the original error
     finally:
         broker.tester_for_child_key = original_lookup
 
@@ -104,6 +110,7 @@ def calibrate(gw: Any, *, runs: int = 3, scenario: str = DEFAULT_SCENARIO, seed:
     p = cfg.provider
     return {
         "model": p.model,
+        "provider_api": p.api + (" (streamGenerateContent)" if p.api == "gemini" and p.gemini_stream else ""),
         "thinking_level": p.thinking_level,
         "max_tokens": max_tokens or p.max_tokens,
         "pricing_per_mtok": {"input": p.pricing.input_per_mtok, "output": p.pricing.output_per_mtok,

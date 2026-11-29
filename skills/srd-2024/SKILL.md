@@ -251,8 +251,13 @@ Stage 4 extends the 5e 2024 (SRD 5.2) pack with interactive human-in-the-loop ta
 | `bin/srd-arena dungeon-play <dungeon> [--as ...] [--human-reactions P] [--seat ...] [--no-short-rest] [--out-trace T]` | Play a multi-room adventuring day interactively |
 | `bin/srd-web [scenario] [--dungeon D] [--builder] [--save-build P] [--as ...] [--human-reactions P] [--seat ...] [--save P] [--resume P] [--out-trace T] [--port N]` | Browser tabletop and Custom Builder on 127.0.0.1 |
 | `bin/srd-web --gateway --public-origin https://<host> --trace-dir D --save P [--resume P] [--port N]` | One tester's child process behind the hosted-playtest gateway (#181); still 127.0.0.1 only |
+| `bin/srd-gateway --config C serve [--bind A] [--port N]` | Hosted-playtest gateway (operators only, #182): invites, sessions, one `srd-web --gateway` child per tester, the model broker and spend caps. Binds 127.0.0.1 unless `--bind` says otherwise |
+| `bin/srd-gateway --config C invite <handle>` / `revoke <handle>` / `kill on\|off` / `status` | Single-use invite link; revoke a tester; kill switch (every route 503, all children stopped; `off` resumes a running gateway); testers, tokens and today's spend |
+| `bin/srd-gateway --config C calibrate [--runs N] [--scenario S] [--seed N] [--max-tokens N]` | Measure what a real LLM-seat run costs (#191); see below |
 | `bin/srd-dst [--seeds N] [--max-steps M] [--format markdown\|json]` | Run deterministic simulation & invariant fuzzing over `srd2024.engine` |
 | `bin/srd-mutate [--target dice\|character\|combat\|all] [--limit N] [--format markdown\|json]` | Run isolated AST mutation testing on the rules engine |
+
+**`srd-gateway calibrate`** runs `--runs` (1–10, default 3) real LLM-seat matches of `--scenario` (default `goblin-ambush`; seeds start at `--seed`, default 1) through the gateway's own broker. That's the path a tester's run takes: a run pass, then every model call through the broker's chat endpoint (model pinned, `max_tokens` clamped to `--max-tokens` or `provider.max_tokens`, no tools). It **spends real budget through the existing broker caps**: per run, per tester per day, and the **global day cap**. A spent cap refuses the run, and the report says so. The figures it prints (calls, prompt, output and cached tokens, and USD per run, plus totals and mean) are **ledger-settled**: they come from the gateway's own call records, priced from provider usage. Check them against the provider's billing before changing `pricing` or `caps.per_run_usd`. Each run uses a throwaway operator tester (no invite, no tester slot, no feedback owed), **revoked when the run ends**, even if the run fails. Exit 0 only when every run completed. Don't run it without the operator's OK on the spend.
 
 ---
 
