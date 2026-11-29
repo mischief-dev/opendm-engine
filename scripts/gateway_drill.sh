@@ -23,9 +23,12 @@
 #       Layers 1-3 against a Sprite. The default is a dry run: it prints every command and API call it would
 #       make, and makes none. `--live --i-understand-this-takes-the-playtest-down` runs it for real: Infra Ops,
 #       on a schedule, CTO and Patrick told first, and first on the throwaway Sprite with its dummy connector
-#       (docs/hosting.md). Layer 3 needs $SPRITES_TOKEN (an org token). Options: --kill-policy and --live-policy
-#       (reviewed files, default docs/hosting/connector-policy-{kill,live}.json), --put-path generic|custom_api
-#       (which PUT form the API accepts, confirmed on the throwaway), --data-dir (default /srv/srd-playtest/data).
+#       (docs/hosting.md). Only srd-playtest-live or srdtest-dryrun in admin-mischief-dev are accepted. Layer 3
+#       needs $SPRITES_TOKEN (an org token); it reaches curl only through a 0600 --config file, never argv. The
+#       policies are always the reviewed docs/hosting/connector-policy-{kill,live}.json (#194). Options:
+#       --put-path generic|custom_api (the PUT form, confirmed on the throwaway), --data-dir (/srv/srd-playtest/data).
+#       Live mode ALWAYS restores (an EXIT/INT/TERM trap): a live-policy PUT with a diff and a non-403 probe,
+#       then `kill off` with /healthz 200 within 2 s and the kill file gone. Layer 2 stays org-only.
 #
 # Each check prints `PASS <name>` or `FAIL <name>: <why>`. A dry run prints `DRY <command>`. The run ends with
 # `DRILL PASSED` (exit 0) or `DRILL FAILED (...)` (exit 1). Exit 2 means a usage or setup error.
@@ -63,6 +66,8 @@ http_status() {
 wait_eq() { # wait_eq <secs> <want> <cmd...>
   local secs="$1" want="$2"
   shift 2
+  # Tests cap the retry windows so failure cases don't wait out the real ones. Operators never set this.
+  if [[ "${SRD_DRILL_MAX_WAIT:-}" =~ ^[0-9]+$ ]] && [ "$secs" -gt "$SRD_DRILL_MAX_WAIT" ]; then secs="$SRD_DRILL_MAX_WAIT"; fi
   local deadline=$((SECONDS + secs))
   while :; do
     LAST_STATUS="$("$@")"
@@ -171,10 +176,13 @@ EOF
 # ---------------------------------------------------------------------------------------------------------------
 # sprite: layers 1-3 against a Sprite (dry run by default); layer 4 is printed only
 # ---------------------------------------------------------------------------------------------------------------
+# The reviewed kill policy (docs/hosting/connector-policy-kill.json, #194), exactly. Live mode refuses any other.
+KILL_POLICY_SHAPE='{"allow_all": false, "name_prefix": "srd-killed-nomatch", "sprite_labels": ["srd-killed=nomatch"], "blocked_endpoints": ["/*"]}'
+
 run_sprite() {
   local name="" org="" conn="" gateway_url="" live=0 confirmed=0 gw_cmd="srdgw" inner_port=8080
-  local kill_policy="$REPO_ROOT/docs/hosting/connector-policy-kill.json" live_policy="$REPO_ROOT/docs/hosting/connector-policy-live.json"
   local put_path="generic" data_dir="/srv/srd-playtest/data"
+  local kill_policy="$REPO_ROOT/docs/hosting/connector-policy-kill.json" live_policy="$REPO_ROOT/docs/hosting/connector-policy-live.json"
   while [ $# -gt 0 ]; do
     case "$1" in
       --sprite) name="${2:-}"; shift 2 ;;
@@ -183,8 +191,6 @@ run_sprite() {
       --gateway-url) gateway_url="${2:-}"; shift 2 ;;
       --gw-cmd) gw_cmd="${2:-}"; shift 2 ;;
       --port) inner_port="${2:-}"; shift 2 ;;
-      --kill-policy) kill_policy="${2:-}"; shift 2 ;;
-      --live-policy) live_policy="${2:-}"; shift 2 ;;
       --put-path) put_path="${2:-}"; shift 2 ;;
       --data-dir) data_dir="${2:-}"; shift 2 ;;
       --live) live=1; shift ;;
@@ -192,139 +198,194 @@ run_sprite() {
       *) echo "unknown argument: $1" >&2; usage ;;
     esac
   done
-  [[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo "--sprite must be a Sprite name" >&2; exit 2; }
-  [[ "$org" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$ ]] || { echo "--org must be an org slug" >&2; exit 2; }
+  # Guards (both modes): only the two playtest Sprites, only the playtest org, and a gateway URL for this connector.
+  case "$name" in srd-playtest-live | srdtest-dryrun) ;; *) echo "--sprite must be srd-playtest-live or srdtest-dryrun" >&2; exit 2 ;; esac
+  [ "$org" = admin-mischief-dev ] || { echo "--org must be admin-mischief-dev" >&2; exit 2; }
   [[ "$conn" =~ ^[A-Za-z0-9_-]{1,80}$ ]] || { echo "--connection must be the connector id (e.g. conn_...)" >&2; exit 2; }
   [[ "$gateway_url" =~ ^https://api\.sprites\.dev/v1/gateway/[A-Za-z0-9_./-]+$ ]] ||
     { echo "--gateway-url must be the connector's https://api.sprites.dev/v1/gateway/... chat-completions URL" >&2; exit 2; }
+  [[ "$gateway_url" == *"/$conn/"* ]] || { echo "--gateway-url must be for --connection $conn" >&2; exit 2; }
   [[ "$gw_cmd" =~ ^[A-Za-z0-9_./-]+$ ]] || { echo "--gw-cmd must be a plain command" >&2; exit 2; }
   [[ "$inner_port" =~ ^[0-9]{1,5}$ ]] || { echo "--port must be a number" >&2; exit 2; }
   [[ "$put_path" == generic || "$put_path" == custom_api ]] || { echo "--put-path must be generic or custom_api" >&2; exit 2; }
   [[ "$data_dir" =~ ^/[A-Za-z0-9_./-]+$ ]] || { echo "--data-dir must be an absolute path" >&2; exit 2; }
+  # The reviewed policy files come from #194; they're never vendored or generated here.
+  local f
+  for f in "$kill_policy" "$live_policy"; do
+    [ -f "$f" ] || { echo "missing reviewed policy file: $f (docs/hosting/, #194)" >&2; exit 2; }
+  done
+  "$PY" - "$kill_policy" "$live_policy" "$KILL_POLICY_SHAPE" <<'PY' >&2 || exit 2
+import json, sys
+try:
+    k = json.load(open(sys.argv[1]))["access_policy"]
+    live = json.load(open(sys.argv[2]))["access_policy"]
+except Exception as exc:
+    print(f"policy files must be {{\"access_policy\": {{...}}}}: {exc}")
+    sys.exit(1)
+if k != json.loads(sys.argv[3]):
+    print("the kill policy must be exactly the reviewed connector-policy-kill.json (#194): " + sys.argv[3])
+    sys.exit(1)
+kp, lp = str(k.get("name_prefix")), str(live.get("name_prefix") or "")
+if not lp or lp.startswith(kp) or kp.startswith(lp) or set(k.get("sprite_labels") or []) & set(live.get("sprite_labels") or []):
+    print("the kill policy can't match the live Sprite: its prefix and labels must not overlap the live ones")
+    sys.exit(1)
+PY
   local api="https://api.sprites.dev/v1/oauth/connections/$conn"
   [ "$put_path" = custom_api ] && api="https://api.sprites.dev/v1/oauth/connections/custom_api/$conn"
   if [ "$live" -eq 1 ] && [ "$confirmed" -ne 1 ]; then
     echo "Refusing: --live takes the playtest down. Add --i-understand-this-takes-the-playtest-down." >&2
     exit 2
   fi
-  if [ "$live" -eq 1 ]; then
-    command -v sprite >/dev/null || { echo "the sprite CLI is required" >&2; exit 2; }
-    [ -n "${SPRITES_TOKEN:-}" ] || { echo "layer 3 needs \$SPRITES_TOKEN (an org token)" >&2; exit 2; }
-    local f
-    for f in "$kill_policy" "$live_policy"; do
-      "$PY" -c 'import json,sys; p=json.load(open(sys.argv[1]))["access_policy"]; assert isinstance(p, dict)' "$f" 2>/dev/null ||
-        { echo "policy file missing or not {\"access_policy\": {...}}: $f" >&2; exit 2; }
-    done
-    # The kill must be a deny that can't match the live Sprite: allow_all false, a name prefix the live one
-    # doesn't start with (and vice versa), and none of the live labels. Selector-only (CTO): endpoint lists optional.
-    "$PY" - "$kill_policy" "$live_policy" <<'PY' >&2 || exit 2
-import json, sys
-k = json.load(open(sys.argv[1]))["access_policy"]
-live = json.load(open(sys.argv[2]))["access_policy"]
-kp, lp = str(k.get("name_prefix") or ""), str(live.get("name_prefix") or "")
-problems = []
-if k.get("allow_all") is not False:
-    problems.append("allow_all must be false")
-if not kp or lp.startswith(kp) or kp.startswith(lp):
-    problems.append("name_prefix must be set and must not overlap the live prefix")
-if set(k.get("sprite_labels") or []) & set(live.get("sprite_labels") or []):
-    problems.append("must not carry a live label")
-if problems:
-    print("the kill policy must be a deny that can't match the live Sprite: " + "; ".join(problems))
-    sys.exit(1)
-PY
-  fi
-  local url="https://$name-<org-id>.sprites.app"
-  if [ "$live" -eq 1 ]; then # the URL carries a generated org id: take it from `sprite info` (a dry run makes no calls)
-    url="$(sprite info -o "$org" -s "$name" 2>/dev/null | grep -o 'https://[A-Za-z0-9.-]*\.sprites\.app' | head -n 1)"
-    [ -n "$url" ] || { echo "could not read the Sprite URL from 'sprite info'" >&2; exit 2; }
-  fi
   local sx=(sprite exec -o "$org" -s "$name" --no-stdin --)
-  # run <description> <command...>: run it live, or print it in a dry run. Never echoes $SPRITES_TOKEN.
-  run() {
-    local what="$1"
-    shift
-    if [ "$live" -eq 1 ]; then "$@"; else echo "DRY $what: $*"; fi
-  }
-  inner_status() { "${sx[@]}" curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:$inner_port${1:-/healthz}" 2>/dev/null; }
-  anon_status() { http_status "$url/healthz"; }
+  inner_status() { "${sx[@]}" curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:$inner_port/healthz" 2>/dev/null; }
   model_status() {
     "${sx[@]}" curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H 'Content-Type: application/json' \
       --data '{"model":"x","messages":[]}' "$gateway_url" 2>/dev/null
   }
-  [ "$live" -eq 1 ] || echo "DRY RUN: no Sprite, connector or provider calls are made. Add --live --i-understand-this-takes-the-playtest-down to run."
+  # Each answer below must be an explicit token: a failed exec or an empty reply never counts as a pass.
+  children_state() { "${sx[@]}" sh -c 'if pgrep -f "srd-web --gateway" >/dev/null; then echo alive; else echo gone; fi' 2>/dev/null; }
+  kill_file_state() { "${sx[@]}" sudo sh -c "if [ -e '$data_dir/KILL' ]; then echo present; else echo gone; fi" 2>/dev/null; }
+  audit_kills() { # "yes" only when the audit log really holds a kill_on entry
+    local n
+    n="$("${sx[@]}" sudo grep -c '"kill_on"' "$data_dir/audit.jsonl" 2>/dev/null)"
+    if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ]; then echo yes; else echo "${n:-empty}"; fi
+  }
+  restored_probe() { # a real answer that isn't a refusal: non-empty, not 403, not 000, not 5xx
+    local s
+    s="$(model_status)"
+    if [[ "$s" =~ ^[1-4][0-9][0-9]$ ]] && [ "$s" != 403 ]; then echo ok; else echo "${s:-empty}"; fi
+  }
 
-  echo "== layer 1 (app kill switch) on $name"
-  run "kill on" "${sx[@]}" "$gw_cmd" kill on
-  if [ "$live" -eq 1 ]; then
-    check "kill on: /healthz 503 inside the Sprite" "got ${LAST_STATUS:-?}" wait_eq 15 503 inner_status
-    check "kill on: no srd-web children" "srd-web still running in the Sprite" \
-      sh -c '! "$@" pgrep -f "srd-web --gateway" >/dev/null 2>&1' _ "${sx[@]}"
-    check "kill on: audit records it" "no kill_on in $data_dir/audit.jsonl" \
-      sh -c '"$@" sudo grep -c kill_on "'"$data_dir"'/audit.jsonl" | grep -q "[1-9]"' _ "${sx[@]}"
+  if [ "$live" -eq 0 ]; then
+    echo "DRY RUN: no Sprite, connector or provider calls are made. Add --live --i-understand-this-takes-the-playtest-down to run."
+    echo "== layer 1 (app kill switch) on $name"
+    echo "DRY kill on:  ${sx[*]} $gw_cmd kill on   # expect /healthz 503, children 'gone', a kill_on audit entry"
+    echo "== layer 2 (URL back to org-only) on $name"
+    echo "DRY url-auth: sprite config update -o $org -s $name --url-auth sprite   # expect anonymous 401 or 403"
+    echo "== layer 3 (connector: full PUT of the reviewed deny policy) for $conn"
+    echo "DRY kill:     curl --config <0600 file with the token> -X PUT -H 'Content-Type: application/json' --data @$kill_policy $api   (full PUT, then GET and diff)"
+    echo "DRY verify:   ${sx[*]} curl -X POST $gateway_url   # expect 403"
+    echo "== restore (always, also on failure or interrupt, from the trap)"
+    echo "DRY restore:  curl --config <0600 file> -X PUT ... --data @$live_policy $api   (full PUT, GET, diff: POLICY MATCHES)"
+    echo "DRY verify:   ${sx[*]} curl -X POST $gateway_url   # expect a real non-403 answer"
+    echo "DRY kill off: ${sx[*]} $gw_cmd kill off   # expect /healthz 200 within 2 s and the kill file gone"
+    echo "== the connector is never deleted here: deleting it destroys the stored key (teardown only)"
+    echo "== layer 4 (destroy) is the last resort and is never run by this script. If it's ever needed:"
+    echo "   sprite destroy -o $org $name    # irreversible: filesystem, checkpoints and URL are gone"
+    echo "== stopping the service is NOT a kill: any request to the Sprite URL wakes it"
+    echo "---"
+    echo "DRY RUN COMPLETE (no calls made)"
+    exit 0
   fi
 
-  echo "== layer 2 (URL back to org-only) on $name"
-  run "url-auth sprite" sprite config update -o "$org" -s "$name" --url-auth sprite
-  if [ "$live" -eq 1 ]; then
-    LAST_STATUS="$(anon_status)"
-    if [ "$LAST_STATUS" != 200 ] && [ "$LAST_STATUS" != 503 ] && [ "$LAST_STATUS" != 000 ]; then
-      pass "url-auth sprite: anonymous request stopped at the Sprites edge ($LAST_STATUS)"
-    else
-      fail "url-auth sprite: anonymous request stopped at the Sprites edge" "anonymous /healthz answered $LAST_STATUS"
-    fi
-  fi
-
-  echo "== layer 3 (connector: full PUT of the reviewed deny policy) for $conn"
-  # put_policy <file>: full PUT, then read back and diff. Prints POLICY MATCHES or POLICY MISMATCH; returns non-zero on any problem.
-  put_policy() {
-    local file="$1" readback
-    readback="$(mktemp "${TMPDIR:-/tmp}/srd-connector-readback.XXXXXX.json")"
+  # ---- live
+  command -v sprite >/dev/null || { echo "the sprite CLI is required" >&2; exit 2; }
+  [ -n "${SPRITES_TOKEN:-}" ] || { echo "layer 3 needs \$SPRITES_TOKEN (an org token)" >&2; exit 2; }
+  # The token goes to curl through a 0600 --config file, never argv, so it's not visible in ps. The trap removes it.
+  CURL_AUTH="$(mktemp "${TMPDIR:-/tmp}/srd-drill-auth.XXXXXX")"
+  chmod 600 "$CURL_AUTH"
+  printf 'header = "Authorization: Bearer %s"\n' "$SPRITES_TOKEN" >"$CURL_AUTH"
+  KILLED_APP=0
+  KILLED_CONNECTOR=0
+  RESTORE_DONE=0
+  put_policy() { # put_policy <file>: a full PUT, then GET and diff. Prints POLICY MATCHES or POLICY MISMATCH.
+    local file="$1" readback rc
+    readback="$(mktemp "${TMPDIR:-/tmp}/srd-connector-readback.XXXXXX")"
     chmod 600 "$readback"
-    curl -s --fail --max-time 20 -X PUT -H "Authorization: Bearer $SPRITES_TOKEN" -H 'Content-Type: application/json' \
-      --data @"$file" "$api" >/dev/null || { echo "PUT failed"; rm -f "$readback"; return 1; }
-    curl -s --fail --max-time 20 -H "Authorization: Bearer $SPRITES_TOKEN" "$api" >"$readback" ||
-      { echo "read-back GET failed"; rm -f "$readback"; return 1; }
+    if ! curl -s --fail --max-time 20 --config "$CURL_AUTH" -X PUT -H 'Content-Type: application/json' --data @"$file" "$api" >/dev/null; then
+      echo "POLICY MISMATCH: the PUT failed"; rm -f "$readback"; return 1
+    fi
+    if ! curl -s --fail --max-time 20 --config "$CURL_AUTH" "$api" >"$readback"; then
+      echo "POLICY MISMATCH: the read-back GET failed"; rm -f "$readback"; return 1
+    fi
     "$PY" - "$file" "$readback" <<'PY'
 import json, sys
 want = json.load(open(sys.argv[1]))["access_policy"]
-got = json.load(open(sys.argv[2])).get("access_policy") or {}
+try:
+    got = json.load(open(sys.argv[2])).get("access_policy") or {}
+except Exception:
+    print("POLICY MISMATCH: the read-back is not JSON")
+    sys.exit(1)
 extra = {k: v for k, v in got.items() if k not in want and v not in (None, False, [], "")}
 bad = {k: (want[k], got.get(k)) for k in want if got.get(k) != want[k]}
 print("POLICY MATCHES" if not bad and not extra else f"POLICY MISMATCH: differs={bad} unexpected={extra}")
 sys.exit(1 if bad or extra else 0)
 PY
-    local rc=$?
+    rc=$?
     rm -f "$readback"
     return $rc
   }
-  if [ "$live" -eq 1 ]; then
-    local saved
-    saved="$(mktemp "${TMPDIR:-/tmp}/srd-connector-policy-before.XXXXXX.json")"
-    chmod 600 "$saved"
-    curl -s --fail --max-time 20 -H "Authorization: Bearer $SPRITES_TOKEN" "$api" >"$saved" ||
-      { fail "connector: read the current policy" "GET failed; nothing changed"; finish; }
-    pass "connector: current policy recorded at $saved (for the record; restore uses the reviewed live file)"
-    check "connector: full PUT of the kill policy, read back and diffed" "see the POLICY line above" put_policy "$kill_policy"
-    check "connector: model gateway answers 403 from inside the Sprite" "got ${LAST_STATUS:-?}" wait_eq 30 403 model_status
-    check "connector: restore = full PUT of the live policy, read back and diffed" "see the POLICY line above; RESTORE BY HAND" \
-      put_policy "$live_policy"
-    not_403() { local s; s="$(model_status)"; [ "$s" != 403 ] && [ "$s" != 000 ] && echo ok || echo "$s"; }
-    check "connector: restored (the model gateway no longer answers 403)" "still ${LAST_STATUS:-?}" wait_eq 30 ok not_403
-  else
-    echo "DRY record:   curl -H 'Authorization: Bearer \$SPRITES_TOKEN' $api > <0600 temp file>"
-    echo "DRY kill:     curl -X PUT -H 'Authorization: Bearer \$SPRITES_TOKEN' -H 'Content-Type: application/json' --data @$kill_policy $api   (full PUT, then GET and diff)"
-    echo "DRY verify:   ${sx[*]} curl -X POST $gateway_url   # expect 403"
-    echo "DRY restore:  curl -X PUT ... --data @$live_policy $api   (full PUT, then GET and diff)"
-    echo "DRY verify:   ${sx[*]} curl -X POST $gateway_url   # expect no longer 403"
-  fi
-  echo "== the connector is never deleted here: deleting it destroys the stored key (teardown only)"
+  # restore_all: undo every layer this run engaged, and verify. Runs at the end and from the EXIT/INT/TERM trap.
+  restore_all() {
+    [ "$RESTORE_DONE" -eq 1 ] && return 0
+    RESTORE_DONE=1
+    echo "== restore"
+    if [ "$KILLED_CONNECTOR" -eq 1 ]; then
+      check "restore: full PUT of the live policy, read back and diffed" "RESTORE THE CONNECTOR BY HAND (docs/hosting.md §2)" \
+        put_policy "$live_policy"
+      check "restore: the model gateway gives a real non-403 answer" "got ${LAST_STATUS:-?}; RESTORE BY HAND" wait_eq 30 ok restored_probe
+    fi
+    if [ "$KILLED_APP" -eq 1 ]; then
+      "${sx[@]}" "$gw_cmd" kill off >/dev/null 2>&1
+      check "restore: kill off, /healthz 200 within 2 s" "got ${LAST_STATUS:-?}; run '$gw_cmd kill off' BY HAND" wait_eq 2 200 inner_status
+      check "restore: kill file gone" "got ${LAST_STATUS:-?}" wait_eq 5 gone kill_file_state
+    fi
+    echo "== layer 2 is left org-only (url-auth sprite): going public again needs CTO sign-off and Patrick's approval"
+  }
+  # shellcheck disable=SC2317,SC2329  # invoked by the trap
+  on_exit() {
+    local rc=$?
+    # Finish the restore even if another INT or TERM arrives while it runs: a half-done restore is worse.
+    trap '' INT TERM
+    trap - EXIT
+    restore_all
+    rm -f "$CURL_AUTH"
+    if [ "$FAILS" -gt 0 ] && [ "$rc" -eq 0 ]; then rc=1; fi
+    echo "---"
+    if [ "$rc" -eq 130 ] || [ "$rc" -eq 143 ]; then
+      echo "DRILL INTERRUPTED (exit $rc): the drill did not finish; restore results are above ($FAILS of $CHECKS checks failed)"
+    elif [ "$FAILS" -eq 0 ] && [ "$rc" -eq 0 ]; then
+      echo "DRILL PASSED ($CHECKS checks)"
+    else
+      echo "DRILL FAILED ($FAILS of $CHECKS checks failed)"
+    fi
+    exit "$rc"
+  }
+  trap on_exit EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  abort_if_failed() { [ "$FAILS" -eq 0 ] || exit 1; }
 
-  echo "== layer 4 (destroy) is the last resort and is never run by this script. If it's ever needed:"
-  echo "   sprite destroy -o $org $name    # irreversible: filesystem, checkpoints and URL are gone"
+  local url
+  url="$(sprite info -o "$org" -s "$name" 2>/dev/null | grep -o 'https://[A-Za-z0-9.-]*\.sprites\.app' | head -n 1)"
+  [ -n "$url" ] || { fail "read the Sprite URL" "'sprite info' printed no URL"; exit 1; }
+
+  echo "== layer 1 (app kill switch) on $name"
+  check "before: /healthz 200 inside the Sprite" "got ${LAST_STATUS:-?}" wait_eq 10 200 inner_status
+  abort_if_failed
+  KILLED_APP=1
+  "${sx[@]}" "$gw_cmd" kill on >/dev/null 2>&1
+  check "kill on: /healthz 503 inside the Sprite" "got ${LAST_STATUS:-?}" wait_eq 15 503 inner_status
+  check "kill on: srd-web children gone" "got ${LAST_STATUS:-?}" wait_eq 15 gone children_state
+  check "kill on: audit records it" "got ${LAST_STATUS:-?}" wait_eq 5 yes audit_kills
+  abort_if_failed
+
+  echo "== layer 2 (URL back to org-only) on $name"
+  sprite config update -o "$org" -s "$name" --url-auth sprite >/dev/null 2>&1
+  anon_refused() { local s; s="$(http_status "$url/healthz")"; if [ "$s" = 401 ] || [ "$s" = 403 ]; then echo refused; else echo "${s:-empty}"; fi; }
+  check "url-auth sprite: an anonymous request gets 401 or 403" "got ${LAST_STATUS:-?}" wait_eq 30 refused anon_refused
+  abort_if_failed
+
+  echo "== layer 3 (connector: full PUT of the reviewed deny policy) for $conn"
+  KILLED_CONNECTOR=1
+  check "connector: full PUT of the kill policy, read back and diffed" "see the POLICY line above" put_policy "$kill_policy"
+  abort_if_failed
+  check "connector: the model gateway answers 403 from inside the Sprite" "got ${LAST_STATUS:-?}" wait_eq 30 403 model_status
+  abort_if_failed
+  echo "== the connector is never deleted here: deleting it destroys the stored key (teardown only)"
+  echo "== layer 4 (destroy) is the last resort and is never run by this script: sprite destroy -o $org $name"
   echo "== stopping the service is NOT a kill: any request to $url wakes it"
-  [ "$live" -eq 1 ] || { echo "---"; echo "DRY RUN COMPLETE (no calls made)"; exit 0; }
-  finish
+  exit 0 # the EXIT trap restores every layer and reports
 }
 
 case "${1:-}" in
