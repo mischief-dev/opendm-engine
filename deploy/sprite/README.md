@@ -63,4 +63,22 @@ The order matters (#203 MF4). The egress policy goes on **before** setup, becaus
 ### Deploy checklist: live proof
 
 - [ ] `sprite exec -s srd-playtest-live -- sudo -n /usr/local/sbin/srd-playtest-launch --self-test` prints `{"ok": true, ...}`. Attach the JSON to #189.
-- [ ] *CTO's manual `srdgw` checks: to be filled in verbatim from the CTO's gate file.*
+
+The CTO's live-proof list, quoted from its #203 verdict:
+
+> Probe-unknowns ruling: every one either fails closed or is covered by the fixes above. All must be PROVEN LIVE during the Infra Ops deploy, before the real-client end-to-end test, by capturing the self-test JSON from the live service start plus these manual checks run as srdgw inside the service:
+> - E_NOT_ROOT: the launcher really ran as root through sudo -n.
+> - E_NO_MOUNT_NS / E_HIDE_FAILED: /.sprite exists before the hide, and is empty and unreadable after it.
+> - E_API_SOCK: connect to api.sock fails, and the /proc walk finds no uid-10001 process outside the namespace (or there's a PID namespace).
+> - E_SUDO_WORKS: `sudo -n true` fails.
+> - E_EGRESS_POLICY: example.com is REFUSED, a raw-IP connect fails, and api.sprites.dev works.
+> - Client IP: proven in the exposure drill (runbook section 6). The header stays unset, and a set header is refused.
+
+How to run each one. Run the shell lines through `srdgw`'s environment: `sprite exec -s srd-playtest-live -- sudo -n /usr/local/sbin/srd-playtest-launch --cli -- status` gives you a hardened `srdgw` context, and the checks below use `--self-test`, which runs the same code as `srdgw` inside the service's namespaces.
+
+- [ ] **E_NOT_ROOT:** the service log `/.sprite/logs/services/srd-gateway.log` (read from outside the gateway's namespace) shows no `E_NOT_ROOT`, and `sprite-env services get srd-gateway` shows the command `/usr/bin/sudo -n /usr/local/sbin/srd-playtest-launch`.
+- [ ] **E_NO_MOUNT_NS / E_HIDE_FAILED:** before the hide, `sudo ls -la /.sprite` lists `api.sock`. After it, `--self-test` passes, which means `/.sprite` was listable first, then covered, then empty and unlistable as `srdgw`.
+- [ ] **E_API_SOCK:** `--self-test` passes (api.sock unreachable, and no `E_FOREIGN_NS`). The service runs with `unshare --pid --fork --mount-proc`, so `ps` inside the gateway shows only the namespace's processes.
+- [ ] **E_SUDO_WORKS:** `--self-test` passes; it runs `sudo -n true` as `srdgw` and requires it to fail.
+- [ ] **E_EGRESS_POLICY:** `--self-test` passes. That needs the policy file to show exactly `allow api.sprites.dev`, `example.com` to answer REFUSED/NXDOMAIN (a timeout or SERVFAIL is `E_EGRESS_UNPROVEN`), a raw-IP connect to `1.1.1.1:443` to fail, and `api.sprites.dev` to resolve.
+- [ ] **Client IP:** in the exposure drill (`docs/hosting.md` section 6). `gateway.json` has no `client_ip_header`; the launcher and setup refuse a config that sets one.
