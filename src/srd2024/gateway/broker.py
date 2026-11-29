@@ -312,7 +312,7 @@ class Broker:
                 prompt, output, cached, cost = 0, 0, 0, 0.0
             else:
                 prompt, output, cached, cost = usage
-            self.store.record_call(run_id, tester_id, prompt, output, cost, status)
+            self.store.record_call(run_id, tester_id, prompt, output, cost, status, cached)
             self.audit.write("model_call", tester=tester_id, run=run_id, status=status, prompt_tokens=prompt,
                              output_tokens=output, cached_tokens=cached, cost_usd=round(cost, 6))
         finally:
