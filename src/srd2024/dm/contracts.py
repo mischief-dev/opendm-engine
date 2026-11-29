@@ -1,0 +1,533 @@
+"""I1 contracts between the engine swarm and the DM layer (AI DM, #219 / #222).
+
+This module is the frozen interface. The engine side (exploration loop, visibility
+service, object resolution) produces these shapes, and the DM layer (narration, arc,
+retreat, decision points) consumes them. Everything here is plain JSON-able data: the
+types are `TypedDict`s, so a payload is an ordinary dict that `json.dumps` accepts as is.
+
+Ground rules (docs/dm/CONTRACTS.md has the long form):
+
+- The deterministic engine owns every mechanic. The DM layer narrates and keeps story
+  state, but it never resolves an action, rolls dice, changes object state or computes
+  visibility.
+- Every engine event has a monotonic `event_id`. Hooks, deltas and narration all carry
+  the `event_id` that caused them, so no consumer runs ahead of the engine.
+- Player-facing payloads (`PlayerView`, `VisibilityDelta`, and hooks scoped to a
+  viewer or the party) never contain a hidden tile, an unseen token, or a secret the
+  party hasn't revealed. `DMView` and DM-scoped hooks are for the DM layer and admins
+  only, and never reach a player.
+- Positions are engine positions: feet, on a 5-ft grid (`{"x": 15, "y": 10}`). A tile is
+  named by its 5-ft-aligned corner, and its id is `"x,y"` (see `tile_id`).
+
+After I1, changes to this file go through CTO only. Additive fields are versioned by
+`CONTRACTS_VERSION`.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal, TypedDict
+
+try:  # Python 3.11+ has NotRequired in typing.
+    from typing import NotRequired
+except ImportError:  # pragma: no cover
+    from typing_extensions import NotRequired  # type: ignore[assignment]
+
+CONTRACTS_VERSION = 1
+
+# ---------------------------------------------------------------------------
+# Grid primitives
+# ---------------------------------------------------------------------------
+
+TILE_FT = 5
+
+
+class Pos(TypedDict):
+    """Engine position in feet, 5-ft aligned."""
+
+    x: int
+    y: int
+
+
+def tile_id(pos: Pos | dict[str, Any]) -> str:
+    """Canonical tile id `"x,y"` (feet) for the 5-ft square that holds `pos`."""
+    x = (int(pos["x"]) // TILE_FT) * TILE_FT
+    y = (int(pos["y"]) // TILE_FT) * TILE_FT
+    return f"{x},{y}"
+
+
+def parse_tile_id(tid: str) -> Pos:
+    """Inverse of `tile_id`. Raises ValueError on a malformed id."""
+    xs, sep, ys = str(tid).partition(",")
+    if not sep:
+        raise ValueError(f"bad tile id {tid!r}")
+    x, y = int(xs), int(ys)
+    if x % TILE_FT or y % TILE_FT:
+        raise ValueError(f"tile id {tid!r} is not 5-ft aligned")
+    return {"x": x, "y": y}
+
+
+TileVisibility = Literal["hidden", "remembered", "visible"]
+"""Per-viewer tile state. Monotonic: hidden -> remembered|visible, never back to hidden."""
+
+CoverKind = Literal["none", "half", "three_quarters"]
+LightLevel = Literal["bright", "dim", "dark"]  # v1 is always "bright"; light is deferred.
+
+
+class Tile(TypedDict):
+    """Static map tile as the client may see it (only for tiles that aren't hidden)."""
+
+    id: str
+    pos: Pos
+    terrain: str  # "floor" | "wall" | "difficult" | "door" | ...
+    blocks_sight: bool
+    blocks_move: bool
+    cover: CoverKind
+    light: LightLevel
+    room_id: str | None
+
+
+# ---------------------------------------------------------------------------
+# Modes, engine events, hooks
+# ---------------------------------------------------------------------------
+
+Mode = Literal["exploration", "combat", "ended"]
+
+HOOK_TYPES: tuple[str, ...] = (
+    "scene_enter",
+    "encounter_start",
+    "secret_revealed",
+    "object_used",
+    "arc_stage_changed",
+    "choice_prompt",
+    "resolution",
+    "retreat",
+    "party_status",
+)
+"""The frozen hook vocabulary. The engine emits all of these except `arc_stage_changed`
+and `choice_prompt`. The DM layer's arc logic emits those two, through `DMHookEmit`, so
+they get event ids and land in the trace like everything else."""
+
+HookScope = Literal["party", "viewer", "dm"]
+"""Who may see a hook: `party` (every player), `viewer` (only the listed viewer ids),
+or `dm` (DM layer and admins only, never sent to a player)."""
+
+
+class EngineEvent(TypedDict):
+    """One committed engine event. `event_id` is monotonic per session, starting at 1."""
+
+    event_id: int
+    turn: int  # exploration turn counter, or combat round while in combat
+    mode: Mode
+    type: str  # e.g. "moved", "object_result", "object_rejected", "talked", "mode_changed", or a combat event type
+    actor_id: str | None
+    data: dict[str, Any]
+
+
+class Hook(TypedDict):
+    """A narration and story trigger derived from one engine event."""
+
+    hook: str  # one of HOOK_TYPES
+    event_id: int
+    scope: HookScope
+    viewer_ids: NotRequired[list[str]]  # required when scope == "viewer"
+    payload: dict[str, Any]  # shape per hook type, see the *Payload types below
+
+
+# Hook payloads ---------------------------------------------------------------
+
+
+class SceneEnterPayload(TypedDict):
+    room_id: str
+    room_name: str
+    entered_by: list[str]  # actor ids
+    how: Literal["enter", "scout", "start"]
+    visible_tile_ids: list[str]  # only the tiles in view at that moment
+    visible_object_ids: list[str]
+    visible_cast_ids: list[str]
+    first_visit: bool
+
+
+class EncounterStartPayload(TypedDict):
+    encounter_id: str
+    room_id: str
+    trigger: Literal["enter_room", "object", "talk", "dm_choice", "manual"]
+    party_ids: list[str]
+    enemy_ids: list[str]  # only enemies visible to the party; hidden ones join at reveal
+
+
+class SecretRevealedPayload(TypedDict):
+    secret_id: str
+    revealed_to: list[str]  # actor ids
+    source: Literal["object", "talk", "scene", "dm"]
+    source_id: str | None  # object id, cast id or room id
+    # Story text stays in the module. The DM layer looks it up by secret_id (DM scope).
+
+
+class ObjectUsedPayload(TypedDict):
+    result: "ObjectResult"
+
+
+class ArcStageChangedPayload(TypedDict):
+    arc_id: str
+    from_stage: str | None
+    to_stage: str
+    reason: str
+
+
+class ChoiceOption(TypedDict):
+    id: str
+    label: str
+
+
+class ChoicePromptPayload(TypedDict):
+    choice_id: str
+    prompt: str
+    options: list[ChoiceOption]
+    for_actor_ids: list[str]  # who may answer; empty means anyone in the party
+
+
+class ResolutionPayload(TypedDict):
+    resolution_id: str
+    outcome: Literal["victory", "defeat", "retreat", "choice", "other"]
+    summary_facts: dict[str, Any]
+
+
+class RetreatPayload(TypedDict):
+    actor_ids: list[str]
+    via_exit: str | None  # exit id from the module, or None for a fled combat
+    from_room: str | None
+    complete: bool  # True when the whole conscious party has left
+
+
+class PartyMember(TypedDict):
+    id: str
+    name: str
+    hp: int
+    hp_max: int
+    temp_hp: int
+    conditions: list[str]
+    down: bool  # at 0 HP
+    dead: bool
+    seat: Literal["human", "ai"]
+
+
+class PartyStatusPayload(TypedDict):
+    members: list[PartyMember]
+    mode: Mode
+    room_id: str | None
+
+
+class DMHookEmit(TypedDict):
+    """How the DM layer asks the engine to log `arc_stage_changed` or `choice_prompt`.
+
+    The engine validates the hook type and scope, gives it the next event id, and records
+    it in the trace. It changes no game state.
+    """
+
+    hook: Literal["arc_stage_changed", "choice_prompt"]
+    scope: HookScope
+    payload: dict[str, Any]
+
+
+# ---------------------------------------------------------------------------
+# Exploration intents (non-initiative mode)
+# ---------------------------------------------------------------------------
+
+ExplorationIntentType = Literal["move", "talk", "interact", "scout", "choose", "retreat", "wait"]
+
+
+class MoveIntent(TypedDict):
+    type: Literal["move"]
+    actor_id: str
+    to: Pos  # destination; the engine pathfinds with walls and closed doors
+
+
+class TalkIntent(TypedDict):
+    type: Literal["talk"]
+    actor_id: str
+    target_id: str  # cast id; the actor must see the target and be in its room
+    text: str  # free text, capped at TALK_TEXT_MAX; the DM layer maps it, the engine records it
+
+
+class InteractIntent(TypedDict):
+    type: Literal["interact"]
+    actor_id: str
+    object: "ObjectIntent"
+
+
+class ScoutIntent(TypedDict):
+    type: Literal["scout"]
+    actor_id: str
+    toward: str  # exit id or room id, looked into from where the actor stands
+
+
+class ChooseIntent(TypedDict):
+    type: Literal["choose"]
+    actor_id: str
+    choice_id: str
+    option_id: str
+
+
+class RetreatIntent(TypedDict):
+    type: Literal["retreat"]
+    actor_id: str
+    exit_id: str
+
+
+class WaitIntent(TypedDict):
+    type: Literal["wait"]
+    actor_id: str
+
+
+TALK_TEXT_MAX = 500
+EXPLORATION_MOVE_FT = 30  # each exploration turn, a token may move up to its speed (30 ft default)
+
+
+# ---------------------------------------------------------------------------
+# Interactive objects
+# ---------------------------------------------------------------------------
+
+ObjectKind = Literal["door", "lever", "container", "trap", "mechanism", "special"]
+"""v1 resolves door, lever and container. trap, mechanism and special are reserved."""
+
+
+class ObjectIntent(TypedDict):
+    actor_id: str
+    object_id: str
+    action: str  # e.g. "open", "close", "unlock", "pick", "bash", "pull", "take"
+    tool: NotRequired[str | None]  # item id (key, thieves' tools) when the action needs one
+
+
+class DiceRoll(TypedDict):
+    kind: Literal["check", "attack", "damage"]
+    skill: NotRequired[str | None]  # "athletics", "sleight_of_hand", ... or an ability "str"
+    dc: NotRequired[int | None]
+    rolls: list[int]
+    modifier: int
+    total: int
+    success: NotRequired[bool | None]
+
+
+class LinkedEffect(TypedDict):
+    object_id: str
+    state_before: str
+    state_after: str
+
+
+class ItemTransfer(TypedDict):
+    item_id: str
+    from_id: str  # object id
+    to_id: str  # actor id
+
+
+class ObjectResult(TypedDict):
+    """What the engine resolved. Narration can only describe this, never change it."""
+
+    event_id: int
+    actor_id: str
+    object_id: str
+    action: str
+    success: bool
+    state_before: str
+    state_after: str
+    rolls: list[DiceRoll]
+    costs: dict[str, int]  # e.g. {"action": 1, "movement_ft": 0}
+    damage: int  # damage dealt to the object (bash), 0 otherwise
+    object_hp: NotRequired[int | None]
+    linked_effects: list[LinkedEffect]
+    secrets_revealed: list[str]  # secret ids that fired for the first time; one-time, never again
+    items_transferred: list[ItemTransfer]
+    noise: bool  # True when the action may alert nearby creatures (bash)
+    sight_changed: bool  # True when the visibility service recomputed because of it
+    move_changed: bool
+
+
+ObjectRejectionReason = Literal[
+    "unknown_object",
+    "not_visible",
+    "out_of_reach",
+    "bad_action",
+    "wrong_state",
+    "locked",
+    "missing_tool",
+    "no_uses_left",
+    "insufficient_actions",
+    "barred",
+    "not_your_turn",
+    "in_combat",
+]
+
+
+class ObjectRejection(TypedDict):
+    """The engine refused the intent. State didn't change. The narrator phrases the reason."""
+
+    event_id: int
+    actor_id: str
+    object_id: str
+    action: str
+    reason: ObjectRejectionReason
+    detail: str  # short, player-safe; never names a hidden object or secret
+
+
+# ---------------------------------------------------------------------------
+# Visibility (fog of war)
+# ---------------------------------------------------------------------------
+
+TokenDetail = Literal["full", "marker"]
+"""`full`: the client may show name, HP band, conditions. `marker`: position only
+(reserved for partial cover; v1 always sends `full` for tokens in view)."""
+
+
+class TokenView(TypedDict):
+    id: str
+    pos: Pos
+    detail: TokenDetail
+    side: Literal["party", "enemy", "neutral"]
+    name: NotRequired[str]
+    hp_band: NotRequired[Literal["unhurt", "hurt", "bloodied", "down"]]  # enemies show a band, not numbers
+    hp: NotRequired[int]  # party members only
+    hp_max: NotRequired[int]  # party members only
+    conditions: NotRequired[list[str]]
+
+
+class ObjectView(TypedDict):
+    """An object as a player sees it: no story payload, no hidden links, no contents."""
+
+    id: str
+    kind: ObjectKind
+    pos: Pos
+    state: str
+    name: str
+    actions: list[str]  # actions the viewer could attempt now (validation still decides)
+
+
+class SightQuery(TypedDict):
+    """Engine -> visibility service."""
+
+    viewer_id: str
+    pos: Pos
+    sight_range_ft: int  # v1: module setting, default 120
+    conditions: list[str]  # "blinded" sees nothing in v1
+
+
+class VisibilityDelta(TypedDict):
+    """Visibility service -> one viewer's client, after a committed engine event."""
+
+    viewer_id: str
+    event_id: int  # the engine event that caused it
+    turn: int
+    newly_visible: list[Tile]
+    newly_remembered: list[str]  # tile ids that left view (their layout stays known)
+    tokens_appeared: list[TokenView]
+    tokens_moved: list[TokenView]
+    tokens_disappeared: list[str]
+    objects_appeared: list[ObjectView]
+    objects_changed: list[ObjectView]
+
+
+class MapSnapshot(TypedDict):
+    """Full per-viewer state, on join or reconnect."""
+
+    viewer_id: str
+    event_id: int  # last engine event already applied
+    turn: int
+    bounds: dict[str, int]  # {min_x, min_y, max_x, max_y}, feet; the outline is not a secret
+    tiles: list[Tile]  # every tile that isn't hidden
+    visibility: dict[str, TileVisibility]  # tile id -> state, for every tile that isn't hidden
+    tokens: list[TokenView]  # only tokens currently visible
+    objects: list[ObjectView]  # only objects that have been seen and aren't hidden
+
+
+class PlayerView(TypedDict):
+    """Everything one player's client may receive. Leak tests run on this, serialized."""
+
+    viewer_id: str
+    event_id: int
+    mode: Mode
+    map: MapSnapshot
+    party: list[PartyMember]
+    room_id: str | None
+    known_secrets: list[str]  # secret ids revealed to this viewer (ids only; text comes via narration)
+    open_choice: ChoicePromptPayload | None
+    hooks: list[Hook]  # recent hooks with scope party, or viewer scope naming this viewer
+
+
+class TableView(TypedDict):
+    """Stream or table view: the union of what the party sees now. Still player-safe."""
+
+    event_id: int
+    mode: Mode
+    map: MapSnapshot  # viewer_id == "table"
+    party: list[PartyMember]
+
+
+class DMView(TypedDict):
+    """Everything. For the DM layer and admins only. Never serialized to a player."""
+
+    event_id: int
+    mode: Mode
+    module_id: str
+    state: dict[str, Any]  # full exploration state, including combat state while in combat
+    per_viewer: dict[str, MapSnapshot]
+
+
+# ---------------------------------------------------------------------------
+# Arc and event snapshots (DM-layer story state, engine-recorded)
+# ---------------------------------------------------------------------------
+
+
+class ArcSnapshot(TypedDict):
+    """PROVISIONAL until the DM swarm's fields land (via CTO, by 4 PM ET on Nov 29)."""
+
+    arc_id: str
+    stage_id: str
+    stages_seen: list[str]
+    flags: dict[str, bool | int | str]
+    secrets_revealed: list[str]
+    choices_made: dict[str, str]  # choice id -> option id
+    resolution_id: str | None
+
+
+class EventSnapshot(TypedDict):
+    """What the DM layer reads after each engine step."""
+
+    event: EngineEvent
+    hooks: list[Hook]
+    deltas: dict[str, VisibilityDelta]  # viewer id -> delta
+    party_status: PartyStatusPayload
+    arc: ArcSnapshot | None
+
+
+# ---------------------------------------------------------------------------
+# Narration (PROVISIONAL: the DM swarm drafts it by 4 PM ET, CTO fixes it at I1)
+# ---------------------------------------------------------------------------
+
+NarratorMode = Literal["off", "template", "gemini"]
+NARRATION_TEXT_MAX = 1200
+
+
+class NarrationRequest(TypedDict):
+    """Engine/DM layer -> narrator. `facts` holds only what the audience may know."""
+
+    request_id: str
+    event_id: int
+    hook: str  # one of HOOK_TYPES
+    audience: HookScope
+    viewer_ids: list[str]
+    facts: dict[str, Any]  # player-safe: built from PlayerView data and revealed secrets only
+    style: NotRequired[str]  # e.g. "dm_voice"
+    max_chars: int
+
+
+class NarrationLine(TypedDict):
+    """Narrator -> clients. Narration never changes state."""
+
+    request_id: str
+    event_id: int
+    text: str  # plain text, <= NARRATION_TEXT_MAX, no markup
+    source: NarratorMode
+    audience: HookScope
+    viewer_ids: list[str]
+
+
+__all__ = [name for name in dir() if not name.startswith("_")]
