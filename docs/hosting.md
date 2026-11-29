@@ -112,6 +112,11 @@ To repeat it, for example after a Sprites change, use the same probe the same wa
    - `public_origin` set to the URL from `sprite info`;
    - `data_dir` set to `/srv/srd-playtest/data`;
    - **`caps.global_day_usd: 2`** for the first deploy (calibration). Raising it to 25 is a reviewed PR plus a redeploy.
+   - **`narrator`** (#217) is `"off"` by default, which means no narrator flag. `"offline"` gives the deterministic DM.
+     - **`"broker"`** turns on the AI DM. Its model calls go through the gateway's broker on each run's pass, are metered by the same caps, and fall back to offline text on any refusal or failure.
+     - **It's a spend change:** with `"broker"`, even an offline-seat run is a paid run. It uses a run token and can owe feedback.
+     - **Turning it on** is a reviewed PR to `gateway.json` plus a redeploy (section 11), never an in-place edit.
+     - **One place only:** set it with this key, not with `--narrator` in `srd_web_cmd`. The config refuses both.
 6. **Install:** `SX sudo bash deploy/sprite/setup.sh app.tar gateway.json <reviewed-sha>`. setup **installs only**. It proves egress closed before installing anything and prints which proof it used:
    - `egress proof: policy file …` when `/.sprite/policy/network.json` exists, which must then match exactly;
    - `egress proof: behavioural probe …` when the file is absent (ENOENT). The probe is then mandatory: `example.com` and `generativelanguage.googleapis.com` must answer REFUSED/NXDOMAIN, a raw-IP connect to `1.1.1.1:443` must fail, and `api.sprites.dev` must resolve.

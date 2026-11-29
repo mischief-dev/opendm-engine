@@ -17,12 +17,15 @@ import hashlib
 import json
 import os
 import re
+import threading
 from typing import Any, Protocol
 
 from .agents import (
     AnthropicDriver,
     BaseLLMDriver,
     HttpTransport,
+    OpenAICompatDriver,
+    ProviderUnavailable,
     _assert_safe_llm_url,
     _reject_control_chars_in_secret,
     create_driver,
@@ -1389,7 +1392,8 @@ class LLMNarrator:
             "facts": payload_data,
         }
         user_prompt = json.dumps(user_obj, separators=(",", ":"), sort_keys=True)
-        url, headers, payload = self._driver._build_request(system_prompt, user_prompt)
+        driver = self._driver_for_call()
+        url, headers, payload = driver._build_request(system_prompt, user_prompt)
         # Re-apply narrator's bounded token cap so decision-driver MIN_MAX_TOKENS floors
         # (e.g. 4096 / Gemini 16384) do not let reasoning models bill thousands of tokens per beat.
         if isinstance(payload, dict):
@@ -1401,9 +1405,15 @@ class LLMNarrator:
             if isinstance(gen_cfg, dict) and "maxOutputTokens" in gen_cfg:
                 gen_cfg["maxOutputTokens"] = self.max_tokens
         _assert_safe_llm_url(url)
-        resp = self._driver._transport(url, headers, payload, self.timeout_s)
-        raw_text, _usage = self._driver._parse_response(resp)
+        resp = driver._transport(url, headers, payload, self.timeout_s)
+        raw_text, _usage = driver._parse_response(resp)
         return _strip_llm_formatting(raw_text)
+
+    def _driver_for_call(self) -> BaseLLMDriver:
+        return self._driver
+
+    def _on_llm_error(self, exc: BaseException) -> None:
+        """Called when a model call fails, before the offline fallback is used."""
 
     def _call_jev_choice(
         self,
@@ -1483,8 +1493,8 @@ class LLMNarrator:
                 self.last_source = "llm"
                 self._remember(cleaned)
                 return cleaned
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - any failure falls back to offline text
+            self._on_llm_error(exc)
 
         self.last_source = "offline"
         fb_raw = fallback_fn()
@@ -1539,6 +1549,104 @@ class LLMNarrator:
             lambda: self._fallback.narrate_finish(clean_res, clean_ctx),
             lambda narr: narr.narrate_finish(clean_res, clean_ctx),
         )
+
+
+# ---------------------------------------------------------------------------
+# Broker-backed narrator (hosted playtest gateway, #217)
+# ---------------------------------------------------------------------------
+
+BROKER_NARRATOR_SPEC = "broker"
+# Gemini counts thinking against maxOutputTokens, so a narrator-sized 220 can come back empty. The broker clamps
+# this to `provider.max_tokens` and reserves the worst case against the caps; prose is still cut to MAX_NARRATION_CHARS.
+BROKER_NARRATOR_MAX_TOKENS = 1024
+
+
+class _NoPass(Exception):
+    """No live run pass: narrate offline without calling anything."""
+
+
+class BrokerNarrator(LLMNarrator):
+    """`--narrator broker`: the AI DM for `srd-web --gateway` children.
+
+    Every model call goes to the gateway's broker on the current run's pass (`set_pass`): its OpenAI-compatible
+    base_url and run-scoped bearer, never a provider key. The broker pins the model, clamps `max_tokens` and meters
+    the call against the per-run, per-tester-day and global-day caps, so narration shares the run's budget.
+
+    Fail closed: without a pass, or after the broker refuses the pass (cap reached, run ended, unknown run), every
+    beat is offline narration and nothing is called until the next pass. Any other failure falls back to offline
+    text for that beat. A narrator error never reaches the game.
+    """
+
+    def __init__(
+        self,
+        *,
+        style: str = "classic",
+        temperature: float = DEFAULT_NARRATOR_TEMPERATURE,
+        max_tokens: int = BROKER_NARRATOR_MAX_TOKENS,
+        timeout_s: float = DEFAULT_NARRATOR_TIMEOUT_S,
+        http_transport: HttpTransport | None = None,
+    ) -> None:
+        # The placeholder driver is never called: every call builds a driver from the live pass.
+        super().__init__(
+            "openai-compat:broker",
+            style=style,
+            api_base="http://127.0.0.1",
+            api_key="",
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout_s=timeout_s,
+            http_transport=http_transport,
+        )
+        self.name = f"broker:{self.style}"
+        self._http_transport = http_transport
+        self._pass_lock = threading.Lock()
+        self._pass: tuple[str, str, str] | None = None  # (base_url, bearer, model)
+        self._refused = False
+
+    def set_pass(self, base_url: str, bearer: str, model: str | None = None) -> None:
+        _assert_safe_llm_url(str(base_url))
+        with self._pass_lock:
+            self._pass = (str(base_url).rstrip("/"), str(bearer), str(model or "broker"))
+            self._refused = False
+
+    def clear_pass(self) -> None:
+        with self._pass_lock:
+            self._pass = None
+            self._refused = False
+
+    @property
+    def has_live_pass(self) -> bool:
+        with self._pass_lock:
+            return self._pass is not None and not self._refused
+
+    def _driver_for_call(self) -> BaseLLMDriver:
+        with self._pass_lock:
+            live = None if self._refused else self._pass
+        if live is None:
+            raise _NoPass()
+        base_url, bearer, model = live
+        return OpenAICompatDriver(
+            model,
+            api_base=base_url,
+            api_key=bearer,
+            temperature=self.temperature,
+            max_tokens=self.max_tokens,
+            timeout_s=self.timeout_s,
+            http_transport=self._http_transport,
+        )
+
+    def _on_llm_error(self, exc: BaseException) -> None:
+        # 401/402/403 from the broker: the pass is spent, capped or gone. Stop calling until the next pass.
+        if isinstance(exc, ProviderUnavailable):
+            with self._pass_lock:
+                self._refused = True
+
+    def _secret_values(self) -> list[str]:
+        vals = super()._secret_values()
+        with self._pass_lock:
+            if self._pass is not None and self._pass[1]:
+                vals.append(self._pass[1])
+        return vals
 
 
 # ---------------------------------------------------------------------------
@@ -1617,6 +1725,8 @@ __all__ = [
     "Narrator",
     "OfflineNarrator",
     "LLMNarrator",
+    "BrokerNarrator",
+    "BROKER_NARRATOR_SPEC",
     "create_narrator",
     "make_narration_entry",
     "sanitize_narration_text",

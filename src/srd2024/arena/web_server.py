@@ -76,7 +76,15 @@ from .llm_seats import (
     is_llm_profile_id,
     make_llm_driver,
 )
-from .narrator import DM_STYLES, NARRATION_SOURCES, LLMNarrator, create_narrator, make_narration_entry
+from .narrator import (
+    BROKER_NARRATOR_SPEC,
+    DM_STYLES,
+    NARRATION_SOURCES,
+    BrokerNarrator,
+    LLMNarrator,
+    create_narrator,
+    make_narration_entry,
+)
 from .scenarios import load_scenario
 from .gateway_child import (
     BROKER_CHILD_KEY_ENV,
@@ -1173,40 +1181,66 @@ class TabletopSession:
         """
         cfg = self.config
         seats = self._llm_seats()
+        # #217: a broker narrator makes paid calls too, so a run with only offline seats asks for a pass as well.
+        broker_narrator = self.narrator if isinstance(self.narrator, BrokerNarrator) else None
         self._last_exc = None
         with self._cv:
             self.gateway_lock = None
         grant = self._gw_grant if self._resume_from is not None else None
         if self._gw_grant is not None and grant is None:
             self._end_gateway_run({"outcome": "abandoned"})
-        if seats and grant is None:
+        if (seats or broker_narrator is not None) and grant is None:
             try:
                 if self.broker is None:
                     raise BrokerError("No playtest broker is configured.")
                 grant = self.broker.open_run("dungeon" if cfg.dungeon is not None else "encounter", seats)
-            except BrokerRefused as refused:
-                with self._cv:
-                    self.gateway_lock = {"status": refused.status, "reason": refused.reason}
-                    self.status = "error"
-                    self.error = _GATEWAY_LOCK_TEXT.get(refused.reason, "The playtest gateway did not start this run.")
-                    self._cv.notify_all()
-                return
-            except BrokerError as exc:
-                with self._cv:
-                    self.status = "error"
-                    self.error = str(exc)
-                    self._cv.notify_all()
-                return
+            except (BrokerRefused, BrokerError) as exc:
+                if not seats:
+                    # Only the narrator wanted the pass: play the run with offline narration (fail closed, #217).
+                    grant = None
+                else:
+                    self._refuse_gateway_run(exc)
+                    return
             self._gw_grant = grant
         saved = (cfg.api_base, cfg.api_key_env)
         if grant is not None:
             os.environ[RUN_BEARER_ENV] = grant["run_bearer"]
             cfg.api_base, cfg.api_key_env = grant["base_url"], RUN_BEARER_ENV
+            if broker_narrator is not None:
+                broker_narrator.set_pass(grant["base_url"], grant["run_bearer"], grant.get("model"))
         try:
             self._run_body()
         finally:
+            if broker_narrator is not None:
+                self._await_narration(2 * broker_narrator.timeout_s + 2)
+                broker_narrator.clear_pass()
             cfg.api_base, cfg.api_key_env = saved
             os.environ.pop(RUN_BEARER_ENV, None)
+        self._end_gateway_pass(grant)
+
+    def _await_narration(self, timeout_s: float) -> None:
+        """Let queued narration beats use the pass before it ends (bounded; late beats fall back to offline)."""
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            with self._cv:
+                if self._narration_pending <= 0:
+                    return
+            time.sleep(0.05)
+
+    def _refuse_gateway_run(self, exc: BrokerRefused | BrokerError) -> None:
+        if isinstance(exc, BrokerRefused):
+            with self._cv:
+                self.gateway_lock = {"status": exc.status, "reason": exc.reason}
+                self.status = "error"
+                self.error = _GATEWAY_LOCK_TEXT.get(exc.reason, "The playtest gateway did not start this run.")
+                self._cv.notify_all()
+            return
+        with self._cv:
+            self.status = "error"
+            self.error = str(exc)
+            self._cv.notify_all()
+
+    def _end_gateway_pass(self, grant: dict[str, Any] | None) -> None:
         if grant is None or self.status == "paused":
             return
         if self.status == "finished":
@@ -2680,7 +2714,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--narrator",
         dest="narrator",
         default=None,
-        help="Optional AI DM / Narrator spec: 'offline' or a live LLM spec (anthropic:<model>, openai:<model>, xai:<model>, gemini:<model>, openai-compat:<model>, typesafe:<model>).",
+        help="Optional AI DM / Narrator spec: 'offline' or a live LLM spec (anthropic:<model>, openai:<model>, xai:<model>, gemini:<model>, openai-compat:<model>, typesafe:<model>). With --gateway: only 'offline' or 'broker' (model calls through the gateway's broker on the run's pass).",
     )
     p.add_argument(
         "--dm-style",
@@ -2727,15 +2761,22 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _is_broker_narrator_spec(spec: Any) -> bool:
+    return isinstance(spec, str) and spec.strip().lower() == BROKER_NARRATOR_SPEC
+
+
 def _check_gateway_narrator(spec: Any) -> None:
-    """In --gateway mode, refuse any narrator except absent (None) or 'offline'."""
+    """In --gateway mode, refuse any narrator except absent (None), 'offline' or 'broker' (#217).
+
+    `broker` is the only live narrator allowed there: its calls go to the gateway's broker on the run's pass. A
+    direct-provider spec (gemini:, openai-compat:, ...) would need a key or endpoint of its own, so it is refused."""
     if spec is None:
         return
-    if isinstance(spec, str) and spec.strip().lower() == "offline":
+    if isinstance(spec, str) and spec.strip().lower() in ("offline", BROKER_NARRATOR_SPEC):
         return
     raise ValueError(
         "--narrator with a live LLM spec is not allowed with --gateway "
-        "(only absent or --narrator offline is allowed)."
+        "(only absent, --narrator offline or --narrator broker is allowed)."
     )
 
 
@@ -2753,6 +2794,8 @@ def config_from_args(args: argparse.Namespace) -> TabletopConfig:
     public_origin = getattr(args, "public_origin", None)
     if public_origin is not None and not gateway:
         raise ValueError("--public-origin needs --gateway.")
+    if _is_broker_narrator_spec(getattr(args, "narrator", None)) and not gateway:
+        raise ValueError("--narrator broker needs --gateway (it narrates through the playtest gateway's broker).")
     trace_dir_raw = getattr(args, "trace_dir", None)
     if trace_dir_raw is not None and not gateway:
         raise ValueError("--trace-dir needs --gateway.")
@@ -2877,6 +2920,10 @@ def config_from_args(args: argparse.Namespace) -> TabletopConfig:
 def build_narrator(config: TabletopConfig) -> Any:
     if config.gateway:
         _check_gateway_narrator(config.narrator_spec)
+    if _is_broker_narrator_spec(config.narrator_spec):
+        if not config.gateway:
+            raise ValueError("--narrator broker needs --gateway (it narrates through the playtest gateway's broker).")
+        return BrokerNarrator(style=config.dm_style)
     return create_narrator(
         config.narrator_spec,
         style=config.dm_style,

@@ -43,6 +43,7 @@ class Pricing:
 
 # Output tokens reserved for thinking per call, on top of max_tokens, before the provider reports usage (#182):
 # the per-run and daily caps are checked against this worst case, so one call can't blow through them.
+NARRATOR_MODES = ("off", "offline", "broker")
 THINKING_RESERVE_TOKENS: dict[str, int] = {"none": 0, "low": 2048, "medium": 8192, "high": 16384, "xhigh": 32768}
 
 
@@ -160,6 +161,9 @@ class GatewayConfig:
     # None (default) means the TCP peer is used, and behind a proxy all clients share the per-IP /i/ bucket.
     client_ip_header: str | None = None
     retention: Retention = Retention()
+    # #217: the narrator each child runs. "off" passes no --narrator; "offline" is the deterministic narrator;
+    # "broker" is the AI DM, whose model calls go through this gateway's broker on the run's pass (metered by caps).
+    narrator: str = "off"
 
     @property
     def public_host(self) -> str:
@@ -281,6 +285,11 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
     cmd = raw.get("srd_web_cmd")
     if not (isinstance(cmd, list) and cmd and all(isinstance(x, str) and x for x in cmd)):
         raise ConfigError("srd_web_cmd must be a non-empty list of strings (e.g. [\"python3\", \"bin/srd-web\"]).")
+    narrator = raw.get("narrator", "off")
+    if narrator not in NARRATOR_MODES:
+        raise ConfigError(f"narrator must be one of {list(NARRATOR_MODES)}, got {narrator!r}.")
+    if narrator != "off" and any(x == "--narrator" or x.startswith("--narrator=") for x in cmd):
+        raise ConfigError("Set the narrator in one place: drop --narrator from srd_web_cmd when the narrator key is set.")
     kill = raw.get("kill_file")
     cih = raw.get("client_ip_header")
     if cih is not None:
@@ -319,4 +328,5 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
         builder=bool(raw.get("builder", True)),
         client_ip_header=cih,
         retention=retention,
+        narrator=narrator,
     )
