@@ -10,6 +10,7 @@ import {
   finishActions,
   groupMenu,
   isReplayHash,
+  itemTargetsId,
   itemsTargeting,
   logKind,
   menuBody,
@@ -17,6 +18,7 @@ import {
   newLines,
   reachableSquares,
   readToken,
+  reconcilePickedTarget,
   resolveClickNote,
   squareAt,
   statusText,
@@ -443,4 +445,70 @@ test("validateState accepts and fail-closes on human_reactions and view.self.rea
   const badSelf = state({ human_reactions: "manual" });
   badSelf.view.self.reaction_policy = "sometimes";
   assert.equal(validateState(badSelf).ok, false);
+});
+
+test("reconcilePickedTarget persists across actions and turns and clears on defeat, illegality, or session end (#166)", () => {
+  // 1. Mid-turn Extra Attack: target stays selected while legal actions still target it.
+  const midTurn = state({ decision: 2 });
+  midTurn.view.self.resources = { action: false, bonus_action: true, reaction: true, attacks_remaining: 1, surge_action: false };
+  assert.deepEqual(reconcilePickedTarget("goblin-1", midTurn), { id: "goblin-1", reason: null });
+  assert.equal(itemTargetsId(midTurn.menu[0], "goblin-1"), true);
+  assert.equal(itemTargetsId(midTurn.menu[1], "goblin-1"), false);
+  assert.equal(itemTargetsId(midTurn.menu[4], "goblin-1"), true);
+
+  // 2. End of turn (all attacks spent, only End turn / self-bonus left): target persists across End turn + running into next turn.
+  const endOfTurn = state({
+    decision: 3,
+    menu: [
+      { index: 1, category: "tactical", label: "Second Wind", summary: "Heal self", intent: { type: "class_feature", actor_id: "pc-bram", feature: "second_wind" }, meta: {} },
+      { index: 2, category: "turn", label: "End turn", summary: "End", intent: { type: "end_turn", actor_id: "pc-bram" }, meta: {} },
+    ],
+  });
+  endOfTurn.view.self.resources = { action: false, bonus_action: true, reaction: true, attacks_remaining: 0, surge_action: false };
+  assert.deepEqual(reconcilePickedTarget("goblin-1", endOfTurn), { id: "goblin-1", reason: null });
+
+  // While AI seats act (`status: "running"`), alive target persists.
+  const aiTurn = state({ status: "running", decision: null, menu: [] });
+  assert.deepEqual(reconcilePickedTarget("goblin-1", aiTurn), { id: "goblin-1", reason: null });
+
+  // Next turn starts (`round: 2`, Action refreshed) and target is still legal -> persists.
+  const nextTurn = state({ decision: 4 });
+  nextTurn.view.round = 2;
+  assert.deepEqual(reconcilePickedTarget("goblin-1", nextTurn), { id: "goblin-1", reason: null });
+
+  // 3. Clears immediately on defeat (both on awaiting_input and during running).
+  const defeated = state({ decision: 5, menu: [{ index: 1, category: "turn", label: "End turn", summary: "End", intent: { type: "end_turn", actor_id: "pc-bram" }, meta: {} }] });
+  defeated.view.enemies[0].alive = false;
+  defeated.view.self.resources = { action: false, bonus_action: false, reaction: true, attacks_remaining: 0, surge_action: false };
+  assert.deepEqual(reconcilePickedTarget("goblin-1", defeated), { id: null, reason: "Goblin Scout A was defeated." });
+
+  const defeatedRunning = state({ status: "running", decision: null, menu: [] });
+  defeatedRunning.view.enemies[0].alive = false;
+  assert.deepEqual(reconcilePickedTarget("goblin-1", defeatedRunning), { id: null, reason: "Goblin Scout A was defeated." });
+
+  // 4. Clears on illegality: active seat has Action (or another valid target), but no legal action targets picked enemy.
+  const outOfRange = state({
+    decision: 6,
+    menu: [{ index: 1, category: "turn", label: "End turn", summary: "End", intent: { type: "end_turn", actor_id: "pc-bram" }, meta: {} }],
+  });
+  assert.deepEqual(reconcilePickedTarget("goblin-1", outOfRange), { id: null, reason: "No legal action targets Goblin Scout A right now." });
+
+  // Also clears when main action is spent, if a bonus action can target a different combatant while picked has no legal actions.
+  const otherBonusTarget = state({
+    decision: 7,
+    menu: [
+      { index: 1, category: "attack", label: "Offhand Dagger -> Goblin Scout B", summary: "Hit B", intent: { type: "attack", actor_id: "pc-bram", target_id: "goblin-2" }, meta: {} },
+      { index: 2, category: "turn", label: "End turn", summary: "End", intent: { type: "end_turn", actor_id: "pc-bram" }, meta: {} },
+    ],
+  });
+  otherBonusTarget.view.self.resources = { action: false, bonus_action: true, reaction: true, attacks_remaining: 0, surge_action: false };
+  assert.deepEqual(reconcilePickedTarget("goblin-1", otherBonusTarget), { id: null, reason: "No legal action targets Goblin Scout A right now." });
+
+  // 5. Clears on missing target (new room) or non-combat session status (short_rest, finished, builder, paused, error).
+  const missingTarget = state({ decision: 8 });
+  assert.deepEqual(reconcilePickedTarget("mon-old-room", missingTarget), { id: null, reason: null });
+  for (const stName of ["short_rest", "finished", "builder", "paused", "error"]) {
+    const nonCombat = state({ status: stName, decision: null, menu: [] });
+    assert.deepEqual(reconcilePickedTarget("goblin-1", nonCombat), { id: null, reason: null }, stName);
+  }
 });
