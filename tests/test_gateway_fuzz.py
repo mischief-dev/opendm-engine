@@ -51,7 +51,7 @@ class TestParsersFuzz(unittest.TestCase):
                 self.assertRegex(got, r"^[A-Za-z0-9_-]{16,128}$")
                 self.assertEqual(header.count(SESSION_COOKIE + "="), 1, header)
         self.assertIsNone(session_secret_from_cookie_header(f"{SESSION_COOKIE}={good}; {SESSION_COOKIE}={good}"))
-        self.assertIsNone(session_secret_from_cookie_header(f"{SESSION_COOKIE}={good}" + "; x=y" * 2000))
+        self.assertIsNone(session_secret_from_cookie_header(f"{SESSION_COOKIE}={good}" + "; x=y" * 4000))  # over the cap
 
     def test_bearer_parser(self) -> None:
         r = random.Random(7)

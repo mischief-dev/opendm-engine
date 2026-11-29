@@ -13,6 +13,8 @@ Kill switch: the kill file exists (or `kill on` was run) -> every route answers 
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -32,6 +34,7 @@ from .config import GatewayConfig, load_config
 from .feedback import Feedback, pick_decision_question, read_trace
 from .httputil import (
     INVITE_CODE_RE,
+    SESSION_COOKIE,
     BadRequest,
     RateLimiter,
     bearer,
@@ -62,6 +65,26 @@ GATEWAY_HEADERS = {
     "Cache-Control": "no-store",
 }
 _PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+
+# The invite interstitial (#213). A 303 from /i/<code> to / is a redirect inside a navigation that usually started
+# cross-site (a DM link), so browsers withhold the new SameSite=Strict cookie on the redirected request, and a reload
+# of that navigation stays cross-site. The 200 page sets the cookie, then a same-origin script navigates to /, which
+# is a same-site request that carries it. The page is fixed bytes: the code is never reflected.
+_JOINED_SCRIPT = "location.replace('/');"
+_JOINED_STYLE = "body{font-family:sans-serif;max-width:36em;margin:4em auto}"
+
+
+def _csp_hash(src: str) -> str:
+    return "'sha256-" + base64.b64encode(hashlib.sha256(src.encode()).digest()).decode() + "'"
+
+
+JOINED_CSP = (f"default-src 'none'; script-src {_csp_hash(_JOINED_SCRIPT)}; style-src {_csp_hash(_JOINED_STYLE)}; "
+              "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+JOINED_PAGE = (f"<!doctype html><meta charset=utf-8><title>You're in</title><style>{_JOINED_STYLE}</style>"
+               "<h1>You're in</h1><p>Your invite worked. Taking you to the playtest&hellip;</p>"
+               "<p><a href=\"/\">Continue</a></p>"
+               f"<script>{_JOINED_SCRIPT}</script>").encode()
 
 
 def _page(title: str, text: str) -> bytes:
@@ -101,6 +124,7 @@ class Gateway:
         self.tester_rate = RateLimiter(lim.tester_rps, lim.tester_burst)
         self.invite_rate = RateLimiter(lim.invite_ip_per_hour / 3600.0, lim.invite_ip_per_hour)
         self.public_server = _PublicServer(self, bind, port)
+        self.access_log: Callable[[str], None] = _stderr_line
         self._threads: list[threading.Thread] = []
         self._stop = threading.Event()
 
@@ -222,6 +246,10 @@ class Gateway:
         return True
 
 
+def _stderr_line(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
 class _QuietErrors:
     """Client disconnects are normal; anything else goes to the audit log by type only (no traceback, no data)."""
 
@@ -292,6 +320,7 @@ class _Base(BaseHTTPRequestHandler):
         return ""
 
     def send_response(self, code: int, message: str | None = None) -> None:  # no Server/Date headers
+        self._status = code
         self.log_request(code)
         self.send_response_only(code, message)
 
@@ -369,6 +398,7 @@ class _PublicHandler(_Base):
 
     def _handle(self) -> None:
         gw = self.server.gw
+        self._status = 0  # handlers are reused across keep-alive requests
         try:
             path, target = self._target()
             if gw.killed():
@@ -381,8 +411,20 @@ class _PublicHandler(_Base):
             if path.startswith("/i/"):
                 self._invite(path[3:])
                 return
-            secret = session_secret_from_cookie_header(self.headers.get("Cookie"))
+            cookies = self.headers.get_all("Cookie") or []
+            secret = session_secret_from_cookie_header(cookies)
             tester_id = gw.store.session_tester(secret) if secret else None
+            try:
+                self._authed(tester_id, path, target)
+            finally:
+                self._access(path, cookies, tester_id is not None)
+        except BadRequest as exc:
+            self.close_connection = True
+            self._json(exc.status, {"error": exc.message})
+
+    def _authed(self, tester_id: str | None, path: str, target: str) -> None:
+        gw = self.server.gw
+        try:
             if tester_id is None:
                 self._html(401, "Invite needed", "This playtest is invite-only. Open your invite link to start.")
                 return
@@ -396,6 +438,14 @@ class _PublicHandler(_Base):
         except BadRequest as exc:
             self.close_connection = True
             self._json(exc.status, {"error": exc.message})
+
+    def _access(self, path: str, cookies: list[str], valid: bool) -> None:
+        """One line per request to / or an authenticated route (#213): the status, whether a session cookie was sent
+        and whether it was valid. Never a value, a path beyond its route class, or an IP."""
+        present = any(p.strip().partition("=")[0] == SESSION_COOKIE for c in cookies for p in c.split(";"))
+        route = "root" if path == "/" else "gw" if path.startswith("/gw/") else "app"
+        self.server.gw.access_log(f"srd-gateway access: route={route} status={getattr(self, '_status', 0)} "
+                                  f"session_cookie={'y' if present else 'n'} valid={'y' if valid else 'n'}")
 
     def _invite(self, code: str) -> None:
         gw = self.server.gw
@@ -417,13 +467,15 @@ class _PublicHandler(_Base):
             return
         tester_id, secret = res
         gw.audit.write("invite_redeem", tester=tester_id)
-        self.send_response(303)
-        for k, v in GATEWAY_HEADERS.items():
+        self.send_response(200)
+        for k, v in GATEWAY_HEADERS.items():  # includes Cache-Control: no-store and Referrer-Policy: no-referrer
             self.send_header(k, v)
-        self.send_header("Location", "/")
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Security-Policy", JOINED_CSP)
         self.send_header("Set-Cookie", session_cookie(secret, cfg.session_ttl_days * 86400))
-        self.send_header("Content-Length", "0")
+        self.send_header("Content-Length", str(len(JOINED_PAGE)))
         self.end_headers()
+        self.wfile.write(JOINED_PAGE)
 
     def _same_origin_post(self) -> None:
         cfg = self.server.gw.config

@@ -185,6 +185,15 @@ SX srdgw status            # testers, tokens, today's spend, kill state
 
 - Handles are 1–40 characters of letters, digits, `_`, `-` and `.`. Don't use emails or real names. There are at most 5 testers.
 - Send each invite link only by DM, to that tester. A link is single use and expires in 7 days. If a tester loses their cookie, revoke them and send a new invite.
+- **What the tester sees (#213):**
+  - Opening the link shows a short "You're in" page that sets the session cookie and moves on to the game by itself.
+  - If it doesn't move on, the tester taps **Continue**.
+  - The link isn't a redirect, because a browser withholds the new `SameSite=Strict` cookie on a redirect that began with a link clicked in another site or app, and a reload doesn't fix that. That's the "Invite needed" after a good redeem.
+- **If a tester still sees "Invite needed":**
+  - Read the access lines with `SX tail -n 200 /.sprite/logs/services/srd-gateway.log | grep 'srd-gateway access'`. Each line has the route, the status, `session_cookie=y|n` and `valid=y|n`, and never a value.
+  - `session_cookie=n` means the browser didn't send the cookie. Check for a private window, blocked cookies, or a different host.
+  - `session_cookie=y valid=n` means the session is expired, revoked or malformed. Revoke the tester and send a new invite.
+  - Other cookies on the origin, such as the Sprites login cookie, are ignored, as long as all of them together stay under 16 KiB.
 
 ## 9. Kill switch: four layers, mildest first
 
