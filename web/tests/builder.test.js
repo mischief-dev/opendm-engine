@@ -4,7 +4,10 @@ import test from "node:test";
 
 import {
   DEFAULT_LIMITS,
+  DEFAULT_MAX_ROUNDS,
   MAX_IMPORT_BYTES,
+  MAX_MAX_ROUNDS,
+  MIN_MAX_ROUNDS,
   POINT_BUY_BUDGET,
   REACTION_POLICIES,
   REACTION_POLICY_LABELS,
@@ -24,10 +27,12 @@ import {
   builderStateFromDraft,
   computeLocalBudget,
   createBuilderState,
+  effectiveRoomMaxRounds,
   exportFilename,
   isClassProficientWithArmor,
   isClassProficientWithShield,
   isClassProficientWithWeapon,
+  isValidMaxRounds,
   monsterQueryString,
   pcClassOptions,
   pointBuySpent,
@@ -35,7 +40,9 @@ import {
   removePcWeapon,
   roomCombatantCount,
   setBuilderMode,
+  setDefaultMaxRounds,
   setPcAbilityMethod,
+  setRoomMaxRounds,
   togglePcMastery,
   togglePcSpell,
   validateImportedJsonText,
@@ -479,6 +486,90 @@ test("builder human_reactions defaults to manual, validates, emits in launch pay
   const missingDraft = { ...validPayload };
   delete missingDraft.human_reactions;
   assert.equal(builderStateFromDraft(missingDraft, cat).state.human_reactions, "manual");
+});
+
+test("builder dungeon-default and per-room max_rounds validate, emit, and hydrate cleanly (#164)", () => {
+  assert.equal(MIN_MAX_ROUNDS, 1);
+  assert.equal(MAX_MAX_ROUNDS, 50);
+  assert.equal(DEFAULT_MAX_ROUNDS, 12);
+  assert.equal(isValidMaxRounds(1), true);
+  assert.equal(isValidMaxRounds(50), true);
+  assert.equal(isValidMaxRounds(0), false);
+  assert.equal(isValidMaxRounds(51), false);
+  assert.equal(isValidMaxRounds(12.5), false);
+  assert.equal(isValidMaxRounds("12"), false);
+  assert.equal(isValidMaxRounds(true), false);
+
+  const cat = sampleCatalog();
+  const goblin = { slug: "goblin-warrior", name: "Goblin Warrior", cr: 0.25, xp: 50, coverage: "full" };
+  let st = setBuilderMode(createBuilderState(cat), "dungeon");
+  assert.equal(st.max_rounds, 12);
+  for (let i = 0; i < 3; i++) {
+    st.activeRoom = i;
+    st = adjustRoomMonster(st, goblin, 1).state;
+    assert.equal(st.rooms[i].max_rounds, null);
+    assert.equal(effectiveRoomMaxRounds(st, st.rooms[i]), 12);
+  }
+
+  // Setting dungeon-level default updates effective cap for all un-overridden rooms.
+  const defRes = setDefaultMaxRounds(st, "20");
+  assert.equal(defRes.ok, true);
+  st = defRes.state;
+  assert.equal(st.max_rounds, 20);
+  assert.equal(effectiveRoomMaxRounds(st, st.rooms[0]), 20);
+  assert.equal(effectiveRoomMaxRounds(st, st.rooms[1]), 20);
+  assert.equal(effectiveRoomMaxRounds(st, st.rooms[2]), 20);
+
+  // Per-room override wins for room 1; blank clears back to default.
+  const r0 = setRoomMaxRounds(st, 0, "30");
+  assert.equal(r0.ok, true);
+  st = r0.state;
+  assert.equal(st.rooms[0].max_rounds, 30);
+  assert.equal(effectiveRoomMaxRounds(st, st.rooms[0]), 30);
+  assert.equal(effectiveRoomMaxRounds(st, st.rooms[1]), 20);
+
+  const built = buildLaunchPayload(st);
+  assert.equal(built.ok, true);
+  assert.equal(built.payload.max_rounds, 20);
+  assert.equal(built.payload.rooms[0].max_rounds, 30);
+  assert.equal("max_rounds" in built.payload.rooms[1], false);
+  assert.equal("max_rounds" in built.payload.rooms[2], false);
+
+  // Clearing room 1 override returns it to inheriting dungeon default.
+  const cleared = setRoomMaxRounds(st, 0, "");
+  assert.equal(cleared.ok, true);
+  assert.equal(cleared.state.rooms[0].max_rounds, null);
+  assert.equal(effectiveRoomMaxRounds(cleared.state, cleared.state.rooms[0]), 20);
+
+  // Invalid values refused (0, 51, non-integer, negative).
+  for (const bad of ["0", "51", "-5", "12.5", "abc", ""]) {
+    assert.equal(setDefaultMaxRounds(st, bad).ok, false, `default=${bad}`);
+  }
+  for (const bad of ["0", "51", "-1", "3.5", "abc"]) {
+    assert.equal(setRoomMaxRounds(st, 1, bad).ok, false, `room=${bad}`);
+  }
+
+  // buildLaunchPayload also refuses out-of-range mutated state.
+  const badDefState = { ...st, max_rounds: 0 };
+  assert.equal(buildLaunchPayload(badDefState).ok, false);
+  const badRoomState = { ...st, rooms: st.rooms.map((r, i) => (i === 1 ? { ...r, max_rounds: 99 } : r)) };
+  assert.equal(buildLaunchPayload(badRoomState).ok, false);
+
+  // Round-trip hydration from server-normalized draft (rooms filled with resolved caps) keeps overrides distinct from default.
+  const serverDraft = {
+    ...built.payload,
+    rooms: [
+      { ...built.payload.rooms[0], max_rounds: 30 },
+      { ...built.payload.rooms[1], max_rounds: 20 },
+      { ...built.payload.rooms[2], max_rounds: 20 },
+    ],
+  };
+  const hydrated = builderStateFromDraft(serverDraft, cat);
+  assert.equal(hydrated.ok, true);
+  assert.equal(hydrated.state.max_rounds, 20);
+  assert.equal(hydrated.state.rooms[0].max_rounds, 30);
+  assert.equal(hydrated.state.rooms[1].max_rounds, null);
+  assert.equal(hydrated.state.rooms[2].max_rounds, null);
 });
 
 test("builder modules obey strict ADR 0001 CSP and stay off the Pages allowlist", () => {

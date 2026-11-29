@@ -9,6 +9,9 @@ import { badge, createBoard, el, notice, svgEl, terrainLegendItems } from "../li
 import {
   ABILITY_KEYS,
   ALLOWED_DRIVERS,
+  DEFAULT_MAX_ROUNDS,
+  MAX_MAX_ROUNDS,
+  MIN_MAX_ROUNDS,
   POINT_BUY_BUDGET,
   REACTION_POLICIES,
   REACTION_POLICY_LABELS,
@@ -27,6 +30,7 @@ import {
   builderStateFromDraft,
   computeLocalBudget,
   createBuilderState,
+  effectiveRoomMaxRounds,
   exportFilename,
   isClassProficientWithArmor,
   isClassProficientWithShield,
@@ -39,7 +43,9 @@ import {
   roomCombatantCount,
   roomEnemyCount,
   setBuilderMode,
+  setDefaultMaxRounds,
   setPcAbilityMethod,
+  setRoomMaxRounds,
   togglePcMastery,
   togglePcSpell,
   restHpPreview,
@@ -818,10 +824,12 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
     const tabs = el("div", { class: "rp-row bld-tabs" });
     if (bstate.mode === "dungeon") {
       bstate.rooms.forEach((r, idx) => {
+        const cap = effectiveRoomMaxRounds(bstate, r);
         const btn = el("button", {
           type: "button",
           class: bstate.activeRoom === idx ? "btn primary" : "btn",
           text: `Room ${idx + 1} (${roomEnemyCount(r)})`,
+          title: `${r.name} · Max rounds: ${cap}${r.max_rounds != null ? " (override)" : " (default)"}`,
         });
         btn.addEventListener("click", () => {
           bstate.activeRoom = idx;
@@ -868,6 +876,31 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
     wIn.addEventListener("change", onDim);
     hIn.addEventListener("change", onDim);
 
+    const defaultCap = bstate.max_rounds ?? DEFAULT_MAX_ROUNDS;
+    const roomCapIn = el("input", {
+      type: "number",
+      min: String(MIN_MAX_ROUNDS),
+      max: String(MAX_MAX_ROUNDS),
+      step: "1",
+      value: room.max_rounds != null ? String(room.max_rounds) : "",
+      placeholder: String(defaultCap),
+      class: "tt-num",
+      "aria-label": `Max rounds for ${room.name} (blank uses default ${defaultCap})`,
+      title: `Override round cap for ${room.name} (${MIN_MAX_ROUNDS}–${MAX_MAX_ROUNDS}; leave blank to use default ${defaultCap})`,
+    });
+    roomCapIn.addEventListener("change", () => {
+      const res = setRoomMaxRounds(bstate, bstate.activeRoom, roomCapIn.value);
+      if (!res.ok) {
+        setMsg("warn", res.error);
+        paintMap();
+        return;
+      }
+      setMsg(null);
+      bstate = res.state;
+      paintMap();
+      paintSettings();
+    });
+
     const previewBounds = room.bounds || (mapDef && mapDef.kind === "builtin" ? mapDef.bounds : { min_x: 0, min_y: 0, max_x: room.width_ft - 5, max_y: room.height_ft - 5 });
     const previewTerrain = room.terrain || (mapDef ? mapDef.terrain : { walls: [], difficult_terrain: [], cover: [] });
     const viewBox = {
@@ -901,6 +934,8 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
         wIn,
         el("span", { text: "H (ft)" }),
         hIn,
+        el("span", { text: "Max rounds" }),
+        roomCapIn,
       ]),
       previewBox,
       legend,
@@ -1108,6 +1143,29 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
       bstate.seed = Number.parseInt(seedIn.value, 10) || 42;
     });
 
+    const defaultCapIn = el("input", {
+      type: "number",
+      min: String(MIN_MAX_ROUNDS),
+      max: String(MAX_MAX_ROUNDS),
+      step: "1",
+      value: String(bstate.max_rounds ?? DEFAULT_MAX_ROUNDS),
+      class: "tt-num",
+      "aria-label": "Default max rounds per room",
+      title: `Default round cap per room (${MIN_MAX_ROUNDS}–${MAX_MAX_ROUNDS}); per-room values override this`,
+    });
+    defaultCapIn.addEventListener("change", () => {
+      const res = setDefaultMaxRounds(bstate, defaultCapIn.value);
+      if (!res.ok) {
+        setMsg("warn", res.error);
+        paintSettings();
+        return;
+      }
+      setMsg(null);
+      bstate = res.state;
+      paintMap();
+      paintSettings();
+    });
+
     const reactSel = el("select", { class: "bld-select", "aria-label": "Human seat reactions" }, REACTION_POLICIES.map((pol) => {
       const opt = el("option", { value: pol, text: REACTION_POLICY_LABELS[pol] || pol });
       if ((bstate.human_reactions || "manual") === pol) opt.selected = true;
@@ -1159,6 +1217,10 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
         el("label", { class: "bld-field" }, [el("span", { text: "Party AI" }), partyAiSel]),
         el("label", { class: "bld-field" }, [el("span", { text: "Enemy AI" }), enemyAiSel]),
         el("label", { class: "bld-field" }, [el("span", { text: "Reactions" }), reactSel]),
+        el("label", { class: "bld-field" }, [
+          el("span", { text: bstate.mode === "dungeon" ? "Default max rounds" : "Max rounds" }),
+          defaultCapIn,
+        ]),
         el("label", { class: "bld-field" }, [el("span", { text: "Seed" }), seedIn]),
       ]),
       ...(bstate.mode === "dungeon"
