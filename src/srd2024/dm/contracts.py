@@ -418,6 +418,7 @@ class VisibilityDelta(TypedDict):
     turn: int
     newly_visible: list[Tile]
     newly_remembered: list[str]  # tile ids that left view (their layout stays known)
+    tiles_changed: list[Tile]  # already-known tiles whose blocks_sight/blocks_move/terrain changed (a door opened)
     tokens_appeared: list[TokenView]
     tokens_moved: list[TokenView]
     tokens_disappeared: list[str]
