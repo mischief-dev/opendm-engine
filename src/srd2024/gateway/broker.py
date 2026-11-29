@@ -261,6 +261,104 @@ class Broker:
         cost = self.config.provider.pricing.cost(prompt, output, cached)
         return prompt, output, cached, cost
 
+    # ---- upstream wire formats (#190)
+
+    def _upstream_request(self, req: dict[str, Any]) -> tuple[str, bytes]:
+        p = self.config.provider
+        if p.api == "openai":
+            return f"{p.base_url}/chat/completions", json.dumps(req).encode("utf-8")
+        system = [m["content"] for m in req["messages"] if m["role"] == "system"]
+        turns = [m for m in req["messages"] if m["role"] != "system"]
+        if not turns:  # system-only prompt: Gemini needs at least one content turn
+            turns, system = [{"role": "user", "content": "\n\n".join(system)}], []
+        gen: dict[str, Any] = dict(p.extra_body)
+        gen.update({"maxOutputTokens": req["max_tokens"], "candidateCount": 1})
+        if p.thinking_level != "none":
+            gen["thinkingConfig"] = {"thinkingLevel": p.thinking_level}
+        body: dict[str, Any] = {
+            "contents": [{"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
+                         for m in turns],
+            "generationConfig": gen,
+        }
+        if system:
+            body["systemInstruction"] = {"parts": [{"text": "\n\n".join(system)}]}
+        method = "streamGenerateContent?alt=sse" if p.gemini_stream else "generateContent"
+        return f"{p.base_url}/v1beta/models/{p.model}:{method}", json.dumps(body).encode("utf-8")
+
+    def _parse_upstream(self, raw: bytes) -> tuple[dict[str, Any] | None, tuple[int, int, int, float] | None]:
+        """(an OpenAI-shaped completion or None, (prompt, output, cached, usd) or None)."""
+        try:
+            text = raw.decode("utf-8") if raw else ""
+        except UnicodeDecodeError:
+            return None, None
+        if self.config.provider.api == "openai":
+            try:
+                payload = json.loads(text) if text else None
+            except ValueError:
+                return None, None
+            if not isinstance(payload, dict):
+                return None, None
+            return payload, self._usage_cost(payload.get("usage"))
+        chunks: list[Any] = []
+        if self.config.provider.gemini_stream:
+            for line in text.splitlines():
+                if line.startswith("data:"):
+                    try:
+                        chunks.append(json.loads(line[5:].strip()))
+                    except ValueError:
+                        continue
+        else:
+            try:
+                chunks = [json.loads(text)] if text else []
+            except ValueError:
+                chunks = []
+        parts_text: list[str] = []
+        finish: str | None = None
+        meta: dict[str, int] = {}
+        for ch in chunks:
+            if not isinstance(ch, dict):
+                continue
+            um = ch.get("usageMetadata")
+            if isinstance(um, dict):  # streamed chunks repeat running totals: keep the largest seen
+                for k, v in um.items():
+                    if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+                        meta[k] = max(meta.get(k, 0), v)
+            cands = ch.get("candidates")
+            if isinstance(cands, list) and cands and isinstance(cands[0], dict):
+                c0 = cands[0]
+                content = c0.get("content") if isinstance(c0.get("content"), dict) else {}
+                for part in content.get("parts") or []:
+                    if isinstance(part, dict) and isinstance(part.get("text"), str) and not part.get("thought"):
+                        parts_text.append(part["text"])
+                if isinstance(c0.get("finishReason"), str):
+                    finish = c0["finishReason"]
+        if not chunks:
+            return None, None
+        usage = self._gemini_usage(meta)
+        reason = {"STOP": "stop", "MAX_TOKENS": "length"}.get(finish or "", (finish or "").lower() or None)
+        completion = {
+            "id": "", "choices": [{"message": {"role": "assistant", "content": "".join(parts_text)},
+                                    "finish_reason": reason}],
+            "usage": ({"prompt_tokens": usage[0], "completion_tokens": usage[1], "total_tokens": usage[0] + usage[1]}
+                      if usage else {}),
+        }
+        return completion, usage
+
+    def _gemini_usage(self, meta: dict[str, int]) -> tuple[int, int, int, float] | None:
+        """usageMetadata -> the ledger: thoughts are billed as output, cachedContentTokenCount at the cached price,
+        and anything else the total counts (e.g. tool-use prompt tokens) is charged as output so it's never lost."""
+        if not meta:
+            return None
+        prompt = meta.get("promptTokenCount", 0)
+        output = meta.get("candidatesTokenCount", 0) + meta.get("thoughtsTokenCount", 0)
+        total = meta.get("totalTokenCount", 0)
+        if total > prompt + output:
+            output = total - prompt
+        cached = meta.get("cachedContentTokenCount", 0)
+        if prompt == 0 and output == 0:
+            return None
+        return prompt, output, cached, self.config.provider.pricing.cost(prompt, output, cached)
+
     def chat(self, run_bearer: str | None, body: Any) -> tuple[int, dict[str, Any]]:
         if self.killed():
             return 503, {"error": "Paused."}
@@ -299,23 +397,19 @@ class Broker:
             headers = {"Content-Type": "application/json"}
             if p.auth == "bearer":
                 headers["Authorization"] = f"Bearer {self._api_key}"
+            url, wire = self._upstream_request(req)
             try:
-                status, raw = self.transport(f"{p.base_url}/chat/completions", headers,
-                                             json.dumps(req).encode("utf-8"), p.timeout_s)
+                status, raw = self.transport(url, headers, wire, p.timeout_s)
             except OSError:
                 status, raw = 599, b""
-            try:
-                payload = json.loads(raw.decode("utf-8")) if raw else None
-            except (UnicodeDecodeError, ValueError):
-                payload = None
-            usage = self._usage_cost(payload.get("usage")) if isinstance(payload, dict) else None
+            payload, usage = self._parse_upstream(raw)
             if usage is None and 200 <= status < 300:
                 prompt, output, cached, cost = 0, 0, 0, reserve  # no usage reported: charge the reservation
             elif usage is None:
                 prompt, output, cached, cost = 0, 0, 0, 0.0
             else:
                 prompt, output, cached, cost = usage
-            self.store.record_call(run_id, tester_id, prompt, output, cost, status)
+            self.store.record_call(run_id, tester_id, prompt, output, cost, status, cached)
             self.audit.write("model_call", tester=tester_id, run=run_id, status=status, prompt_tokens=prompt,
                              output_tokens=output, cached_tokens=cached, cost_usd=round(cost, 6))
         finally:

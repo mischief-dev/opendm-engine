@@ -54,6 +54,11 @@ class ProviderConfig:
     api_key_env: str | None = None
     api_key_file: str | None = None
     auth: str = "bearer"  # "bearer" (gateway holds the key) or "none" (the platform's connector attaches it)
+    # Upstream wire format (#190). "openai": POST {base_url}/chat/completions. "gemini": native
+    # POST {base_url}/v1beta/models/{model}:generateContent (or :streamGenerateContent?alt=sse with gemini_stream).
+    # Children always speak the OpenAI-compatible broker contract either way.
+    api: str = "openai"
+    gemini_stream: bool = False
     max_tokens: int = 1024  # clamp on every call
     thinking_level: str = "low"  # sent as reasoning_effort; "none" sends nothing
     max_prompt_chars: int = 200_000
@@ -216,6 +221,11 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
     level = str(p.get("thinking_level") or "low")
     if level not in THINKING_RESERVE_TOKENS:
         raise ConfigError(f"provider.thinking_level must be one of {sorted(THINKING_RESERVE_TOKENS)}.")
+    api = str(p.get("api") or "openai")
+    if api not in ("openai", "gemini"):
+        raise ConfigError("provider.api must be 'openai' or 'gemini'.")
+    if not isinstance(p.get("gemini_stream", False), bool) or (p.get("gemini_stream") and api != "gemini"):
+        raise ConfigError("provider.gemini_stream is a boolean, only for provider.api 'gemini'.")
     auth = str(p.get("auth") or "bearer")
     if auth not in ("bearer", "none"):
         raise ConfigError("provider.auth must be 'bearer' or 'none'.")
@@ -235,6 +245,8 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
         api_key_env=p.get("api_key_env") or None,
         api_key_file=p.get("api_key_file") or None,
         auth=auth,
+        api=api,
+        gemini_stream=bool(p.get("gemini_stream", False)),
         max_tokens=int(_num(p, "max_tokens", 1024, lo=16, hi=8192)),
         thinking_level=level,
         max_prompt_chars=int(_num(p, "max_prompt_chars", 200_000, lo=1000, hi=2_000_000)),

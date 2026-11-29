@@ -5,7 +5,8 @@
   "rules_path": "/opt/srd-playtest/app/dist/rules.json",
   "provider": {
     "auth": "none",
-    "base_url": "https://api.sprites.dev/v1/gateway/PROVIDER_SLUG/CONNECTION_ID/v1beta/openai",
+    "api": "gemini",
+    "base_url": "https://api.sprites.dev/v1/gateway/PROVIDER_SLUG/CONNECTION_ID",
     "model": "gemini-4-neon",
     "max_tokens": 1024,
     "thinking_level": "low",

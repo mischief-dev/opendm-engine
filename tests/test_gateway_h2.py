@@ -53,6 +53,111 @@ class TestAuthNone(GatewayCase):
             make_config(base, provider={**CONNECTOR, "auth": "bearer"})
 
 
+class FakeGemini:
+    """Native Gemini API stand-in: generateContent JSON, or streamGenerateContent SSE."""
+
+    def __init__(self, meta: dict[str, int] | None = None, stream: bool = False) -> None:
+        self.calls: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+        self.meta = meta if meta is not None else {"promptTokenCount": 1000, "candidatesTokenCount": 40,
+                                                   "thoughtsTokenCount": 160, "cachedContentTokenCount": 600,
+                                                   "totalTokenCount": 1200}
+        self.stream = stream
+
+    def __call__(self, url: str, headers: dict[str, str], body: bytes, timeout: float) -> tuple[int, bytes]:
+        self.calls.append((url, headers, json.loads(body)))
+        parts = [{"text": "secret plan", "thought": True}, {"text": "attack"}]
+        if not self.stream:
+            out = {"candidates": [{"content": {"role": "model", "parts": parts}, "finishReason": "STOP"}],
+                   "usageMetadata": self.meta, "modelVersion": "x"}
+            return 200, json.dumps(out).encode()
+        half = {k: v // 2 for k, v in self.meta.items()}
+        chunks = [{"candidates": [{"content": {"parts": parts[:1]}}], "usageMetadata": half},
+                  {"candidates": [{"content": {"parts": parts[1:]}, "finishReason": "MAX_TOKENS"}],
+                   "usageMetadata": self.meta}]
+        return 200, "".join(f"data: {json.dumps(c)}\r\n\r\n" for c in chunks).encode()
+
+
+NATIVE = {"base_url": "https://api.sprites.dev/v1/gateway/google_gemini/conn_x", "auth": "none", "api": "gemini",
+          "api_key_env": None, "thinking_level": "low", "max_tokens": 512}
+
+
+class TestGeminiNative(GatewayCase):
+    config_over: dict[str, Any] = {"provider": NATIVE}
+    stream = False
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.clock = Clock()
+        self.provider = FakeGemini(stream=self.stream)
+        over = dict(self.config_over)
+        if self.stream:
+            over["provider"] = {**NATIVE, "gemini_stream": True}
+        self.config = make_config(Path(self.tmp.name) / "gw", **over)
+        self.gw = Gateway(self.config, transport=self.provider, clock=self.clock)
+        self.gw.start()
+        self.addCleanup(self.gw.shutdown)
+        self.port = self.gw.public_server.server_address[1]
+
+    def test_request_is_native_and_reply_is_openai_shaped(self) -> None:
+        cookie = self.join("alice")
+        out = self.ai_run(cookie)
+        self.assertEqual(out["statuses"], [200])
+        url, headers, body = self.provider.calls[0]
+        method = "streamGenerateContent?alt=sse" if self.stream else "generateContent"
+        self.assertEqual(url, f"{NATIVE['base_url']}/v1beta/models/gemini-4-neon:{method}")
+        self.assertNotIn("Authorization", headers)
+        self.assertEqual(set(body), {"contents", "generationConfig", "systemInstruction"}, "no tools, no model field")
+        self.assertEqual(body["generationConfig"]["maxOutputTokens"], 512, "clamped from the child's 99999")
+        self.assertEqual(body["generationConfig"]["thinkingConfig"], {"thinkingLevel": "low"})
+        self.assertEqual([c["role"] for c in body["contents"]], ["user"])
+        self.assertTrue(body["systemInstruction"]["parts"][0]["text"].startswith("x"))
+        st, reply = self.gw.broker.chat(self._bearer(cookie), {"messages": [
+            {"role": "system", "content": "s"}, {"role": "user", "content": "u"},
+            {"role": "assistant", "content": "a"}, {"role": "user", "content": "u2"}]})
+        self.assertEqual(st, 200)
+        self.assertEqual(reply["choices"][0]["message"]["content"], "attack", "thought parts never reach the child")
+        self.assertEqual(reply["choices"][0]["finish_reason"], "length" if self.stream else "stop")
+        self.assertEqual([c["role"] for c in self.provider.calls[-1][2]["contents"]], ["user", "model", "user"])
+
+    def _bearer(self, cookie: str) -> str:
+        self.feedback(cookie)
+        status, _, raw = self.req("POST", "/api/ai-run", cookie=cookie, body={"calls": 0, "skip_end": True})
+        return json.loads(raw)["run_bearer"]
+
+    def test_usage_metadata_goes_to_the_ledger(self) -> None:
+        cookie = self.join("alice")
+        out = self.ai_run(cookie)
+        row = self.gw.store.one("SELECT * FROM calls WHERE run_id=?", (out["run"]["run_id"],))
+        # prompt 1000 (600 cached), output = candidates 40 + thoughts 160 = 200 (total 1200 agrees)
+        self.assertEqual((row["prompt_tokens"], row["completion_tokens"], row["cached_tokens"]), (1000, 200, 600))
+        self.assertAlmostEqual(row["cost_usd"], (400 * 3 + 600 * 0.15 + 200 * 15) / 1e6)
+
+    def test_a_larger_total_is_charged_as_output_and_missing_usage_charges_the_reservation(self) -> None:
+        self.provider.meta = {"promptTokenCount": 100, "candidatesTokenCount": 10, "totalTokenCount": 500}
+        cookie = self.join("alice")
+        out = self.ai_run(cookie)
+        row = self.gw.store.one("SELECT * FROM calls WHERE run_id=?", (out["run"]["run_id"],))
+        self.assertEqual(row["completion_tokens"], 400)
+        self.feedback(cookie)
+        self.provider.meta = {}
+        out = self.ai_run(cookie)
+        row = self.gw.store.one("SELECT * FROM calls WHERE run_id=?", (out["run"]["run_id"],))
+        self.assertGreater(row["cost_usd"], 0.0, "no usage on a 200: the worst-case reservation is charged")
+
+    def test_reservation_stays_worst_case_and_stops_a_run(self) -> None:
+        self.provider.meta = {"promptTokenCount": 25000, "candidatesTokenCount": 512, "thoughtsTokenCount": 2048,
+                              "totalTokenCount": 27560}
+        cookie = self.join("alice")
+        out = self.ai_run(cookie, calls=10, prompt_chars=50000)
+        self.assertEqual(out["statuses"][-1], 402)
+        self.assertLessEqual(float(self.gw.store.run(out["run"]["run_id"])["cost_usd"]), 0.5)
+
+
+class TestGeminiNativeStream(TestGeminiNative):
+    stream = True
+
+
 class TestSpriteExampleConfig(unittest.TestCase):
     def test_sprite_example_loads_holds_no_key_and_starts_at_the_2_usd_calibration_cap(self) -> None:
         from srd2024.gateway.config import load_config
@@ -64,6 +169,15 @@ class TestSpriteExampleConfig(unittest.TestCase):
         self.assertEqual((cfg.caps.global_day_usd, cfg.caps.per_tester_day_usd), (2.0, 2.0))
         self.assertIsNone(cfg.client_ip_header, "set only after the H1 probe proves a header")
         self.assertNotIn("api_key", path.read_text())
+        self.assertEqual(cfg.provider.api, "gemini", "the Google Gemini provider connector, native path (#856)")
+
+    def test_gemini_config_rules(self) -> None:
+        from tests.test_gateway import make_config as mk
+
+        with self.assertRaises(ConfigError):
+            mk(Path("/tmp/q"), provider={**NATIVE, "api": "anthropic"})
+        with self.assertRaises(ConfigError):
+            mk(Path("/tmp/q"), provider={**CONNECTOR, "gemini_stream": True})
 
 
 class TestClientIpHeader(GatewayCase):
