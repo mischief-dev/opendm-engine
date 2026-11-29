@@ -16,6 +16,7 @@ import {
   REACTION_POLICIES,
   REACTION_POLICY_LABELS,
   STANDARD_ARRAY,
+  abilityScoreDisplay,
   addPartyMember,
   addPcWeapon,
   adjustPointBuyScore,
@@ -37,6 +38,7 @@ import {
   isClassProficientWithWeapon,
   monsterQueryString,
   pcClassOptions,
+  pointBuyBudgetLabel,
   pointBuySpent,
   removePartyMember,
   removePcWeapon,
@@ -658,26 +660,30 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
 
     const abGrid = el("div", { class: "bld-ab-grid" });
     for (const ab of ABILITY_KEYS) {
-      const baseVal = Number(pc.spec.base_abilities?.[ab] ?? 10);
-      const bgBonus = Number(bgAsi[ab] || 0);
-      const headerLabel = bgBonus ? `${ab.toUpperCase()} (+${bgBonus})` : ab.toUpperCase();
+      const cell = abilityScoreDisplay(pc.spec, ab, pbInfo);
       if (abMethod === "standard_array") {
         const abSel = el(
           "select",
-          { class: "bld-select bld-ab-sel", "aria-label": `${ab.toUpperCase()} base score` },
+          { class: "bld-select bld-ab-sel", "aria-label": `${cell.label} base score` },
           STANDARD_ARRAY.map((v) => {
             const opt = el("option", { value: String(v), text: String(v) });
-            if (baseVal === v) opt.selected = true;
+            if (cell.base === v) opt.selected = true;
             return opt;
           }),
         );
         abSel.addEventListener("change", () => commitPc(assignStandardArrayScore(pc.spec, ab, Number(abSel.value))));
-        abGrid.append(el("label", { class: "bld-ab-cell" }, [el("span", { text: headerLabel }), abSel]));
+        abGrid.append(
+          el("label", { class: "bld-ab-cell" }, [
+            el("span", { text: cell.headerText }),
+            abSel,
+            el("span", { class: "bld-ab-final", text: cell.summaryText }),
+          ]),
+        );
       } else {
-        const minus = el("button", { type: "button", class: "btn ghost", text: "−", "aria-label": `Decrease ${ab.toUpperCase()}` });
-        const plus = el("button", { type: "button", class: "btn ghost", text: "+", "aria-label": `Increase ${ab.toUpperCase()}` });
-        minus.disabled = baseVal <= 8;
-        plus.disabled = baseVal >= 15 || pbInfo.remaining <= 0;
+        const minus = el("button", { type: "button", class: "btn ghost bld-step-btn", text: "−", "aria-label": `Decrease ${cell.label} base score` });
+        const plus = el("button", { type: "button", class: "btn ghost bld-step-btn", text: "+", "aria-label": `Increase ${cell.label} base score` });
+        minus.disabled = !cell.canDecrease;
+        plus.disabled = !cell.canIncrease;
         minus.addEventListener("click", () => {
           const res = adjustPointBuyScore(pc.spec, ab, -1);
           if (res.ok) commitPc(res.spec);
@@ -692,8 +698,9 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
         });
         abGrid.append(
           el("div", { class: "bld-ab-cell" }, [
-            el("span", { text: headerLabel }),
-            el("div", { class: "rp-row bld-ab-step" }, [minus, el("b", { text: String(baseVal) }), plus]),
+            el("span", { text: cell.headerText }),
+            el("div", { class: "bld-ab-step" }, [minus, el("b", { class: "bld-ab-val", text: String(cell.base) }), plus]),
+            el("span", { class: "bld-ab-final", text: cell.summaryText }),
           ]),
         );
       }
@@ -781,7 +788,7 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
       ]),
       bgPreview,
       ...bgAsiControls,
-      el("div", { class: "bld-drawer-grid" }, [
+      el("div", { class: "bld-armor-row" }, [
         el("label", { class: "bld-field" }, [el("span", { text: "Armor" }), armorSel]),
         el("label", { class: "bld-check" }, [
           shieldChk,
@@ -798,7 +805,7 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
           el("span", { class: "bld-subh", text: "Ability Scores" }),
           methodSel,
           ...(abMethod === "point_buy"
-            ? [badge(`${pbInfo.spent}/${POINT_BUY_BUDGET} pts`, pbInfo.ok ? "fx" : "bad")]
+            ? [badge(pointBuyBudgetLabel(pbInfo), pbInfo.ok ? "fx" : "bad")]
             : []),
         ]),
         abGrid,
