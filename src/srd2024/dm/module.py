@@ -23,10 +23,12 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 MODULE_SCHEMA = "srd2024.dm.module/1"
+_DICE_RE = re.compile(r"^(?:[1-9]|1[0-9]|20)d(?:4|6|8|10|12|20)$")
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures"
 FIXTURE_MODULE = FIXTURE_DIR / "lamplighters-vault.module.json"
 
@@ -441,6 +443,11 @@ def _validate(raw: dict[str, Any], p: list[str]) -> None:  # noqa: C901 - a flat
                     p.append(f"{aw}: resolve 'damage' needs objects.{oid}.hp")
                 if act.get("on_break") not in state_ids:
                     p.append(f"{aw}.on_break must be a state of this object")
+                dmg = act.get("damage")
+                if not isinstance(dmg, dict) or not isinstance(dmg.get("dice"), str) or not _DICE_RE.match(dmg["dice"]):
+                    p.append(f"{aw}.damage.dice must be dice like '1d8' (1-20 dice of d4..d20)")
+                elif dmg.get("ability") is not None and dmg.get("ability") not in CHECK_ABILITIES:
+                    p.append(f"{aw}.damage.ability must be one of {CHECK_ABILITIES}")
             if act.get("tool") is not None and act.get("tool") not in items:
                 p.append(f"{aw}.tool {act.get('tool')!r} is not an item")
             reuse = act.get("reuse", "unlimited")
@@ -466,12 +473,15 @@ def _validate(raw: dict[str, Any], p: list[str]) -> None:  # noqa: C901 - a flat
                             edges.setdefault(s, set()).add(to)
                 check_refs(out.get("reveal_secrets"), secrets, f"{bw}.reveal_secrets")
                 check_refs(out.get("give_items"), items, f"{bw}.give_items")
-                if out.get("give_items") and obj.get("contents") is not None:
+                if out.get("give_items"):
                     for it_id in out.get("give_items") or []:
                         if it_id not in (obj.get("contents") or []):
                             p.append(f"{bw}.give_items: {it_id!r} is not in objects.{oid}.contents")
                 if not isinstance(out.get("noise", False), bool):
                     p.append(f"{bw}.noise must be true or false")
+                if not isinstance(out.get("links", []), list):
+                    p.append(f"{bw}.links must be a list")
+                    continue
                 for li, link in enumerate(out.get("links") or []):
                     lw = f"{bw}.links[{li}]"
                     tgt = objects.get(link.get("object_id")) if isinstance(link, dict) else None
