@@ -42,6 +42,28 @@ export function readToken(hash) {
 }
 
 /**
+ * Request headers for an API call. With no launch token (the page is behind
+ * the hosted-playtest gateway, which injects the bearer, #181) nothing is sent.
+ * @param {string | null} token
+ * @returns {Record<string, string>}
+ */
+export function authHeaders(token) {
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+/**
+ * Cookie policy for an API call. A local page (with its launch token) sends no
+ * cookies. Behind the gateway the session cookie must go along, because it is
+ * how the gateway routes each tester to their own srd-web child. The gateway
+ * strips it before forwarding.
+ * @param {string | null} token
+ * @returns {"omit" | "same-origin"}
+ */
+export function credentialsFor(token) {
+  return token ? "omit" : "same-origin";
+}
+
+/**
  * Validate one `/api/state` payload. Anything unexpected is an error, and
  * the page then shows the errors instead of a board or menu.
  * @param {unknown} raw
