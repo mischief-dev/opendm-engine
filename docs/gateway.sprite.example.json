@@ -12,7 +12,7 @@
     "thinking_level": "low",
     "pricing": {"input_per_mtok": 3.0, "output_per_mtok": 15.0, "cached_input_per_mtok": 0.15}
   },
-  "caps": {"per_run_usd": 0.50, "per_tester_day_usd": 2.00, "global_day_usd": 2.00},
+  "caps": {"per_run_usd": 1.00, "per_tester_day_usd": 2.00, "global_day_usd": 2.00},
   "limits": {"max_testers": 5, "max_children": 5, "idle_reap_s": 1800, "invite_ip_per_hour": 10, "invite_global_per_hour": 60},
   "tokens": {"start": 2, "cap": 3, "expiry_days": 7},
   "retention": {"playtest_end": null, "after_playtest_days": 30, "audit_days": 90}

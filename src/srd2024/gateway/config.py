@@ -82,7 +82,7 @@ class ProviderConfig:
 
 @dataclass(frozen=True)
 class Caps:
-    per_run_usd: float = 0.50
+    per_run_usd: float = 1.00  # Patrick, Nov 29 (#215); was 0.50
     per_tester_day_usd: float = 2.00
     global_day_usd: float = 25.00  # Patrick, Nov 28
 
@@ -256,7 +256,7 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
 
     c = raw.get("caps") or {}
     caps = Caps(
-        per_run_usd=_num(c, "per_run_usd", 0.50, lo=0.01, hi=10),
+        per_run_usd=_num(c, "per_run_usd", 1.00, lo=0.01, hi=10),
         per_tester_day_usd=_num(c, "per_tester_day_usd", 2.00, lo=0.01, hi=100),
         global_day_usd=_num(c, "global_day_usd", 25.00, lo=0.01, hi=1000),
     )

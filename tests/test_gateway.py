@@ -590,7 +590,7 @@ class TestConfig(unittest.TestCase):
         path = REPO_ROOT / "docs" / "gateway.example.json"
         cfg = load_config(path)
         self.assertEqual((cfg.provider.model, cfg.caps.global_day_usd, cfg.caps.per_run_usd),
-                         ("gemini-4-neon", 25.0, 0.5))
+                         ("gemini-4-neon", 25.0, 1.0))
         self.assertEqual(cfg.provider.pricing.cost(1_000_000, 1_000_000, 1_000_000), 0.15 + 15.0)
         raw = path.read_text()
         self.assertNotRegex(raw, r"(?i)(sk-|AIza|api_key\"\s*:)")
