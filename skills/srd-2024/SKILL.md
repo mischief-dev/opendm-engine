@@ -276,6 +276,14 @@ Stage 4 extends the 5e 2024 (SRD 5.2) pack with interactive human-in-the-loop ta
 
 **`srd-gateway calibrate`** runs `--runs` (1–10, default 3) real LLM-seat matches of `--scenario` (default `goblin-ambush`; seeds start at `--seed`, default 1) through the gateway's own broker. That's the path a tester's run takes: a run pass, then every model call through the broker's chat endpoint (model pinned, `max_tokens` clamped to `--max-tokens` or `provider.max_tokens`, no tools). It **spends real budget through the existing broker caps**: per run, per tester per day, and the **global day cap**. A spent cap refuses the run, and the report says so. The figures it prints (calls, prompt, output and cached tokens, and USD per run, plus totals and mean) are **ledger-settled**: they come from the gateway's own call records, priced from provider usage. Check them against the provider's billing before changing `pricing` or `caps.per_run_usd`. Each run uses a throwaway operator tester (no invite, no tester slot, no feedback owed), **revoked when the run ends**, even if the run fails. Exit 0 only when every run completed. Don't run it without the operator's OK on the spend.
 
+### AI DM visibility (fog of war, #221)
+
+`srd2024.dm.visibility.VisibilityService(module, party_ids)` computes what each party member sees during exploration. v1 is line of sight only (no light, darkvision, partial-cover detail or hidden-creature detection).
+- **Sight:** a tile is `visible` iff engine `has_line_of_sight(viewer, tile, engine_terrain(module, object_states))` holds and Chebyshev `distance_ft <= settings.sight_range_ft` (120). Wall tiles the ray reaches are visible. Closed doors act as walls. Blinded, unconscious or 0 HP viewers see nothing (they still get their own token).
+- **Memory:** tiles go hidden -> visible/remembered and never back. `settings.shared_memory` (default true) shares seen tiles and last-known object states across the party. `reveal(viewer_ids, tile_ids, event_id)` adds layout only (no objects).
+- **Payloads:** `update(event_id=, turn=, tokens=[every creature], object_states=)` returns `{viewer_id: VisibilityDelta}` only for viewers whose view changed, plus `"table"` (union of party sight and memory, player-safe). Tokens show only on visible tiles. Party tokens carry `hp`/`hp_max`, others an `hp_band` (unhurt, hurt, bloodied, down). Objects carry id, kind, pos, state, name and actions, never story, contents, links, DCs, tools or `hidden: true` objects.
+- **Snapshots and state:** `snapshot(viewer_id)`, `table_snapshot()`, `dm_snapshot()` (DM scope only, never to a player), `to_state()` / `VisibilityService.from_state(module, state)` (deterministic JSON). Queries: `visible_tile_ids`, `can_see`, `party_can_see`, `seen_by_anyone`, `tile_state`.
+
 ---
 
 ## Attribution (CC-BY-4.0)
