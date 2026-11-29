@@ -303,6 +303,33 @@ The AI DM work (#219) adds a non-combat layer around the combat engine in `src/s
 - **Modules:** `srd2024.dm.module.load_module(path|dict)` validates a `srd2024.dm.module/1` document and raises `ModuleError` listing every problem. `validate_module` returns the list and never raises. The original test module is `load_fixture()` ("The Lamplighter's Vault").
 - **Rules for agents:** the engine resolves everything, and the DM layer only narrates. Hook payloads carry ids, never story or secret text. Never put a module's `story`, `secrets[].text`, `hook`, object `contents` or links, or any hidden object, tile or token into a player-facing payload.
 
+## AI DM: Exploration Turn Loop (#220)
+
+`srd2024.dm.exploration` runs a module (`srd2024.dm.module`) outside initiative and hands fights to `combat.step`. It's a library only, with no CLI yet.
+
+- **API:** `new_session(module, party, seed, rules)` (party: `[{seat_id, prefab_id, seat: "human"|"ai", policy?}]`), `step_exploration(state, intent, rules)` (pure; returns `status`, `error`, `state`, `events`, `hooks`, `deltas`, `mode`), `emit_dm_hook(state, DMHookEmit)`, `player_view` / `table_view` / `dm_view`, `build_trace`, `replay_exploration(trace, module, rules)`, `play_fixture_script(rules)`.
+- **Turns:** round-robin over the conscious party in seat order. Each intent ends the actor's turn:
+  - `move`: up to 30 ft with engine pathing. Closed doors are walls.
+  - `talk`: to a cast member in view and in the same room. Text is at most 500 chars, recorded verbatim and never interpreted.
+  - `interact`: an ObjectIntent, with a budget of one action.
+  - `scout`: `toward` an exit or room id. It reports only what line of sight shows.
+  - `choose`: answer the open choice.
+  - `retreat`: through a `leaves_module` exit. The actor walks there first if it's within 30 ft.
+  - `wait`.
+- **Refusals:** a malformed intent, the wrong actor, or an object rejection returns `status: "invalid_intent"`. The state is unchanged and the turn isn't used. Object rejections also carry `rejection`, whose `reason` is an ObjectRejectionReason such as `out_of_reach`, `barred` or `missing_tool`.
+- **Encounters:** an `enter_room` encounter starts when a party member's move ends inside its room. Line of sight doesn't trigger it.
+  - In combat, send normal combat intents (`attack`, `move`, `cast_spell`, `end_turn`, ...). Combatants who can't act are auto-ended.
+  - A party win returns to exploration. HP, conditions and resources carry over, and dead enemies are removed.
+  - A wipe or a `max_rounds` timeout ends the session with the module's defeat resolution.
+  - `retreat` in combat is refused in v1.
+- **Events and hooks:** one monotonic `event_id` counter covers exploration, combat (wrapped as `mode: "combat"`) and DM hook emits.
+  - Exploration event types: `session_started`, `moved`, `talked`, `object_result`, `scouted`, `choice_made`, `retreated`, `waited`, `mode_changed`, `dm_hook`.
+  - Hooks carry ids only. Story, secret and resolution text stay in the module.
+- **AI seats:** in `srd2024.dm.ai_players`. Only `policy: "heuristic"` runs; `"llm"` is refused.
+  - Exploration choices read only the seat's PlayerView. Combat uses the arena heuristic driver.
+  - `run_ai_turns(state, rules, max_steps)` steps until a human seat is up or the session ends.
+- **Replay:** the trace stores the module sha256, the seed, the party, and every accepted intent and DM emit. The digest is the sha256 of the final state, without `log`. The golden trace is `examples/sessions/dm/lamplighters-vault.golden.dm-trace.json`, which sits outside the arena replay index.
+
 ## Attribution (CC-BY-4.0)
 
 When quoting or summarizing rules from this pack, include this notice:
