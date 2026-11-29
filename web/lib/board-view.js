@@ -121,17 +121,39 @@ export function buildTerrainLayer(terrain) {
     const is3q = cov.kind === "three_quarters";
     const cls = is3q ? "rp-cov-3q" : "rp-cov-half";
     const cell = svgEl("g", { class: cls, "data-terrain": cov.kind, "data-x": cov.x, "data-y": cov.y });
+    const x = cov.x;
+    const y = cov.y;
     if (is3q) {
+      // Three-quarters cover (#165): cool violet hue (no gold/orange), 3-sided bunker bracket,
+      // diagonal corner hatch, and solid shield badge in top-left corner (visible around tokens).
       cell.append(
-        svgEl("rect", { class: "rp-cov-fill", x: cov.x + 0.3, y: cov.y + 0.3, width: 4.4, height: 4.4, rx: 0.4 }),
-        svgEl("rect", { class: "rp-cov-mark", x: cov.x + 1.0, y: cov.y + 1.0, width: 3.0, height: 3.0, rx: 0.25 }),
-        svgTitle(`Three-quarters cover (${cov.x}, ${cov.y}) · +5 AC, +5 DEX saves`),
+        svgEl("rect", { class: "rp-cov-fill", x: x + 0.25, y: y + 0.25, width: 4.5, height: 4.5, rx: 0.35 }),
+        svgEl("line", { class: "rp-cov-hatch", x1: x + 0.6, y1: y + 4.4, x2: x + 4.4, y2: y + 0.6 }),
+        svgEl("line", { class: "rp-cov-hatch", x1: x + 2.2, y1: y + 4.4, x2: x + 4.4, y2: y + 2.2 }),
+        svgEl("path", {
+          class: "rp-cov-bracket",
+          d: `M ${x + 4.35} ${y + 0.5} H ${x + 0.5} V ${y + 4.5} H ${x + 4.35}`,
+        }),
+        svgEl("path", {
+          class: "rp-cov-mark",
+          d: `M ${x + 1.15} ${y + 0.95} H ${x + 2.35} V ${y + 1.65} C ${x + 2.35} ${y + 2.05} ${x + 2.0} ${y + 2.35} ${x + 1.75} ${y + 2.5} C ${x + 1.5} ${y + 2.35} ${x + 1.15} ${y + 2.05} ${x + 1.15} ${y + 1.65} Z`,
+        }),
+        svgTitle(`Three-quarters cover (${x}, ${y}) · +5 AC, +5 DEX saves`),
       );
     } else {
+      // Half cover (#165): green dashed tile, single bottom parapet bar, and half-filled shield badge.
       cell.append(
-        svgEl("rect", { class: "rp-cov-fill", x: cov.x + 0.3, y: cov.y + 0.3, width: 4.4, height: 4.4, rx: 0.4 }),
-        svgEl("rect", { class: "rp-cov-mark", x: cov.x + 0.9, y: cov.y + 1.8, width: 3.2, height: 1.4, rx: 0.25 }),
-        svgTitle(`Half cover (${cov.x}, ${cov.y}) · +2 AC, +2 DEX saves`),
+        svgEl("rect", { class: "rp-cov-fill", x: x + 0.25, y: y + 0.25, width: 4.5, height: 4.5, rx: 0.35 }),
+        svgEl("rect", { class: "rp-cov-mark", x: x + 0.65, y: y + 3.65, width: 3.7, height: 0.85, rx: 0.2 }),
+        svgEl("path", {
+          class: "rp-cov-shield",
+          d: `M ${x + 1.15} ${y + 0.95} H ${x + 2.35} V ${y + 1.65} C ${x + 2.35} ${y + 2.05} ${x + 2.0} ${y + 2.35} ${x + 1.75} ${y + 2.5} C ${x + 1.5} ${y + 2.35} ${x + 1.15} ${y + 2.05} ${x + 1.15} ${y + 1.65} Z`,
+        }),
+        svgEl("path", {
+          class: "rp-cov-mark",
+          d: `M ${x + 1.15} ${y + 0.95} H ${x + 1.75} V ${y + 2.5} C ${x + 1.5} ${y + 2.35} ${x + 1.15} ${y + 2.05} ${x + 1.15} ${y + 1.65} Z`,
+        }),
+        svgTitle(`Half cover (${x}, ${y}) · +2 AC, +2 DEX saves`),
       );
     }
     g.append(cell);
