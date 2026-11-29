@@ -76,6 +76,30 @@ class ModuleError(ValueError):
 # ---------------------------------------------------------------------------
 
 
+class _Table(dict):
+    """An id table whose lookups treat an unhashable key (a fuzzed list or dict) as absent."""
+
+    def __contains__(self, key: object) -> bool:
+        try:
+            return dict.__contains__(self, key)
+        except TypeError:
+            return False
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        try:
+            return dict.get(self, key, default)
+        except TypeError:
+            return default
+
+
+class _Set(set):
+    def __contains__(self, key: object) -> bool:
+        try:
+            return set.__contains__(self, key)
+        except TypeError:
+            return False
+
+
 def _is_int(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
@@ -165,10 +189,20 @@ def engine_terrain(module: dict[str, Any], object_states: dict[str, str] | None 
 # ---------------------------------------------------------------------------
 
 
-def validate_module(raw: Any) -> list[str]:  # noqa: C901 - a flat list of checks reads best
-    p: list[str] = []
+def validate_module(raw: Any) -> list[str]:
+    """Every problem with `raw` as a module v1 document (empty when valid). Never raises."""
     if not isinstance(raw, dict):
         return ["module must be a JSON object"]
+    p: list[str] = []
+    try:
+        _validate(raw, p)
+    except (TypeError, AttributeError, KeyError, ValueError, IndexError) as exc:
+        # A field of the wrong JSON type deep inside the document. Report it, never crash.
+        p.append(f"malformed module ({type(exc).__name__}): a field has the wrong type")
+    return p
+
+
+def _validate(raw: dict[str, Any], p: list[str]) -> None:  # noqa: C901 - a flat list of checks reads best
     if raw.get("schema") != MODULE_SCHEMA:
         p.append(f"schema must be {MODULE_SCHEMA!r}")
     for key in ("id", "title", "license"):
@@ -230,7 +264,7 @@ def validate_module(raw: Any) -> list[str]:  # noqa: C901 - a flat list of check
         return pt
 
     def ids_of(key: str) -> dict[str, dict[str, Any]]:
-        out: dict[str, dict[str, Any]] = {}
+        out: dict[str, dict[str, Any]] = _Table()
         items = raw.get(key)
         if items is None:
             items = []
@@ -267,7 +301,7 @@ def validate_module(raw: Any) -> list[str]:  # noqa: C901 - a flat list of check
             p.append(f"{where} must be a string of at most {TEXT_MAX} characters")
 
     # Rooms and exits ----------------------------------------------------------
-    exits: dict[str, dict[str, Any]] = {}
+    exits: dict[str, dict[str, Any]] = _Table()
     cell_owner: dict[tuple[int, int], str] = {}
     for rid, room in rooms.items():
         text_ok(room.get("name"), f"rooms.{rid}.name", required=True)
@@ -446,7 +480,7 @@ def validate_module(raw: Any) -> list[str]:  # noqa: C901 - a flat list of check
                         continue
                     if link.get("object_id") == oid:
                         p.append(f"{lw} links the object to itself")
-                    tgt_states = {s.get("id") for s in tgt.get("states") or [] if isinstance(s, dict)}
+                    tgt_states = _Set(s.get("id") for s in tgt.get("states") or [] if isinstance(s, dict) and isinstance(s.get("id"), str))
                     if link.get("set_state") not in tgt_states:
                         p.append(f"{lw}.set_state is not a state of {link.get('object_id')!r}")
                     for s in link.get("from_states") or []:
@@ -458,7 +492,7 @@ def validate_module(raw: Any) -> list[str]:  # noqa: C901 - a flat list of check
         # Reachability: every state an action can move to must be reachable from start.
         start = obj.get("start_state")
         if start in state_ids:
-            seen = {start}
+            seen = _Set({start})
             todo = [start]
             while todo:
                 cur = todo.pop()
@@ -586,7 +620,6 @@ def validate_module(raw: Any) -> list[str]:  # noqa: C901 - a flat list of check
                     if pt in seen_spots:
                         p.append(f"start.positions[{k}] repeats {pt}")
                     seen_spots.add(pt)
-    return p
 
 
 def load_module(source: str | Path | dict[str, Any]) -> dict[str, Any]:
