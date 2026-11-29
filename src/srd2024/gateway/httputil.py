@@ -14,8 +14,9 @@ from collections.abc import Callable
 from typing import Any
 
 SESSION_COOKIE = "__Host-srdpt"  # __Host- prefix: browsers require Secure, Path=/ and no Domain
-MAX_COOKIE_HEADER = 4096
-_COOKIE_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,128}$")
+# Fail-safe cap on all Cookie headers together. Generous on purpose: under Sprites url-auth the browser also sends the
+# Sprites login cookie, and other cookies on the origin are none of our business (#213).
+MAX_COOKIE_HEADER = 16 * 1024
 _SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 INVITE_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")  # token_urlsafe(16)
 RUN_ID_RE = re.compile(r"^r_[A-Za-z0-9_-]{22}$")
@@ -29,25 +30,31 @@ class BadRequest(Exception):
         self.extra = extra
 
 
-def session_secret_from_cookie_header(header: str | None) -> str | None:
-    """The session secret, or None. Refuses (None) on oversize headers, malformed pairs, a duplicated session
-    cookie, or a value that isn't a url-safe secret. Other cookies are ignored."""
+def session_secret_from_cookie_header(header: str | list[str] | None) -> str | None:
+    """The session secret, or None.
+
+    Only `__Host-srdpt` is read. Every other cookie, well-formed or not, is skipped: under Sprites url-auth the
+    browser also sends the Sprites login cookie, and a foreign cookie must never cost a tester their session (#213).
+    `header` may be several Cookie header values (some proxies split them); they are joined with "; ".
+
+    Refuses (None) when the headers together exceed MAX_COOKIE_HEADER, when the session cookie appears more than
+    once, or when its value isn't a url-safe secret. Never logs or echoes a value.
+    """
     if not header:
         return None
-    if len(header) > MAX_COOKIE_HEADER or any(ord(ch) < 0x20 or ord(ch) > 0x7E for ch in header):
+    if isinstance(header, list):
+        header = "; ".join(header)
+    if len(header) > MAX_COOKIE_HEADER:
         return None
     found: list[str] = []
     for part in header.split(";"):
-        part = part.strip()
-        if not part:
-            continue
-        name, sep, value = part.partition("=")
-        if not sep or not _COOKIE_NAME_RE.match(name):
-            return None
-        if name == SESSION_COOKIE:
-            if value.startswith('"') and value.endswith('"') and len(value) >= 2:
-                value = value[1:-1]
-            found.append(value)
+        name, sep, value = part.strip().partition("=")
+        if not sep or name != SESSION_COOKIE:
+            continue  # foreign, empty or malformed: not ours, skip it
+        value = value.strip()
+        if value.startswith('"') and value.endswith('"') and len(value) >= 2:
+            value = value[1:-1]
+        found.append(value)
     if len(found) != 1 or not _SECRET_RE.match(found[0]):
         return None
     return found[0]

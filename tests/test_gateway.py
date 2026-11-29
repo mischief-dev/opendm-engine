@@ -82,6 +82,7 @@ class GatewayCase(unittest.TestCase):
         self.provider = FakeProvider()
         self.config = make_config(Path(self.tmp.name) / "gw", **self.config_over)
         self.gw = Gateway(self.config, transport=self.provider, api_key=API_KEY, clock=self.clock)
+        self.gw.access_log = lambda line: None  # tests that check it install their own sink
         self.gw.start()
         self.addCleanup(self.gw.shutdown)
         self.port = self.gw.public_server.server_address[1]
@@ -108,7 +109,7 @@ class GatewayCase(unittest.TestCase):
     def join(self, handle: str) -> str:
         code = self.gw.store.create_invite(handle, 7)
         status, headers, _ = self.req("GET", f"/i/{code}")
-        self.assertEqual(status, 303)
+        self.assertEqual(status, 200)
         m = re.match(rf"{SESSION_COOKIE}=([A-Za-z0-9_-]+);", headers["set-cookie"])
         self.assertIsNotNone(m)
         return m.group(1)
@@ -138,7 +139,7 @@ class TestInvitesAndSessions(GatewayCase):
     def test_invite_is_single_use_and_sets_a_strict_cookie(self) -> None:
         code = self.gw.store.create_invite("alice", 7)
         status, headers, _ = self.req("GET", f"/i/{code}")
-        self.assertEqual(status, 303)
+        self.assertEqual(status, 200)
         cookie = headers["set-cookie"]
         for attr in ("HttpOnly", "Secure", "SameSite=Strict", "Path=/", f"Max-Age={30 * 86400}"):
             self.assertIn(attr, cookie)
