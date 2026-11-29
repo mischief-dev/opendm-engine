@@ -6,7 +6,9 @@ is appended to $FAKE_LOG. Knobs (env):
 - FAKE_FAIL_GET_AFTER_KILL=1: the read-back GET right after the kill PUT fails (curl exit 22).
 - FAKE_CHILDREN: the answer to the children probe ("" means the exec fails).
 - FAKE_ANON: the anonymous URL status (default 401).
-- FAKE_MODEL: the model status when the connector is live (default 400).
+- FAKE_MODEL: the provider's status for an allowed model call (default 400: empty contents).
+- FAKE_EXACT_BLOCK_BROKEN=1: exact-path block entries don't match (to prove the drill catches it). An allowed
+  GET /v1beta/models then answers FAKE_MODEL like any allowed call.
 - FAKE_SLEEP: seconds each call takes (so a test can signal the drill mid-run).
 - FAKE_TERM_AFTER_KILL_PUT=1: right after the kill PUT, send SIGTERM to the calling drill script.
 """
@@ -19,10 +21,41 @@ from pathlib import Path
 STATE = Path(os.environ["FAKE_STATE"])
 LOG = Path(os.environ["FAKE_LOG"])
 KILL_PREFIX = "srd-killed-nomatch"
+# The Sprites' labels, as `sprite create --label` would have set them.
+LABELS = {"srd-playtest-live": ["srd-key=gemini-live"], "srdtest-dryrun": []}
+
+
+def _match(pattern: str, path: str, *, block: bool = False) -> bool:
+    if pattern.endswith("*"):
+        return path.startswith(pattern[:-1])
+    if block and os.environ.get("FAKE_EXACT_BLOCK_BROKEN"):
+        return False  # exact block entries silently don't match
+    return path == pattern
+
+
+def connector_status(policy: dict | None, sprite: str, path: str) -> str:
+    """The connector gateway's answer, modelled on the H1 probe: selectors, then block-beats-allow, query ignored."""
+    p = policy or {}
+    if not p.get("allow_all"):
+        prefix_ok = bool(p.get("name_prefix")) and sprite.startswith(p["name_prefix"])
+        labels_ok = set(p.get("sprite_labels") or []) <= set(LABELS.get(sprite, []))
+        if not (prefix_ok and labels_ok):
+            return "403"
+    path = path.split("?", 1)[0]
+    if any(_match(b, path, block=True) for b in p.get("blocked_endpoints") or []):
+        return "403"
+    if not any(_match(a, path) for a in p.get("allowed_endpoints") or []):
+        return "403"
+    return os.environ.get("FAKE_MODEL", "400")
 
 
 def load() -> dict:
-    return json.loads(STATE.read_text()) if STATE.exists() else {"policy": None, "killed": False, "ever_killed": False}
+    if STATE.exists():
+        return json.loads(STATE.read_text())
+    # The live connector starts on the reviewed live policy ($FAKE_INITIAL_POLICY), as it would in production.
+    initial = os.environ.get("FAKE_INITIAL_POLICY")
+    policy = json.loads(Path(initial).read_text())["access_policy"] if initial else None
+    return {"policy": policy, "killed": False, "ever_killed": False}
 
 
 def save(st: dict) -> None:
@@ -72,7 +105,7 @@ def curl(argv: list[str]) -> int:
         if st.pop("fail_next_get", False):
             save(st)
             return 22
-        print(json.dumps({"id": "conn_abc123", "access_policy": st["policy"] or {}}))
+        print(json.dumps({"connection": {"id": "DeaSns9CUT6lucCL8NRz1w", "provider": "gemini", "access_policy": st["policy"] or {}}}))
         return 0
     if url and ".sprites.app" in url:
         print(os.environ.get("FAKE_ANON", "401"), end="")
@@ -103,8 +136,10 @@ def sprite(argv: list[str]) -> int:
             print("503" if st["killed"] else "200", end="")
             return 0
         if cmd[0] == "curl" and "/v1/gateway/" in joined:
-            killed = (st["policy"] or {}).get("name_prefix") == KILL_PREFIX
-            print("403" if killed else os.environ.get("FAKE_MODEL", "400"), end="")
+            sprite_name = argv[argv.index("-s") + 1]
+            url = [a for a in cmd if a.startswith("https://api.sprites.dev/v1/gateway/")][0]
+            path = "/" + url.split("/v1/gateway/gemini/", 1)[1].split("/", 1)[1]
+            print(connector_status(st["policy"], sprite_name, path), end="")
             return 0
         if "pgrep" in joined:
             ans = os.environ.get("FAKE_CHILDREN", "gone" if st["killed"] else "alive")

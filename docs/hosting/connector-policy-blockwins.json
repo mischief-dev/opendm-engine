@@ -1,0 +1,24 @@
+{
+  "access_policy": {
+    "allow_all": false,
+    "name_prefix": "srd-playtest-live",
+    "sprite_labels": [
+      "srd-key=gemini-live"
+    ],
+    "allowed_endpoints": [
+      "/v1beta/models/gemini-4-neon:generateContent",
+      "/v1beta/models/gemini-4-neon:streamGenerateContent",
+      "/v1beta/models"
+    ],
+    "blocked_endpoints": [
+      "/v1beta/files*",
+      "/upload/*",
+      "/v1beta/cachedContents*",
+      "/v1beta/tunedModels*",
+      "/v1beta/batches*",
+      "/v1beta/models",
+      "/v1beta/openai/*",
+      "/v1beta/models/gemini-4-neon:generateContent"
+    ]
+  }
+}

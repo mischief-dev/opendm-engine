@@ -28,9 +28,16 @@ TOKEN = "tok-should-never-print-0123456789"
 KILL_POLICY = {"allow_all": False, "name_prefix": "srd-killed-nomatch", "sprite_labels": ["srd-killed=nomatch"],
                "blocked_endpoints": ["/*"]}
 LIVE_POLICY = {"allow_all": False, "name_prefix": "srd-playtest-live", "sprite_labels": ["srd-key=gemini-live"],
-               "allowed_endpoints": ["/v1beta/openai/chat/completions"]}
-SPRITE_ARGS = ["sprite", "--sprite", "srd-playtest-live", "--org", "admin-mischief-dev", "--connection", "conn_abc123",
-               "--gateway-url", "https://api.sprites.dev/v1/gateway/custom_api/conn_abc123/v1beta/openai/chat/completions"]
+               "allowed_endpoints": ["/v1beta/models/gemini-4-neon:generateContent",
+                                     "/v1beta/models/gemini-4-neon:streamGenerateContent"],
+               "blocked_endpoints": ["/v1beta/files*", "/upload/*", "/v1beta/cachedContents*", "/v1beta/tunedModels*",
+                                     "/v1beta/batches*", "/v1beta/models", "/v1beta/openai/*"]}
+BLOCKWINS_POLICY = {**LIVE_POLICY, "allowed_endpoints": [*LIVE_POLICY["allowed_endpoints"], "/v1beta/models"],
+                    "blocked_endpoints": [*LIVE_POLICY["blocked_endpoints"], "/v1beta/models/gemini-4-neon:generateContent"]}
+CONN = "DeaSns9CUT6lucCL8NRz1w"
+GW = f"https://api.sprites.dev/v1/gateway/gemini/{CONN}"
+SPRITE_ARGS = ["sprite", "--sprite", "srd-playtest-live", "--org", "admin-mischief-dev", "--connection", CONN,
+               "--other-sprite", "srdtest-dryrun"]
 
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("curl"), "needs bash and curl")
@@ -66,11 +73,15 @@ class TestGatewayDrill(unittest.TestCase):
             p.chmod(p.stat().st_mode | stat.S_IXUSR)
         env = {"PATH": f"{bindir}:{os.environ.get('PATH', '')}", "SPRITES_TOKEN": TOKEN,
                "FAKE_STATE": str(Path(tmp) / "state.json"), "FAKE_LOG": str(log), "TMPDIR": tmp,
-               "SRD_DRILL_MAX_WAIT": "2"}
+               "SRD_DRILL_MAX_WAIT": "2",
+               "FAKE_INITIAL_POLICY": str(REPO_ROOT / "docs" / "hosting" / "connector-policy-live.json")}
         return env, log
 
     def _state(self, env: dict[str, str]) -> dict:
-        return json.loads(Path(env["FAKE_STATE"]).read_text())
+        path = Path(env["FAKE_STATE"])
+        if not path.exists():  # nothing was changed: the fake's initial state (the live policy, not killed)
+            return {"policy": LIVE_POLICY, "killed": False, "ever_killed": False}
+        return json.loads(path.read_text())
 
     def _live(self, env: dict[str, str], *extra: str) -> subprocess.CompletedProcess[str]:
         return self._run([*SPRITE_ARGS, "--live", "--i-understand-this-takes-the-playtest-down", *extra], env=env, timeout=240)
@@ -88,7 +99,10 @@ class TestGatewayDrill(unittest.TestCase):
             self.assertIn("sprite config update -o admin-mischief-dev -s srd-playtest-live --url-auth sprite", out)
             self.assertIn("--data @" + str(REPO_ROOT / "docs" / "hosting" / "connector-policy-kill.json"), out)
             self.assertIn("--data @" + str(REPO_ROOT / "docs" / "hosting" / "connector-policy-live.json"), out)
-            self.assertIn("https://api.sprites.dev/v1/oauth/connections/conn_abc123 ", out)
+            self.assertIn(f"https://api.sprites.dev/v1/oauth/connections/{CONN} ", out)
+            self.assertIn(f"{GW}/v1beta/models/gemini-4-neon:generateContent", out)
+            self.assertIn("connector-policy-blockwins.json", out)
+            self.assertIn("-s srdtest-dryrun", out, "the prefix-denial check runs from the other Sprite")
             self.assertNotIn('{"access_policy": {}}', out, "the kill is the reviewed deny policy, never {}")
             self.assertIn("never deleted", out)
             self.assertIn("sprite destroy -o admin-mischief-dev srd-playtest-live", out)
@@ -103,7 +117,14 @@ class TestGatewayDrill(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, out + proc.stderr)
             self.assertIn("DRILL PASSED", out)
             self.assertNotIn("FAIL ", out)
-            for name in ("kill on: /healthz 503 inside the Sprite", "kill on: srd-web children gone", "kill on: audit records it",
+            for name in ("policy: generateContent passes the connector", "policy: streamGenerateContent passes the connector",
+                         "policy: blocked: GET /v1beta/models", "policy: blocked: GET /v1beta/files",
+                         "policy: blocked: POST /v1beta/openai/chat/completions",
+                         "policy: a Sprite outside the prefix (srdtest-dryrun) is denied",
+                         "policy: block-wins: generateContent (on both lists) is refused",
+                         "policy: exact-path block: GET /v1beta/models (on both lists) is refused",
+                         "policy: block-wins: generateContent passes again",
+                         "kill on: /healthz 503 inside the Sprite", "kill on: srd-web children gone", "kill on: audit records it",
                          "url-auth sprite: an anonymous request gets 401 or 403",
                          "connector: full PUT of the kill policy, read back and diffed",
                          "connector: the model gateway answers 403 from inside the Sprite",
@@ -111,7 +132,7 @@ class TestGatewayDrill(unittest.TestCase):
                          "restore: the model gateway gives a real non-403 answer",
                          "restore: kill off, /healthz 200 within 2 s", "restore: kill file gone"):
                 self.assertIn(f"PASS {name}", out)
-            self.assertEqual(out.count("POLICY MATCHES"), 2)
+            self.assertEqual(out.count("POLICY MATCHES"), 4, "block-wins PUT, back to live, kill PUT, restore")
             st = self._state(env)
             self.assertEqual(st["policy"], LIVE_POLICY, "the connector ends on the reviewed live policy")
             self.assertFalse(st["killed"], "the app kill is undone")
@@ -150,13 +171,22 @@ class TestGatewayDrill(unittest.TestCase):
             self.assertFalse(st["killed"])
             self.assertEqual([p for p in os.listdir(tmp) if p.startswith("srd-drill-auth")], [])
 
+    def test_an_exact_models_block_that_does_not_hold_fails_the_drill(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env, _ = self._fake_bin(tmp)
+            proc = self._live({**env, "FAKE_EXACT_BLOCK_BROKEN": "1"})
+            self.assertEqual(proc.returncode, 1, proc.stdout)
+            self.assertIn("FAIL policy: exact-path block: GET /v1beta/models (on both lists) is refused", proc.stdout)
+            self.assertNotIn("kill on:", proc.stdout, "nothing is killed when the live policy doesn't verify")
+            self.assertEqual(self._state(env)["policy"], LIVE_POLICY, "the trap restored the live policy")
+
     def test_missing_or_wrong_answers_never_count_as_a_pass(self) -> None:
         cases = {
             "children exec fails": ({"FAKE_CHILDREN": ""}, "FAIL kill on: srd-web children gone"),
             "children still alive": ({"FAKE_CHILDREN": "alive"}, "FAIL kill on: srd-web children gone"),
             "anonymous 500": ({"FAKE_ANON": "500"}, "FAIL url-auth sprite: an anonymous request gets 401 or 403"),
             "anonymous 200": ({"FAKE_ANON": "200"}, "FAIL url-auth sprite: an anonymous request gets 401 or 403"),
-            "restore probe 500": ({"FAKE_MODEL": "500"}, "FAIL restore: the model gateway gives a real non-403 answer"),
+            "provider 500": ({"FAKE_MODEL": "500"}, "FAIL policy: generateContent passes the connector"),
         }
         for label, (knobs, want) in cases.items():
             with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
@@ -166,7 +196,7 @@ class TestGatewayDrill(unittest.TestCase):
                 self.assertIn(want, proc.stdout)
                 st = self._state(env)
                 self.assertFalse(st["killed"], "the trap still undoes the app kill")
-                self.assertIn(st["policy"], (None, LIVE_POLICY), "the connector is never left on the kill policy")
+                self.assertEqual(st["policy"], LIVE_POLICY, "the connector is never left on the kill policy")
 
     def test_live_needs_explicit_confirmation_and_args_are_checked(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -174,17 +204,21 @@ class TestGatewayDrill(unittest.TestCase):
             proc = self._run([*SPRITE_ARGS, "--live"], env=env)
             self.assertEqual(proc.returncode, 2)
             self.assertIn("Refusing", proc.stderr)
+            proc = self._run([*SPRITE_ARGS[:7], "--live", "--i-understand-this-takes-the-playtest-down"], env=env)
+            self.assertEqual(proc.returncode, 2, "live needs --other-sprite for the prefix denial")
+            self.assertIn("--other-sprite", proc.stderr)
             proc = self._run(SPRITE_ARGS + ["--live", "--i-understand-this-takes-the-playtest-down"],
                              env={k: v for k, v in env.items() if k != "SPRITES_TOKEN"})
             self.assertEqual(proc.returncode, 2)
-            gw = SPRITE_ARGS[SPRITE_ARGS.index("--gateway-url") + 1]
             bad = [
                 ["sprite", "--sprite", "some-other-sprite", *SPRITE_ARGS[3:]],
                 [*SPRITE_ARGS[:3], "--org", "another-org", *SPRITE_ARGS[5:]],
-                [*SPRITE_ARGS[:7], "--gateway-url", "https://evil.example/v1"],
-                [*SPRITE_ARGS[:7], "--gateway-url", gw.replace("conn_abc123", "conn_other")],
+                [*SPRITE_ARGS, "--gateway-url", "https://evil.example/v1"],
+                [*SPRITE_ARGS, "--put-path", "custom_api"],
                 [*SPRITE_ARGS[:5], "--connection", "conn;rm -rf /", *SPRITE_ARGS[7:]],
-                [*SPRITE_ARGS, "--put-path", "weird"],
+                [*SPRITE_ARGS[:7], "--other-sprite", "srd-playtest-live-2"],
+                [*SPRITE_ARGS[:7], "--other-sprite", "random-sprite"],
+                [*SPRITE_ARGS, "--model", "Gemini/../x"],
                 [*SPRITE_ARGS, "--data-dir", "relative/path"],
                 [*SPRITE_ARGS, "--kill-policy", "/tmp/x.json"],
                 ["nonsense"],
@@ -194,23 +228,16 @@ class TestGatewayDrill(unittest.TestCase):
                     self.assertEqual(self._run(args, env=env).returncode, 2)
             self.assertFalse(log.exists())
 
-    def test_gateway_url_must_name_this_connection_anchored(self) -> None:
-        gw = "https://api.sprites.dev/v1/gateway/"
-        ok = [("conn_abc123", gw + "google/conn_abc123/v1beta/openai/chat/completions"),
-              ("conn_abc123", gw + "custom_api/conn_abc123/v1beta/openai/chat/completions"),
-              ("conn_abc123", gw + "conn_abc123/v1beta/openai/chat/completions")]
-        bad = [("gateway", gw + "google/conn_abc123/v1beta/openai/chat/completions"),
-               ("v1", gw + "google/conn_abc123/v1beta/openai/chat/completions"),
-               ("custom_api", gw + "custom_api/conn_abc123/v1beta/openai/chat/completions"),
-               ("google", gw + "google/conn_abc123/v1"),
-               ("conn_abc", gw + "google/conn_abc123/v1"),
-               ("conn_abc123", gw + "a/b/conn_abc123/v1"),
-               ("conn_abc123", gw + "google/conn_other/conn_abc123/v1"),
-               ("conn_abc123", "https://evil.example/v1/gateway/google/conn_abc123/v1")]
-        for conn, url in ok + bad:
-            args = ["sprite", "--sprite", "srdtest-dryrun", "--org", "admin-mischief-dev", "--connection", conn, "--gateway-url", url]
-            with self.subTest(conn=conn, url=url):
-                self.assertEqual(self._run(args).returncode, 0 if (conn, url) in ok else 2)
+    def test_connection_id_forms_and_the_derived_gateway_url(self) -> None:
+        good = [CONN, "conn_abc123", "A" * 16, "x" * 80]
+        bad = ["gemini", "v1", "short-id", "conn_", "has space", "a/b", "x" * 81, "conn;rm"]
+        for conn in good + bad:
+            args = ["sprite", "--sprite", "srdtest-dryrun", "--org", "admin-mischief-dev", "--connection", conn]
+            with self.subTest(conn=conn):
+                proc = self._run(args)
+                self.assertEqual(proc.returncode, 0 if conn in good else 2, proc.stdout + proc.stderr)
+                if conn in good:
+                    self.assertIn(f"https://api.sprites.dev/v1/gateway/gemini/{conn}/v1beta/models/", proc.stdout)
 
     def test_the_real_children_probe(self) -> None:
         """The exact probe the drill runs inside the Sprite (CHILDREN_PROBE), run for real here."""
@@ -251,6 +278,7 @@ class TestGatewayDrill(unittest.TestCase):
                 (repo / "docs" / "hosting").mkdir(parents=True)
                 shutil.copy(DRILL, repo / "scripts" / "gateway_drill.sh")
                 shutil.copy(REPO_ROOT / "docs" / "hosting" / "connector-policy-live.json", repo / "docs" / "hosting")
+                shutil.copy(REPO_ROOT / "docs" / "hosting" / "connector-policy-blockwins.json", repo / "docs" / "hosting")
                 if policy is not None:
                     (repo / "docs" / "hosting" / "connector-policy-kill.json").write_text(json.dumps({"access_policy": policy}))
                 for live in (False, True):
@@ -265,6 +293,8 @@ class TestGatewayDrill(unittest.TestCase):
         self.assertEqual(kill, KILL_POLICY)
         live = json.loads((REPO_ROOT / "docs" / "hosting" / "connector-policy-live.json").read_text())["access_policy"]
         self.assertEqual(live, LIVE_POLICY)
+        blockwins = json.loads((REPO_ROOT / "docs" / "hosting" / "connector-policy-blockwins.json").read_text())["access_policy"]
+        self.assertEqual(blockwins, BLOCKWINS_POLICY)
 
 
 if __name__ == "__main__":
