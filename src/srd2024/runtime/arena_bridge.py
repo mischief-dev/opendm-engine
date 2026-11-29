@@ -322,10 +322,13 @@ def execute_arena_play(
     input_fn: Any = input,
     output_fn: Any = print,
     human_reactions: str = "manual",
+    narrator_spec: str | dict[str, Any] | None = None,
+    dm_style: str = "classic",
 ) -> dict[str, Any]:
     """Run an interactive human-in-the-loop 5e 2024 (SRD 5.2) play session."""
     from srd2024.arena import create_driver, run_interactive_session
     from srd2024.arena.agents import BaseLLMDriver
+    from srd2024.arena.narrator import create_narrator
 
     if scenario is None and resume_path is None:
         raise ValueError("Provide a scenario ID/path or --resume <checkpoint.json>.")
@@ -335,6 +338,13 @@ def execute_arena_play(
         raise ValueError("max_actions_per_turn must be >= 1.")
     if max_retries_per_action < 0:
         raise ValueError("max_retries_per_action must be >= 0.")
+
+    narrator_obj = create_narrator(
+        narrator_spec,
+        style=dm_style,
+        api_base=api_base,
+        api_key_env=api_key_env,
+    )
 
     nl_driver_obj: BaseLLMDriver | None = None
     if nl_driver_spec is not None:
@@ -374,6 +384,7 @@ def execute_arena_play(
         api_base=api_base,
         api_key_env=api_key_env,
         temperature=temperature,
+        narrator=narrator_obj,
     )
 
 
@@ -471,16 +482,26 @@ def execute_arena_dungeon_play(
     input_fn: Any = input,
     output_fn: Any = print,
     human_reactions: str = "manual",
+    narrator_spec: str | dict[str, Any] | None = None,
+    dm_style: str = "classic",
 ) -> dict[str, Any]:
     """Run an interactive human-in-the-loop 5e 2024 (SRD 5.2) multi-room dungeon."""
     from srd2024.arena import create_driver
     from srd2024.arena.agents import BaseLLMDriver
     from srd2024.arena.dungeon import run_interactive_dungeon
+    from srd2024.arena.narrator import create_narrator
 
     if max_actions_per_turn < 1:
         raise ValueError("max_actions_per_turn must be >= 1.")
     if max_retries_per_action < 0:
         raise ValueError("max_retries_per_action must be >= 0.")
+
+    narrator_obj = create_narrator(
+        narrator_spec,
+        style=dm_style,
+        api_base=api_base,
+        api_key_env=api_key_env,
+    )
 
     nl_driver_obj: BaseLLMDriver | None = None
     if nl_driver_spec is not None:
@@ -518,6 +539,7 @@ def execute_arena_dungeon_play(
         api_base=api_base,
         api_key_env=api_key_env,
         temperature=temperature,
+        narrator=narrator_obj,
     )
 
 
@@ -794,6 +816,19 @@ def add_arena_subcommands(
         help="Optional LLM driver spec (e.g. openai-compat:gpt-4o-mini) for natural-language-to-intent mode.",
     )
     p_play.add_argument(
+        "--narrator",
+        dest="narrator",
+        default=None,
+        help="Optional AI DM / Narrator spec: 'offline' or a live LLM spec (anthropic:<model>, openai:<model>, xai:<model>, gemini:<model>, openai-compat:<model>, typesafe:<model>).",
+    )
+    p_play.add_argument(
+        "--dm-style",
+        dest="dm_style",
+        choices=["classic", "terse", "cinematic"],
+        default="classic",
+        help="Narrator prose style preset: classic (default), terse, or cinematic.",
+    )
+    p_play.add_argument(
         "--api-base",
         dest="api_base",
         default=None,
@@ -1024,6 +1059,19 @@ def add_arena_subcommands(
         help="Optional LLM driver spec for natural-language-to-intent mode.",
     )
     p_dplay.add_argument(
+        "--narrator",
+        dest="narrator",
+        default=None,
+        help="Optional AI DM / Narrator spec: 'offline' or a live LLM spec (anthropic:<model>, openai:<model>, xai:<model>, gemini:<model>, openai-compat:<model>, typesafe:<model>).",
+    )
+    p_dplay.add_argument(
+        "--dm-style",
+        dest="dm_style",
+        choices=["classic", "terse", "cinematic"],
+        default="classic",
+        help="Narrator prose style preset: classic (default), terse, or cinematic.",
+    )
+    p_dplay.add_argument(
         "--api-base",
         dest="api_base",
         default=None,
@@ -1233,6 +1281,8 @@ def run_arena_cli_command(
             input_fn=play_in,
             output_fn=play_out,
             human_reactions=getattr(args, "human_reactions", "manual"),
+            narrator_spec=getattr(args, "narrator", None),
+            dm_style=getattr(args, "dm_style", "classic"),
         )
         if result.get("status") == "paused":
             return "arena_play_paused", result, 0
@@ -1318,6 +1368,8 @@ def run_arena_cli_command(
             input_fn=dplay_in,
             output_fn=dplay_out,
             human_reactions=getattr(args, "human_reactions", "manual"),
+            narrator_spec=getattr(args, "narrator", None),
+            dm_style=getattr(args, "dm_style", "classic"),
         )
         if result.get("status") == "paused":
             return "arena_play_paused", result, 0

@@ -15,6 +15,7 @@ import { mountReplayTrace } from "../lib/replay-view.js";
 import { mountBuilderView, renderShortRestView } from "./builder-view.js";
 import { wantsFeedbackCheck } from "./feedback-model.js";
 import { refreshFeedbackPanel } from "./feedback-view.js";
+import { createChroniclePanel, renderChroniclePanel } from "./narrator-view.js";
 import {
   authHeaders,
   credentialsFor,
@@ -31,6 +32,7 @@ import {
   menuBody,
   moveBodyFromInput,
   newLines,
+  newNarrationEntries,
   cancelsNumberBuffer,
   numberKeyAllowed,
   numberKeyHint,
@@ -60,6 +62,9 @@ fillAttribution();
 let state = null;
 let lastSeq = 0;
 let logHistory = [];
+let lastNarrationSeq = 0;
+let narrationHistory = [];
+let chronicleCollapsed = false;
 let recentExpanded = false;
 let busy = false;
 let pollTimer = 0;
@@ -133,7 +138,7 @@ async function api(method, path, body) {
 }
 
 async function refresh() {
-  const got = await api("GET", `/api/state?since=${lastSeq}`);
+  const got = await api("GET", `/api/state?since=${lastSeq}&narration_since=${lastNarrationSeq}`);
   if (got) accept(got.body, null);
 }
 
@@ -173,6 +178,10 @@ function accept(raw, actionError, opts = {}) {
   ui.stage.hidden = false;
   const incoming = newLines(state.log, lastSeq);
   appendLog(incoming);
+  appendNarration(newNarrationEntries(state.narration || [], lastNarrationSeq));
+  if (Number.isInteger(state.narration_next) && state.narration_next > lastNarrationSeq) {
+    lastNarrationSeq = state.narration_next;
+  }
   const resolvedNote = resolveClickNote({
     prevState,
     nextState: state,
@@ -198,7 +207,7 @@ function accept(raw, actionError, opts = {}) {
   } else if (!prevState || prevState.status !== state.status) {
     refreshFeedbackPanel(ui.feedbackBox);
   }
-  if (state.status === "running") pollTimer = window.setTimeout(refresh, POLL_MS);
+  if (state.status === "running" || state.narration_pending === true) pollTimer = window.setTimeout(refresh, POLL_MS);
 }
 
 /** Drop null placeholders before replaceChildren, which would print them as text. */
@@ -262,6 +271,12 @@ function buildShell() {
   const recentBox = el("section", { class: "panel pad tt-recent", "aria-label": "Since your last turn", "aria-live": "polite" });
   recentBox.hidden = true;
   const roster = el("div", { class: "rp-roster" });
+  const chroniclePanel = createChroniclePanel({
+    onToggle: () => {
+      chronicleCollapsed = !chronicleCollapsed;
+      paintChronicle();
+    },
+  });
   const talk = el("ul", { class: "tt-talk" });
   const log = el("ol", { class: "rp-log panel tt-log", "aria-label": "Combat log" });
   const right = el("div", { class: "rp-right" }, [
@@ -269,6 +284,7 @@ function buildShell() {
     me,
     recentBox,
     roster,
+    chroniclePanel.root,
     el("h2", { class: "sec-h", text: "Table talk" }),
     talk,
     el("h2", { class: "sec-h", text: "Combat log" }),
@@ -336,7 +352,7 @@ function buildShell() {
     if (sheetOpener && document.contains(sheetOpener)) sheetOpener.focus();
     sheetOpener = null;
   });
-  return { title, pills, saveBtn, quitBtn, resumeBtn, editBuilderBtn, exportBtn, status, stage, finishBox, feedbackBox, replayBox, builderBox, restBox, combatStage, boardBox, legend, clickNote, targets, reroll, menuBox, moveRow, moveBtn, moveX, moveY, sayRow, sayBtn, sayInput, nlRow, nlBtn, nlInput, me, recentBox, roster, talk, log, sheet, keyHint };
+  return { title, pills, saveBtn, quitBtn, resumeBtn, editBuilderBtn, exportBtn, status, stage, finishBox, feedbackBox, replayBox, builderBox, restBox, combatStage, boardBox, legend, clickNote, targets, reroll, menuBox, moveRow, moveBtn, moveX, moveY, sayRow, sayBtn, sayInput, nlRow, nlBtn, nlInput, me, recentBox, roster, chroniclePanel, talk, log, sheet, keyHint };
 }
 
 // ---- painting ----------------------------------------------------------------
@@ -387,6 +403,7 @@ function paint() {
         onLaunched: (nextState, err) => {
           builderMounted = false;
           logHistory = [];
+          narrationHistory = [];
           recentExpanded = false;
           ui.log.replaceChildren();
           accept(nextState, err, { afterAction: true });
@@ -440,6 +457,7 @@ function paintFinish(finish) {
 function paintBoardAndStatus() {
   const view = state.view;
   paintRecentFeed();
+  paintChronicle();
   if (!view) {
     ui.boardBox.replaceChildren(el("p", { class: "hint pad", text: "The board appears when a seat you control is up." }));
     ui.me.replaceChildren(el("p", { class: "hint", text: "No seat to show yet." }));
@@ -787,6 +805,24 @@ function paintRecentFeed() {
   ui.recentBox.replaceChildren(head, list);
 }
 
+function paintChronicle() {
+  const enabled = Boolean(state && state.features && state.features.narrator);
+  renderChroniclePanel(ui.chroniclePanel, {
+    enabled,
+    dmStyle: state ? state.dm_style : null,
+    entries: narrationHistory,
+    pending: Boolean(state && state.narration_pending),
+    collapsed: chronicleCollapsed,
+  });
+}
+
+function appendNarration(entries) {
+  if (!entries.length) return;
+  for (const entry of entries) narrationHistory.push(entry);
+  if (narrationHistory.length > 500) narrationHistory = narrationHistory.slice(-500);
+  lastNarrationSeq = entries[entries.length - 1].seq;
+}
+
 function appendLog(lines) {
   if (!lines.length) return;
   for (const line of lines) {
@@ -897,6 +933,7 @@ async function playAgain() {
   picked = null;
   pendingMove = null;
   logHistory = [];
+  narrationHistory = [];
   recentExpanded = false;
   setClickNote("");
   ui.log.replaceChildren();
@@ -910,6 +947,7 @@ async function editBuilder() {
   picked = null;
   pendingMove = null;
   logHistory = [];
+  narrationHistory = [];
   recentExpanded = false;
   setClickNote("");
   paintControls();
