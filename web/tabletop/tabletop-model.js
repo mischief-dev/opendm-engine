@@ -13,6 +13,9 @@ import { tokenLabels, validateBounds, validateTerrain } from "../lib/replay-mode
 
 export const STATUSES = new Set(["builder", "ready", "running", "awaiting_input", "short_rest", "finished", "paused", "error"]);
 export const REACTION_POLICIES = new Set(["manual", "conserve", "auto", "none"]);
+export const DM_STYLES = new Set(["classic", "terse", "cinematic"]);
+export const NARRATION_KINDS = new Set(["scene", "action", "rest", "finish"]);
+export const NARRATION_SOURCES = new Set(["llm", "offline"]);
 export const CATEGORIES = ["attack", "spell", "move", "tactical", "turn"];
 export const CATEGORY_TITLES = { attack: "Attacks", spell: "Spells", move: "Movement", tactical: "Actions", turn: "Turn" };
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,128}$/;
@@ -80,7 +83,7 @@ export function validateState(raw) {
   if (!isObj(raw.features) || !["nl", "save", "out_trace", "resume"].every((k) => typeof raw.features[k] === "boolean")) {
     errors.push("features is malformed.");
   } else {
-    for (const optKey of ["restart", "edit_builder", "save_build"]) {
+    for (const optKey of ["restart", "edit_builder", "save_build", "narrator"]) {
       if (optKey in raw.features && typeof raw.features[optKey] !== "boolean") {
         errors.push(`features.${optKey} must be a boolean.`);
       }
@@ -105,6 +108,20 @@ export function validateState(raw) {
   if ("build_written" in raw && typeof raw.build_written !== "boolean") errors.push("build_written must be a boolean.");
   if ("human_reactions" in raw && raw.human_reactions !== null && (!isStr(raw.human_reactions) || !REACTION_POLICIES.has(raw.human_reactions))) {
     errors.push("human_reactions must be manual, conserve, auto, or none.");
+  }
+  if ("dm_style" in raw && raw.dm_style !== null && (!isStr(raw.dm_style) || !DM_STYLES.has(raw.dm_style))) {
+    errors.push("dm_style must be classic, terse, cinematic, or null.");
+  }
+  if ("narration" in raw && raw.narration !== undefined) {
+    if (!Array.isArray(raw.narration) || raw.narration.length > 500 || !raw.narration.every(validateNarrationEntry)) {
+      errors.push("narration is malformed.");
+    }
+  }
+  if ("narration_next" in raw && raw.narration_next !== undefined && (!isInt(raw.narration_next) || raw.narration_next < 0)) {
+    errors.push("narration_next must be a non-negative integer.");
+  }
+  if ("narration_pending" in raw && raw.narration_pending !== undefined && typeof raw.narration_pending !== "boolean") {
+    errors.push("narration_pending must be a boolean.");
   }
   if (raw.party_info !== undefined && !checkPartyInfo(raw.party_info)) errors.push("party_info is malformed.");
   if (raw.seat_activity !== undefined && raw.seat_activity !== null && !checkSeatActivity(raw.seat_activity)) {
@@ -1081,4 +1098,33 @@ export function recentActionsSinceLastTurn(logEntries, opts = {}) {
     hiddenCount,
     expanded,
   };
+}
+
+// ---- AI DM / Narrator Chronicle helpers (#179) ------------------------------
+
+/** Validate one canonical narration entry from `/api/state`. */
+export function validateNarrationEntry(entry) {
+  if (!isObj(entry)) return false;
+  if (!isInt(entry.seq) || entry.seq < 1) return false;
+  if (!isStr(entry.kind) || !NARRATION_KINDS.has(entry.kind)) return false;
+  if (entry.round !== null && !isInt(entry.round)) return false;
+  if (entry.room_index !== null && !isInt(entry.room_index)) return false;
+  if (!isStr(entry.text)) return false;
+  if (!isStr(entry.source) || !NARRATION_SOURCES.has(entry.source)) return false;
+  return true;
+}
+
+/** Deduplicate and sort incoming narration entries strictly after `lastSeq`. */
+export function newNarrationEntries(entries, lastSeq = 0) {
+  const floor = isInt(lastSeq) ? lastSeq : 0;
+  const seen = new Set();
+  const out = [];
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!validateNarrationEntry(entry)) continue;
+    if (entry.seq <= floor || seen.has(entry.seq)) continue;
+    seen.add(entry.seq);
+    out.push(entry);
+  }
+  out.sort((a, b) => a.seq - b.seq);
+  return out;
 }

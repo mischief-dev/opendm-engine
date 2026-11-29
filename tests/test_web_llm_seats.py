@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from srd2024.arena.agents import HeuristicTacticalDriver
+from srd2024.arena.agents import HeuristicTacticalDriver, ProviderUnavailable
 from srd2024.arena.budget import MatchBudgetExceeded
 from srd2024.arena.builder import (
     build_pc_preset,
@@ -883,6 +883,9 @@ class TestWebServerLiveLLMEndToEnd(unittest.TestCase):
                 st = ares["state"]
 
             self.assertEqual(st["status"], "error")
+            self.assertEqual(st["error"], "This run stopped: the AI model service is unavailable.")
+            self.assertNotIn("401", st["error"])
+            self.assertNotIn("upstream failure", st["error"])
             self.assertEqual(st["seat_activity"]["fallbacks"], [])
             self.assertEqual(broker.ended, [("run-gw-401", {"outcome": "aborted", "reason": "error"})])
         finally:
@@ -891,6 +894,84 @@ class TestWebServerLiveLLMEndToEnd(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
             mock.close()
+
+    def test_gateway_provider_error_sets_fixed_state_error_before_first_notify(self) -> None:
+        # #180 r3 MF2: in gateway mode, _run_body/_run_dungeon must set a fixed phrase on self.error
+        # BEFORE the first _cv.notify_all() so /api/state and the HUD never flash raw exception text.
+        tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp_dir.cleanup)
+        save_path = Path(tmp_dir.name) / "gw-err-save.json"
+        trace_dir = Path(tmp_dir.name) / "traces"
+
+        class _FakeBroker:
+            def __init__(self) -> None:
+                self.ended: list[tuple[str, dict[str, Any]]] = []
+
+            def open_run(self, kind: str, seats: dict[str, str]) -> dict[str, Any]:
+                return {
+                    "run_id": "run-gw-err",
+                    "run_bearer": "gw-bearer-test",
+                    "base_url": "http://127.0.0.1:9/v1",
+                }
+
+            def end_run(self, run_id: str, body: dict[str, Any]) -> None:
+                self.ended.append((run_id, dict(body)))
+
+        cases = [
+            (
+                ProviderUnavailable("out_of_credits", "raw HTTP 402 upstream body detail"),
+                "This run stopped: the AI budget for it ran out.",
+                "cap_reached",
+            ),
+            (
+                ProviderUnavailable("auth", "raw HTTP 401 unauthorized provider detail"),
+                "This run stopped: the AI model service is unavailable.",
+                "error",
+            ),
+            (
+                MatchBudgetExceeded("raw local token cap detail"),
+                "This run stopped: the AI budget for it ran out.",
+                "error",
+            ),
+        ]
+
+        for exc, expected_error, expected_reason in cases:
+            with self.subTest(exc=type(exc).__name__, reason=getattr(exc, "reason", None)):
+                broker = _FakeBroker()
+                cfg = TabletopConfig(
+                    scenario="goblin-ambush",
+                    play_as="party",
+                    enemy_agent="openai-compat:qwen2.5:7b",
+                    gateway=True,
+                    public_origin="https://play.example",
+                    trace_dir=trace_dir,
+                    save_path=save_path,
+                )
+                session = TabletopSession(cfg, rules=self.rules, broker=broker)
+                seen_on_notify: list[tuple[str, str | None]] = []
+                orig_notify = session._cv.notify_all
+
+                def _spy_notify() -> None:
+                    if session.status == "error":
+                        seen_on_notify.append((session.status, session.error))
+                    orig_notify()
+
+                with (
+                    patch.object(session._cv, "notify_all", side_effect=_spy_notify),
+                    patch("srd2024.arena.web_server.run_interactive_session", side_effect=exc),
+                ):
+                    session._run()
+
+                self.assertGreaterEqual(len(seen_on_notify), 1)
+                for status, err_text in seen_on_notify:
+                    self.assertEqual(status, "error")
+                    self.assertEqual(err_text, expected_error)
+                    self.assertNotIn("raw ", err_text or "")
+                self.assertEqual(session.snapshot()["error"], expected_error)
+                self.assertEqual(
+                    broker.ended,
+                    [("run-gw-err", {"outcome": "aborted", "reason": expected_reason})],
+                )
 
 
 if __name__ == "__main__":
