@@ -161,7 +161,8 @@ class FakeSprite:
     """Answers `sprite api|exec|destroy` like the platform, recording every call."""
 
     def __init__(self, name: str = "gemini-srd-probe", drop_lists: bool = False, delete_works: bool = True,
-                 probe_out: dict[str, Any] | None = None) -> None:
+                 probe_out: dict[str, Any] | None = None, exec_result: tuple[int, str] | None = None) -> None:
+        self.exec_result = exec_result
         self.name, self.drop_lists, self.delete_works = name, drop_lists, delete_works
         self.policy: dict[str, Any] | None = None
         self.deleted = False
@@ -187,7 +188,7 @@ class FakeSprite:
                 self.deleted = self.delete_works
                 return 0, "\n204"
         if cmd == "exec":
-            return 0, json.dumps(self.probe_out)
+            return self.exec_result if self.exec_result is not None else (0, json.dumps(self.probe_out))
         return 0, ""
 
     def puts(self) -> list[dict[str, Any]]:
@@ -243,6 +244,23 @@ class TestProbePolicy(unittest.TestCase):
         rep = self._probe(FakeSprite(probe_out={"failures": ["files_api_list"]})).go()
         self.assertIn("native:inside:files_api_list", rep["case_failures"])
 
+    def test_a_crashed_silent_or_listless_probe_fails_the_case(self) -> None:
+        """#189 r3 MF2: a non-zero rc, unparseable output or a missing failures list is a failure, never a pass."""
+        for label, result in (("crash", (1, "Traceback ...")), ("silent", (0, "")), ("no list", (0, "{}")),
+                              ("rc", (2, json.dumps({"failures": []}))), ("null", (0, "null"))):
+            with self.subTest(label):
+                rep = self._probe(FakeSprite(exec_result=result)).go()
+                self.assertTrue(rep["case_failures"], label)
+                self.assertTrue(all(":" in f for f in rep["case_failures"]))
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        from unittest import mock
+
+        with mock.patch.object(self.mod, "run_cmd", FakeSprite(exec_result=(0, ""))):
+            rc = self.mod.main(["--org", "o", "--connection-id", "conn_probe1", "--gateway", GW,
+                                "--out", str(Path(tmp) / "r.json")])
+        self.assertEqual(rc, 1, "exit 1")
+
     def test_argument_guards(self) -> None:
         for kw in ({"other_sprite": "srdtest-dryrun-2"}, {"other_sprite": "srd-playtest-live"},
                    {"sprite": "srd-playtest-live"}, {"gateway": "https://evil.example/v1/gateway/x/conn_probe1"},
@@ -258,6 +276,7 @@ case "$1" in
   info) echo "URL: https://srdtest-dryrun-abc.sprites.app"; echo "URL Auth: $(cat "$state" 2>/dev/null || echo sprite)";;
   config)
     for ((i=1;i<=$#;i++)); do if [ "${!i}" = "--url-auth" ]; then j=$((i+1)); v="${!j}"
+      if [ "$v" = sprite ] && [ -n "${STUB_SLOW_RESTORE:-}" ]; then touch "$STUB_DIR/restoring"; sleep "$STUB_SLOW_RESTORE"; fi
       if [ "$v" = public ] || [ "${STUB_STUCK_PUBLIC:-0}" != 1 ]; then echo "$v" > "$state"; fi; fi; done;;
   exec)
     if [[ "$*" == *"services list"* ]]; then printf '%b\n' "${STUB_SERVICES:-NAME STATUS\nipprobe running}"; fi;;
@@ -315,6 +334,43 @@ class TestPublicWindow(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("--url-auth sprite", log)
         self.assertIn("url-auth=sprite", err)
+
+    def test_a_second_signal_during_the_restore_cant_leave_the_url_public(self) -> None:
+        """#189 r3 MF1: Ctrl-C while the probe runs, then Ctrl-C again (and TERM) while url-auth is being restored."""
+        import signal
+
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        stub = Path(tmp) / "sprite"
+        stub.write_text(STUB_SPRITE)
+        stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+        curl = Path(tmp) / "curl"
+        curl.write_text("#!/usr/bin/env bash\necho -n 401\n")
+        curl.chmod(curl.stat().st_mode | stat.S_IEXEC)
+        env = {**os.environ, "SPRITE_BIN": str(stub), "CURL_BIN": str(curl), "PROBE_CLIENT": "sleep 30",
+               "STUB_LOG": str(Path(tmp) / "log"), "STUB_DIR": tmp, "STUB_SLOW_RESTORE": "2"}
+        p = subprocess.Popen(["bash", str(SPRITE_DIR / "public_window.sh"), "o", "srdtest-dryrun", "203.0.113.9"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                             start_new_session=True)
+        auth = Path(tmp) / "auth"
+
+        def wait_for(cond, secs: float) -> None:
+            end = time.monotonic() + secs
+            while time.monotonic() < end and not cond():
+                time.sleep(0.05)
+
+        wait_for(lambda: auth.exists() and auth.read_text().strip() == "public", 20)
+        self.assertEqual(auth.read_text().strip(), "public", "window opened")
+        os.killpg(p.pid, signal.SIGINT)  # first Ctrl-C (to the whole foreground group, like a terminal)
+        wait_for(lambda: (Path(tmp) / "restoring").exists(), 10)
+        self.assertTrue((Path(tmp) / "restoring").exists(), "restore started")
+        os.killpg(p.pid, signal.SIGINT)  # second Ctrl-C mid-restore
+        os.killpg(p.pid, signal.SIGTERM)
+        out, err = p.communicate(timeout=30)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(auth.read_text().strip(), "sprite", "the restore finished despite the signals")
+        self.assertIn("url-auth=sprite", err)
+        self.assertNotIn("TEARDOWN FAILED", err)
 
     def test_refuses_any_sprite_but_a_throwaway(self) -> None:
         rc, err, log = self._run(sprite="srd-playtest-live")

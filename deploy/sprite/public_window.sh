@@ -49,16 +49,31 @@ if [ -z "$URL" ]; then
   exit 1
 fi
 
+# Restore steps run through this guard (#189 r3 MF1): it ignores INT/TERM, puts the command in its own session so a
+# terminal Ctrl-C can't reach it (GNU timeout would forward a second SIGINT and kill the restore), and enforces a
+# timeout. Usage: guarded <seconds> <cmd...>
+GUARD='import signal, subprocess, sys
+signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN)
+try:
+    sys.exit(subprocess.run(sys.argv[2:], timeout=float(sys.argv[1]), start_new_session=True).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)'
+guarded() { python3 -c "$GUARD" "$@"; }
+
 OPENED=0
 cleanup() {
   local rc=$?
   set +e
-  trap - EXIT INT TERM
-  sp config update --url-auth sprite >/dev/null 2>&1
-  sp exec --no-stdin -- sprite-env services delete ipprobe >/dev/null 2>&1
+  trap - EXIT
+  trap '' INT TERM  # a second Ctrl-C while restoring must not leave the URL public
+  guarded 30 "$SPRITE_BIN" config update --url-auth sprite -o "$ORG" -s "$SPRITE" >/dev/null 2>&1
+  guarded 30 "$SPRITE_BIN" exec --no-stdin -o "$ORG" -s "$SPRITE" -- sprite-env services delete ipprobe >/dev/null 2>&1
   local auth code
-  auth="$(info_field auth)"
-  code="$("$CURL_BIN" -s -o /dev/null -w '%{http_code}' --max-time 20 "$URL/")"
+  auth="$(guarded 30 "$SPRITE_BIN" info -o "$ORG" -s "$SPRITE" 2>/dev/null | python3 -c '
+import re, sys
+m = re.search(r"(?im)^\s*url[ _-]*auth\w*\s*[:=]\s*(\S+)", sys.stdin.read())
+print(m.group(1).strip() if m else "")')"
+  code="$(guarded 30 "$CURL_BIN" -s -o /dev/null -w '%{http_code}' --max-time 20 "$URL/")"
   echo "teardown: url-auth=${auth:-?} unauthenticated GET=${code:-?}" >&2
   if [ "$auth" != "sprite" ] || { [ "$code" != "401" ] && [ "$code" != "403" ]; }; then
     echo "TEARDOWN FAILED: the Sprite URL may still be public. Run: $SPRITE_BIN config update -o $ORG -s $SPRITE --url-auth sprite" >&2

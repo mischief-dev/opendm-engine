@@ -106,9 +106,28 @@ class Probe:
         try:
             res = json.loads(out)
         except ValueError:
-            res = {"error": "unparseable probe output", "rc": rc}
+            res = None
+        if not isinstance(res, dict):
+            res = {"error": "unparseable probe output"}
         res["rc"] = rc
         return res
+
+    @staticmethod
+    def side_failures(res: Any) -> list[str]:
+        """A probe that crashed, printed nothing or no failures list is a FAILED case, never a pass (#189 r3 MF2)."""
+        if not isinstance(res, dict):
+            return ["probe_error:no_result"]
+        out: list[str] = []
+        if "refused" in res:
+            out.append("refused")
+        fails = res.get("failures")
+        if not isinstance(fails, list):
+            out.append("probe_error:" + (res.get("error") or "missing_failures_list").replace(" ", "_"))
+        else:
+            out += [str(f) for f in fails]
+        if res.get("rc") != 0:
+            out.append(f"probe_error:rc={res.get('rc')}")
+        return out
 
     # ---- policy
 
@@ -186,10 +205,12 @@ class Probe:
         finally:
             self.teardown()
         self.report["failure"] = failure
-        fails = [f"{p['phase']}:{side}:{c}" for p in self.report["phases"] for side in ("inside", "outside")
-                 if isinstance(p.get(side), dict) for c in (p[side].get("failures") or [])]
-        fails += [f"{p['phase']}:{side}:refused" for p in self.report["phases"] for side in ("inside", "outside")
-                  if isinstance(p.get(side), dict) and "refused" in p[side]]
+        fails: list[str] = []
+        for p in self.report["phases"]:
+            sides = ("inside", "outside") if p["phase"] == "native" else ("inside",)
+            for side in sides:
+                if p.get("accepted") or side in p:  # a phase whose policy was accepted must have run its probes
+                    fails += [f"{p['phase']}:{side}:{c}" for c in self.side_failures(p.get(side))]
         self.report["case_failures"] = fails
         return self.report
 
@@ -206,7 +227,7 @@ def main(argv: list[str]) -> int:
     a = ap.parse_args(argv)
     try:
         probe = Probe(org=a.org, connection_id=a.connection_id, gateway=a.gateway, sprite=a.sprite,
-                      other_sprite=a.other_sprite, put_form=a.put_form)
+                      other_sprite=a.other_sprite, put_form=a.put_form, runner=run_cmd)
         report = probe.go()
     except ProbeError as exc:
         print(f"probe: {exc}", file=sys.stderr)
