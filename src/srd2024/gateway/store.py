@@ -253,6 +253,17 @@ class Store:
             )
             return cur.rowcount > 0
 
+    def create_tester(self, handle: str, *, start_tokens: int, token_ttl_days: int) -> str:
+        """A tester without an invite (operator tooling only, e.g. calibrate). Revoke it when done."""
+        tester_id = "t_" + secrets.token_urlsafe(9)
+        now = self.now()
+        with self.tx():
+            self.x("INSERT INTO testers(id, handle, created_at) VALUES (?,?,?)", (tester_id, handle, now))
+            for _ in range(start_tokens):
+                self.x("INSERT INTO token_grants(tester_id, granted_at, expires_at, source) VALUES (?,?,?,?)",
+                       (tester_id, now, now + token_ttl_days * DAY, "operator"))
+        return tester_id
+
     def tester_by_handle(self, handle: str) -> sqlite3.Row | None:
         return self.one("SELECT * FROM testers WHERE handle=?", (handle,))
 

@@ -547,6 +547,15 @@ def build_parser() -> argparse.ArgumentParser:
     pg = sub.add_parser("purge", help="Apply the retention policy now (traces/feedback after the playtest window, "
                                       "old audit lines).")
     pg.add_argument("--dry-run", action="store_true", help="Report what would be purged; change nothing.")
+    c = sub.add_parser("calibrate", help="Run real LLM-seat matches through the broker; report tokens and USD per run. "
+                                         "Spends real budget (counts toward the global daily cap).")
+    c.add_argument("--runs", type=int, default=3, help="Number of runs, 1-10 (default 3).")
+    c.add_argument("--scenario", default="goblin-ambush", help="Built-in scenario the LLM party plays.")
+    c.add_argument("--seed", type=int, default=1)
+    c.add_argument("--max-tokens", type=int, default=None, help="Per-call output cap (<= provider.max_tokens).")
+    c.add_argument("--provider-api", choices=["openai", "gemini"], default=None,
+                   help="Override provider.api for this calibration (e.g. the native Gemini path, #190).")
+    c.add_argument("--stream", action="store_true", help="With --provider-api gemini: use streamGenerateContent.")
     return p
 
 
@@ -566,6 +575,32 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             gw.shutdown()
         return 0
+    if args.cmd == "calibrate":
+        from .calibrate import calibrate
+
+        if args.max_tokens is not None and not 16 <= args.max_tokens <= config.provider.max_tokens:
+            print(f"--max-tokens must be 16..{config.provider.max_tokens}", file=sys.stderr)
+            return 2
+        if args.provider_api is not None or args.stream:
+            import dataclasses
+
+            api = args.provider_api or config.provider.api
+            if args.stream and api != "gemini":
+                print("--stream needs the gemini API", file=sys.stderr)
+                return 2
+            config = dataclasses.replace(config, provider=dataclasses.replace(
+                config.provider, api=api, gemini_stream=bool(args.stream)))
+        gw = Gateway(config, bind="127.0.0.1", port=0)
+        gw.start()
+        try:
+            report = calibrate(gw, runs=args.runs, scenario=args.scenario, seed=args.seed, max_tokens=args.max_tokens)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        finally:
+            gw.shutdown()
+        print(json.dumps(report, indent=2))
+        return 0 if report["summary"]["completed_runs"] == args.runs else 1
     config.data_dir.mkdir(parents=True, exist_ok=True)
     store = Store(config.data_dir / "gateway.sqlite3")
     audit = AuditLog(config.data_dir / "audit.jsonl", clock=time.time)
