@@ -81,13 +81,13 @@ Residual risks, accepted for 5 invited testers:
 
 | Piece | Decision |
 |---|---|
-| Platform | One Sprite, `srd-playtest*`, in org `admin-mischief-dev`. It replaces the Fly Machines plan (rev 1). |
-| Provider key | The paid Gemini key lives **only** in a Sprites Custom API connector. The Sprite never holds it: no env var, no file, and nothing in the gateway config. The connector's access policy is deny-by-default, allows only the playtest Sprite, and has the endpoint allowlist `/v1beta/openai/chat/completions`. Patrick creates the key himself, in a dedicated Google project with a quota and a budget alert. |
+| Platform | One Sprite, `srd-playtest-live` (label `srd-key=gemini-live`), in org `admin-mischief-dev`. A throwaway `srdtest-dryrun`, with its own dummy connector, is used for the test run. It replaces the Fly Machines plan (rev 1). |
+| Provider key | The paid Gemini key lives **only** in a Sprites Custom API connector. The Sprite never holds it: no env var, no file, and nothing in the gateway config. The connector's access policy is deny-by-default. It admits only a Sprite matching **both** `name_prefix: srd-playtest-live` **and** the label `srd-key=gemini-live`, and it has the endpoint allowlist `/v1beta/openai/chat/completions`. Every policy write is a full PUT of a reviewed file (`docs/hosting/connector-policy-*.json`), then read back and diffed. The connector is deleted only at teardown, because deleting it destroys the key. Patrick creates the key himself, in a dedicated Google project with a quota and a budget alert. |
 | Process isolation | A root-owned launcher hides `/.sprite` in a mount namespace, drops to uid `srdgw` (10001) with no sudo, and execs the gateway. A self-test runs before the gateway starts and refuses to start (fails closed) if any of these hold: it's still root, sudo works, `/.sprite` is visible, the data dir isn't 0700 and owned by `srdgw`, or egress reaches anything but `api.sprites.dev`. |
 | Egress | Only `api.sprites.dev`, the connector gateway. Everything else is denied by the Sprite's network policy, which the Sprite can't change from inside. |
-| URL | `https://srd-playtest-<org>.sprites.app` stays `url-auth sprite` (org members only) through calibration and the kill drill. It switches to `public` only after CTO sign-off and Patrick's approval. |
+| URL | `https://srd-playtest-live-<org-id>.sprites.app` stays `url-auth sprite` (org members only) through calibration and the kill drill. It switches to `public` only after CTO sign-off and Patrick's approval. |
 | Retention | Traces and feedback are purged 30 days after the playtest ends, and the audit log after 90. No manual checkpoints after go-live. The Sprite is destroyed at the end. |
-| Kill switch | Four layers, mildest first (drilled by #188): (1) `srd-gateway kill on`; (2) `sprite config update --url-auth sprite`; (3) remove the Sprite from the connector's access policy; (4) `sprite destroy` as the last resort. **Stopping the service is not a kill**, because any request to the URL wakes it again. |
+| Kill switch | Four layers, mildest first (drilled by #188): (1) `srd-gateway kill on`; (2) `sprite config update --url-auth sprite`; (3) a full PUT of the connector deny policy (`connector-policy-kill.json`: no matching prefix or label, `blocked_endpoints: ["/*"]`; not `{}`, which may mean unrestricted); (4) `sprite destroy` as the last resort. **Stopping the service is not a kill**, because any request to the URL wakes it again. |
 
 ### Residual risks: ACCEPTED by Patrick, Nov 28 2026
 

@@ -1,0 +1,8 @@
+{
+  "access_policy": {
+    "allow_all": false,
+    "name_prefix": "srd-killed-nomatch",
+    "sprite_labels": ["srd-killed=nomatch"],
+    "blocked_endpoints": ["/*"]
+  }
+}
