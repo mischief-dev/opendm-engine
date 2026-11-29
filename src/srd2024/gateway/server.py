@@ -85,6 +85,7 @@ class Gateway:
         self.store = Store(config.data_dir / "gateway.sqlite3", clock=clock)
         self.audit = AuditLog(config.data_dir / "audit.jsonl", clock=clock)
         self._killed = False
+        self._kill_source: str | None = None
         self._kill_lock = threading.Lock()
         self.broker_server = _BrokerServer(self)
         self.children = ChildManager(config, self.audit, broker_url=lambda: self.broker_url, clock=clock)
@@ -115,9 +116,20 @@ class Gateway:
     # ---- kill switch
 
     def killed(self) -> bool:
+        """Checked on every request and every second. A kill that the kill file engaged (`srd-gateway kill on`, run
+        from another process) ends when the file is removed (`kill off`, #192); one engaged in-process with
+        `set_kill(True)` stays latched until `set_kill(False)`."""
+        file_present = self.config.effective_kill_file.exists()
         if self._killed:
+            if self._kill_source == "kill_file" and not file_present:
+                with self._kill_lock:
+                    if self._killed and self._kill_source == "kill_file":
+                        self._killed = False
+                        self._kill_source = None
+                        self.audit.write("kill_off", source="kill_file_removed")
+                return self._killed
             return True
-        if self.config.effective_kill_file.exists():
+        if file_present:
             self._engage_kill("kill_file")
             return True
         return False
@@ -127,6 +139,7 @@ class Gateway:
             if self._killed:
                 return
             self._killed = True
+            self._kill_source = source
         self.audit.write("kill_on", source=source)
         n = self.children.stop_all(reason="kill")
         self.audit.write("kill_children", stopped=n)
@@ -141,6 +154,7 @@ class Gateway:
             with self._kill_lock:
                 was = self._killed
                 self._killed = False
+                self._kill_source = None
             if was:
                 self.audit.write("kill_off")
 
@@ -545,7 +559,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             kf.unlink(missing_ok=True)
         audit.write("kill_toggle", state=args.state)
-        print(f"kill switch {args.state} ({kf})")
+        print(f"kill switch {args.state} ({kf}); a running gateway "
+              + ("returns 503 and stops every child within about a second" if args.state == "on"
+                 else "resumes within about a second (children respawn on the next visit)"))
         return 0
     if args.cmd == "status":
         rows = store.q("SELECT id, handle, revoked_at FROM testers ORDER BY created_at")

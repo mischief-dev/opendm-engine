@@ -464,6 +464,33 @@ class TestKillSwitchAndAudit(GatewayCase):
         self.gw.set_kill(False)
         self.assertEqual(self.req("GET", "/echo", cookie=a)[0], 200, "back after kill off")
 
+    def test_cli_kill_on_then_off_resumes_a_running_gateway(self) -> None:
+        """#192: `srd-gateway kill on|off` runs in another process; off must actually resume, without a restart."""
+        from srd2024.gateway.server import main as cli
+
+        cookie = self.join("alice")
+        self.assertEqual(self.req("GET", "/echo", cookie=cookie)[0], 200)
+        cfg_path = Path(self.tmp.name) / "gw.json"
+        cfg_path.write_text(json.dumps({
+            "public_origin": ORIGIN, "data_dir": str(self.config.data_dir), "srd_web_cmd": ["true"],
+            "provider": {"base_url": "https://provider.example.test/v1", "model": "gemini-4-neon",
+                         "api_key_env": "UNUSED", "pricing": {"input_per_mtok": 3, "output_per_mtok": 15}}}))
+        self.assertEqual(cli(["--config", str(cfg_path), "kill", "on"]), 0)
+        self.assertEqual(self.req("GET", "/echo", cookie=cookie)[0], 503)
+        self.assertEqual(self.gw.children.live_count(), 0)
+        self.assertEqual(cli(["--config", str(cfg_path), "kill", "off"]), 0)
+        self.assertEqual(self.req("GET", "/echo", cookie=cookie)[0], 200, "resumed, no restart")
+        events = [json.loads(x)["event"] for x in (self.config.data_dir / "audit.jsonl").read_text().splitlines()]
+        self.assertIn("kill_on", events)
+        self.assertIn("kill_off", events)
+
+    def test_an_in_process_kill_stays_latched_when_the_file_goes(self) -> None:
+        self.gw.set_kill(True)
+        self.config.effective_kill_file.unlink()
+        self.assertEqual(self.req("GET", "/healthz")[0], 503)
+        self.gw.set_kill(False)
+        self.assertEqual(self.req("GET", "/healthz")[0], 200)
+
     def test_audit_log_has_events_and_no_secrets(self) -> None:
         code = self.gw.store.create_invite("alice", 7)
         _, headers, _ = self.req("GET", f"/i/{code}")
