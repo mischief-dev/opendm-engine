@@ -2142,7 +2142,14 @@ def _resolve_single_weapon_attack(
             target_ac = parried_ac
             hit = total_to_hit >= target_ac
     if hit:  # Shield (Reaction) can turn the hit into a miss (#33)
-        exp_dmg = _expected_dice(weapon.get("damage_dice") or "0") + int(weapon.get("damage_bonus", 0) or 0)
+        # #158: expected damage from exactly what this hit would roll (dice, bonus, Sneak Attack) after defenses.
+        hint_mod = int(attacker["ability_mods"].get(str(weapon.get("attack_ability") or "str"), 0))
+        hint_dist = _damage_distribution(
+            _weapon_damage_dice(weapon, two_handed), _weapon_damage_bonus(weapon, hint_mod, omit_positive_mod)
+        )
+        if _sneak_attack_trigger(state, attacker, target, mode, props, w_range, use_sneak_attack, rules):
+            hint_dist = _add_distributions(hint_dist, _damage_distribution(_sneak_attack_dice(attacker)))
+        exp_dmg = _expected_after_defenses(target, [(hint_dist, str(weapon.get("damage_type") or "bludgeoning"))], rules)
         shielded_ac = _maybe_reactive_shield(
             state, target_id, attacker_id, d20, total_to_hit, target_ac, rules, tracker, expected_damage=exp_dmg
         )
@@ -2223,56 +2230,36 @@ def _resolve_single_weapon_attack(
         }
 
     # Hit -> Roll damage.
-    dice_str = (
-        str(weapon["versatile_dice"])
-        if (two_handed and weapon.get("versatile_dice"))
-        else str(weapon.get("damage_dice") or "1")
-    )
+    dice_str = _weapon_damage_dice(weapon, two_handed)
     dmg_roll = rng.roll_dice_expr(dice_str, crit=crit)
-    raw_dmg_bonus = int(weapon.get("damage_bonus", atk_ab_mod))
-    if omit_positive_mod and raw_dmg_bonus > 0:
-        raw_dmg_bonus = 0
+    raw_dmg_bonus = _weapon_damage_bonus(weapon, atk_ab_mod, omit_positive_mod)
     raw_dmg = max(0, int(dmg_roll["total"]) + raw_dmg_bonus)
 
     # Rogue Sneak Attack (M6.3A, 5e 2024 SRD 5.2): once per turn (incl. off-turn Opportunity Attacks),
     # Finesse or Ranged weapon, Advantage or non-incapacitated ally within 5 ft (without Disadvantage).
     # Summed into raw_dmg before resistance math so resistance halves the combined total once.
     sa_hook_text: str | None = None
-    if (
-        int(state.get("state_shape_version", 1)) >= 3
-        and use_sneak_attack
-        and _has_sneak_attack(attacker)
-        and not attacker["turn_resources"].get("sneak_attack_used", False)
-        and ("finesse" in props or w_range == "ranged")
-    ):
-        sa_trigger: str | None = None
-        sa_trigger_label: str = ""
-        if mode == "advantage":
-            sa_trigger = "advantage"
-            sa_trigger_label = "Advantage"
-        elif mode == "normal" and _has_non_incapacitated_ally_within_5ft(state, attacker, target, rules):
-            sa_trigger = "ally_within_5ft"
-            sa_trigger_label = "ally within 5 ft"
-        if sa_trigger is not None:
-            dice_count = (max(1, int(attacker.get("level", 1))) + 1) // 2
-            sa_dice_expr = f"{dice_count}d6"
-            sa_roll = rng.roll_dice_expr(sa_dice_expr, crit=crit)
-            sa_dmg = max(0, int(sa_roll["total"]))
-            attacker["turn_resources"]["sneak_attack_used"] = True
-            tracker.emit(
-                "sneak_attack_triggered",
-                actor_id=attacker_id,
-                target_id=target_id,
-                weapon=weapon["slug"],
-                dice=sa_dice_expr,
-                rolls=sa_roll["rolls"],
-                damage=sa_dmg,
-                damage_type=dmg_type,
-                crit=crit,
-                trigger=sa_trigger,
-            )
-            raw_dmg += sa_dmg
-            sa_hook_text = f"Sneak Attack ({sa_dice_expr}, {sa_trigger_label}) adds {sa_dmg} {dmg_type} damage!"
+    sa = _sneak_attack_trigger(state, attacker, target, mode, props, w_range, use_sneak_attack, rules)
+    if sa is not None:
+        sa_trigger, sa_trigger_label = sa
+        sa_dice_expr = _sneak_attack_dice(attacker)
+        sa_roll = rng.roll_dice_expr(sa_dice_expr, crit=crit)
+        sa_dmg = max(0, int(sa_roll["total"]))
+        attacker["turn_resources"]["sneak_attack_used"] = True
+        tracker.emit(
+            "sneak_attack_triggered",
+            actor_id=attacker_id,
+            target_id=target_id,
+            weapon=weapon["slug"],
+            dice=sa_dice_expr,
+            rolls=sa_roll["rolls"],
+            damage=sa_dmg,
+            damage_type=dmg_type,
+            crit=crit,
+            trigger=sa_trigger,
+        )
+        raw_dmg += sa_dmg
+        sa_hook_text = f"Sneak Attack ({sa_dice_expr}, {sa_trigger_label}) adds {sa_dmg} {dmg_type} damage!"
 
     hit_hook_idx = len(tracker.hooks)  # the hit line goes before any 0-HP line the damage causes (#62)
     eff_dmg = _apply_damage_parts(
@@ -2757,8 +2744,14 @@ def _resolve_monster_action(
             target_ac = parried_ac
             hit = total_to_hit >= target_ac
     if hit:  # Shield (Reaction) can turn the hit into a miss (#33)
-        exp_dmg = sum(
-            _expected_dice(p.get("dice") or "0") for p in (action.get("damage_parts") or []) if not p.get("conditional")
+        # #158: the parts this hit would roll (incl. Advantage riders), after the target's defenses.
+        exp_dmg = _expected_after_defenses(
+            target,
+            [
+                (_damage_distribution(p.get("dice") or "1"), str(p.get("type") or "bludgeoning"))
+                for p in _monster_parts_that_apply(list(action.get("damage_parts") or []), mode)
+            ],
+            rules,
         )
         shielded_ac = _maybe_reactive_shield(
             state, tid, actor_id, d20, total_to_hit, target_ac, rules, tracker, expected_damage=exp_dmg
@@ -2805,12 +2798,8 @@ def _resolve_monster_action(
 
     dmg_to_apply: list[dict[str, Any]] = []
     conditional_triggered: list[str] = []
-    for dp in dmg_parts_ir:
+    for dp in _monster_parts_that_apply(dmg_parts_ir, mode):  # charge riders never (#47); Advantage riders need it
         cond_req = dp.get("conditional")
-        if cond_req == "charge":  # #47: needs a straight-line move before the hit, which isn't tracked
-            continue
-        if cond_req == "advantage" and mode != "advantage":
-            continue
         if cond_req == "advantage":
             conditional_triggered.append("advantage")
         dice_str = str(dp.get("dice") or "1")
@@ -3169,6 +3158,137 @@ def _expected_dice(expr: Any) -> float:
     except (ValueError, TypeError):
         return 0.0
     return float(sum(sign * count * (sides + 1) / 2 for sign, count, sides in terms) + flat)
+
+
+def _damage_distribution(expr: Any, flat: int = 0) -> dict[int, float]:
+    """Exact distribution of `max(0, roll(expr) + flat)`, the amount one damage roll deals before defenses (#158).
+
+    The integer outcomes matter: resistance deals `amount // 2`, so the expectation has to be taken per outcome.
+    Anything unparsable is a certain 0.
+    """
+    try:
+        terms, expr_flat = parse_dice_expr(str(expr))
+    except (ValueError, TypeError):
+        return {0: 1.0}
+    dist: dict[int, float] = {int(expr_flat) + int(flat): 1.0}
+    for sign, count, sides in terms:
+        for _ in range(int(count)):
+            nxt: dict[int, float] = {}
+            for v, pv in dist.items():
+                for face in range(1, int(sides) + 1):
+                    k = v + sign * face
+                    nxt[k] = nxt.get(k, 0.0) + pv / sides
+            dist = nxt
+    out: dict[int, float] = {}
+    for v, pv in dist.items():
+        out[max(0, v)] = out.get(max(0, v), 0.0) + pv
+    return out
+
+
+def _add_distributions(a: dict[int, float], b: dict[int, float]) -> dict[int, float]:
+    """Distribution of the sum of two independent damage rolls (a weapon hit plus its Sneak Attack dice)."""
+    out: dict[int, float] = {}
+    for va, pa in a.items():
+        for vb, pb in b.items():
+            out[va + vb] = out.get(va + vb, 0.0) + pa * pb
+    return out
+
+
+def _expected_after_defenses(
+    target: dict[str, Any], parts: list[tuple[dict[str, float] | dict[int, float], str]], rules: RulesStore
+) -> float:
+    """Expected damage after immunity, resistance and vulnerability, as `_apply_damage_parts` applies them (#158).
+
+    `parts` are grouped exactly as the damage path groups them (one total per weapon hit including Sneak Attack, one
+    per monster or spell damage part), each as the distribution of its raw amount. Per part: immune 0, resistant
+    `amount // 2`, vulnerable `amount * 2`, both cancel.
+    """
+    immunities = {strip_prefix(x) for x in (target.get("damage_immunities") or [])}
+    resistances = {strip_prefix(x) for x in (target.get("damage_resistances") or [])}
+    vulnerabilities = {strip_prefix(x) for x in (target.get("damage_vulnerabilities") or [])}
+    resist_all = _has_modifier_flag(target, "resist_all_damage", rules)
+    total = 0.0
+    for dist, dtype in parts:
+        dt = strip_prefix(dtype or "bludgeoning")
+        if dt in immunities:
+            continue
+        is_res = resist_all or dt in resistances
+        is_vuln = dt in vulnerabilities
+        if is_res and not is_vuln:
+            total += sum(pv * (int(v) // 2) for v, pv in dist.items())
+        elif is_vuln and not is_res:
+            total += sum(pv * int(v) * 2 for v, pv in dist.items())
+        else:
+            total += sum(pv * int(v) for v, pv in dist.items())
+    return total
+
+
+def _weapon_damage_dice(weapon: dict[str, Any], two_handed: bool) -> str:
+    """The dice a weapon hit rolls: the Versatile die when used two-handed."""
+    if two_handed and weapon.get("versatile_dice"):
+        return str(weapon["versatile_dice"])
+    return str(weapon.get("damage_dice") or "1")
+
+
+def _weapon_damage_bonus(weapon: dict[str, Any], atk_ab_mod: int, omit_positive_mod: bool) -> int:
+    """The flat bonus a weapon hit adds; an off-hand attack without the fighting style drops a positive mod."""
+    bonus = int(weapon.get("damage_bonus", atk_ab_mod))
+    return 0 if (omit_positive_mod and bonus > 0) else bonus
+
+
+def _sneak_attack_trigger(
+    state: dict[str, Any],
+    attacker: dict[str, Any],
+    target: dict[str, Any],
+    mode: str,
+    props: set[str],
+    w_range: str,
+    use_sneak_attack: bool,
+    rules: RulesStore,
+) -> tuple[str, str] | None:
+    """(trigger, label) when this weapon hit adds Sneak Attack, else None (M6.3A, SRD 5.2)."""
+    if not (
+        int(state.get("state_shape_version", 1)) >= 3
+        and use_sneak_attack
+        and _has_sneak_attack(attacker)
+        and not attacker["turn_resources"].get("sneak_attack_used", False)
+        and ("finesse" in props or w_range == "ranged")
+    ):
+        return None
+    if mode == "advantage":
+        return "advantage", "Advantage"
+    if mode == "normal" and _has_non_incapacitated_ally_within_5ft(state, attacker, target, rules):
+        return "ally_within_5ft", "ally within 5 ft"
+    return None
+
+
+def _sneak_attack_dice(attacker: dict[str, Any]) -> str:
+    return f"{(max(1, int(attacker.get('level', 1))) + 1) // 2}d6"
+
+
+def _monster_parts_that_apply(parts: list[dict[str, Any]], mode: str) -> list[dict[str, Any]]:
+    """The damage parts a monster hit rolls: charge riders never (#47), Advantage riders only with Advantage."""
+    out = []
+    for dp in parts:
+        cond_req = dp.get("conditional")
+        if cond_req == "charge":
+            continue
+        if cond_req == "advantage" and mode != "advantage":
+            continue
+        out.append(dp)
+    return out
+
+
+def _spell_attack_part_dice(
+    d_idx: int, base_d: str, spell_slug: str, spell_level: int, scaling: dict[str, Any], caster_level: int, upcast: int
+) -> str:
+    """The dice one damage part of a spell attack rolls: cantrip scaling (not Eldritch Blast, which scales by
+    beams), else the first part upcast by `slot_damage_per_level`."""
+    if spell_level == 0 and spell_slug != "eldritch-blast":
+        return _cantrip_scaled_dice(base_d, scaling, caster_level)
+    if d_idx == 0 and upcast > 0 and scaling.get("slot_damage_per_level"):
+        return scale_dice_expr(base_d, scaling["slot_damage_per_level"], upcast)
+    return base_d
 
 
 def _conserve_allows_slot_shield(target: dict[str, Any], slots: dict[str, Any], expected_damage: float | None) -> bool:
@@ -4663,11 +4783,22 @@ def step(
                     hit = total_to_hit >= t_ac
                     crit = False
                 if hit:  # Shield (Reaction) can turn the hit into a miss (#33)
-                    exp_dmg = sum(
-                        _expected_dice(_cantrip_scaled_dice(str(p.get("dice") or "0"), scaling, caster_level))
-                        + (spell_mod if p.get("add_spell_mod") else 0)
-                        for p in (spell.get("damage") or [])
-                        if isinstance(p, dict)
+                    # #158: per beam/ray, the same dice the hit rolls (cantrip scaling, first-part upcast), after defenses.
+                    exp_dmg = _expected_after_defenses(
+                        t,
+                        [
+                            (
+                                _damage_distribution(
+                                    _spell_attack_part_dice(
+                                        d_idx, str(d["dice"]), spell_slug, spell_level, scaling, caster_level, upcast
+                                    ),
+                                    spell_mod if d.get("add_spell_mod") else 0,
+                                ),
+                                str(d.get("type") or "force"),
+                            )
+                            for d_idx, d in enumerate(dmg_list)
+                        ],
+                        rules,
                     )
                     shielded_ac = _maybe_reactive_shield(
                         s, tid, actor_id, d20, total_to_hit, t_ac, rules, tracker, expected_damage=exp_dmg
@@ -4713,13 +4844,9 @@ def step(
                 if hit:
                     parts_to_apply = []
                     for d_idx, d in enumerate(dmg_list):
-                        base_d = str(d["dice"])
-                        if spell_level == 0 and spell_slug != "eldritch-blast":
-                            eff_d = _cantrip_scaled_dice(base_d, scaling, caster_level)
-                        elif d_idx == 0 and upcast > 0 and scaling.get("slot_damage_per_level"):
-                            eff_d = scale_dice_expr(base_d, scaling["slot_damage_per_level"], upcast)
-                        else:
-                            eff_d = base_d
+                        eff_d = _spell_attack_part_dice(
+                            d_idx, str(d["dice"]), spell_slug, spell_level, scaling, caster_level, upcast
+                        )
                         res_d = rng.roll_dice_expr(eff_d, crit=crit)
                         amt = max(0, int(res_d["total"]) + (spell_mod if d.get("add_spell_mod") else 0))
                         parts_to_apply.append({"amount": amt, "type": strip_prefix(d["type"])})
