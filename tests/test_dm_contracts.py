@@ -412,12 +412,10 @@ class IntentGateTests(unittest.TestCase):
         self._assert_scout_bad(self._scout("hall", module=both))
 
     def test_unknown_scout_id(self) -> None:
-        unknown = self._scout("no-such")
-        explicit = self._scout("no-such", "room")
-        self._assert_scout_bad(unknown)
-        self._assert_scout_bad(explicit)
-        assert unknown is not None and explicit is not None
-        self.assertEqual(unknown["detail"], explicit["detail"])
+        # No kind and neither namespace: not the ambiguity rejection. A stated kind that the id is not is bad_action.
+        self.assertIsNone(self._scout("no-such"))
+        self._assert_scout_bad(self._scout("no-such", "room"))
+        self._assert_scout_bad(self._scout("no-such", "exit"))
 
     def test_fuzzed_intents_never_crash_or_change_state(self) -> None:
         from srd2024.engine.dice import DeterministicRNG
@@ -523,22 +521,29 @@ class EngineEventTypeTests(unittest.TestCase):
         with self.assertRaises(C.ContractError):
             C.validate_engine_event(["moved"])
 
-    def test_exploration_emitters_are_in_the_set_when_that_module_is_present(self) -> None:
+    def test_exploration_emitters_are_in_the_closed_set(self) -> None:
+        """Every literal exploration event(), including emit_dm_hook's dm_hook, is a known type."""
         import ast
         from pathlib import Path
 
         path = Path(C.__file__).resolve().parent / "exploration.py"
-        if not path.is_file():
-            self.skipTest("exploration.py is not on this branch")
         tree = ast.parse(path.read_text(encoding="utf-8"))
         found: set[str] = set()
+        dynamic = 0
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "event" and node.args:
                 arg = node.args[0]
                 if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                     found.add(arg.value)
-        self.assertTrue(found)
+                else:
+                    dynamic += 1
+        self.assertIn("dm_hook", found)
         self.assertLessEqual(found, set(C.ENGINE_EVENT_TYPES))
+        # The one non-literal call wraps a combat event type, which the combat audit already closes.
+        self.assertEqual(dynamic, 1)
+        ev = {"event_id": 1, "turn": 1, "mode": "exploration", "type": "dm_hook", "actor_id": None, "data": {"hook": "arc_stage_changed", "scope": "party"}}
+        self.assertIs(C.validate_engine_event(ev), ev)
+        self.assertEqual(ev["type"], "dm_hook")
 
 
 if __name__ == "__main__":

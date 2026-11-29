@@ -779,8 +779,8 @@ BAD_ACTION_DETAIL = "You can't do that with it."
 """Player-safe detail for the existing `bad_action` object rejection."""
 
 SCOUT_BAD_ACTION_DETAIL = "You can't look that way."
-"""Same sentence for a kind mismatch, an unknown id, and an absent kind whose id
-is both an exit and a room or neither, so the answer doesn't reveal which."""
+"""Same sentence for an ambiguous id (both an exit and a room, with no kind) and
+for a present kind that does not match, so the answer doesn't reveal which."""
 
 _ID_ECHO_MAX = 64
 
@@ -845,9 +845,10 @@ def screen_exploration_intent(
 
     - an `interact` intent's `actor_id` differs from its inner `object.actor_id`
       (a missing inner `actor_id` is not this rejection);
-    - a `scout` whose `toward_kind`, when present, does not match the id; or whose
-      `toward_kind` is absent and the id is not exactly one of an exit or a room
-      (both, neither, and a mismatch share one answer).
+    - a `scout` whose `toward_kind`, when present, does not match the id, or whose
+      `toward_kind` is absent and the id is both an exit and a room (ambiguous).
+      An absent kind with an id that is exactly one of those is inferred. An id
+      that is neither is not this rejection.
 
     Any other intent, including a well-formed interact or scout, returns None.
     Garbage never raises: it is either a rejection or None.
@@ -868,16 +869,14 @@ def screen_exploration_intent(
         toward = intent.get("toward")
         is_exit = isinstance(toward, str) and toward in _exit_ids(module)
         is_room = isinstance(toward, str) and toward in _room_ids(module)
-        # Omitted or JSON null: infer, and only when the id is exactly one kind.
+        # Omitted or JSON null: infer when the id is exactly one kind.
+        # bad_action only when that id is both (ambiguous), or a present kind does not match.
         if "toward_kind" not in intent or intent.get("toward_kind") is None:
-            ok = is_exit != is_room
-        elif intent.get("toward_kind") == "exit":
-            ok = is_exit
-        elif intent.get("toward_kind") == "room":
-            ok = is_room
-        else:
-            ok = False
-        if ok:
+            if is_exit and is_room:
+                return _bad_action(event_id, intent.get("actor_id"), toward, "scout", SCOUT_BAD_ACTION_DETAIL)
+            return None
+        specified = intent.get("toward_kind")
+        if (specified == "exit" and is_exit) or (specified == "room" and is_room):
             return None
         return _bad_action(event_id, intent.get("actor_id"), toward, "scout", SCOUT_BAD_ACTION_DETAIL)
     return None
