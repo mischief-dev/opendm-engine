@@ -22,6 +22,13 @@ Security model (local-only, single user):
 - `--save` and `--out-trace` paths are fixed at launch and keep the CLI's
   overwrite rule (`--force`).
 
+Gateway mode (`--gateway --public-origin https://<host>`, #181) is for the
+hosted playtest. One srd-web child runs per tester behind an authenticating
+gateway. The child still binds 127.0.0.1 only. The public origin joins the
+Host/Origin allowlist. The bearer token comes from `SRD_WEB_TOKEN`, which only
+the gateway holds and injects, so the page carries no `#token`. The server
+never prints that token. The token check is unchanged.
+
 Strictly Python 3.11+ stdlib.
 """
 
@@ -32,6 +39,7 @@ import copy
 import hmac
 import json
 import os
+import queue
 import re
 import secrets
 import sys
@@ -46,7 +54,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from srd2024.engine.store import RulesStore
 
-from .agents import BaseLLMDriver, _available_slots_map, create_driver, scrub_secrets
+from .agents import BaseLLMDriver, ProviderUnavailable, _available_slots_map, create_driver, scrub_secrets
+from .budget import MatchBudgetExceeded
 from .builder import (
     MAX_BUILDER_BODY_BYTES,
     check_json_depth,
@@ -59,7 +68,27 @@ from .builder import (
     validate_pc_spec,
 )
 from .human import HumanDriver, _sanitize_hook_for_hud, build_human_action_menu
+from .llm_seats import (
+    LLMSeatDriver,
+    LLMSeatProfile,
+    SeatMemory,
+    build_llm_profile_registry,
+    is_llm_profile_id,
+    make_llm_driver,
+)
+from .narrator import DM_STYLES, NARRATION_SOURCES, LLMNarrator, create_narrator, make_narration_entry
 from .scenarios import load_scenario
+from .gateway_child import (
+    BROKER_CHILD_KEY_ENV,
+    BROKER_URL_ENV,
+    RUN_BEARER_ENV,
+    RUN_ID_RE,
+    BrokerClient,
+    BrokerError,
+    BrokerRefused,
+    check_gateway_spec,
+    is_llm_spec,
+)
 from .session import REACTION_POLICIES, load_session_checkpoint, run_interactive_session, save_session_checkpoint
 
 BIND_HOST = "127.0.0.1"
@@ -69,7 +98,19 @@ MAX_COORD_FT = 1000
 MAX_LOG_LINES = 20000
 MAX_LOG_LINE_CHARS = 2000
 MAX_LOG_PER_RESPONSE = 2000
+MAX_NARRATION_ENTRIES = 2000
+MAX_NARRATION_PER_RESPONSE = 200
+MAX_NARRATION_QUEUE = 64
 DEFAULT_WAIT_S = 20.0
+GATEWAY_TOKEN_ENV = "SRD_WEB_TOKEN"
+_GATEWAY_LOCK_TEXT = {
+    "feedback_required": "Share feedback on your last AI run to unlock the next one.",
+    "no_tokens": "You have no AI runs left for now. Offline play is still open.",
+    "cap_reached": "Today's AI budget is used up. Offline play is still open.",
+    "rate_limited": "Slow down a little, then try again.",
+    "paused": "The playtest is paused right now.",
+}
+_GATEWAY_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,256}$")
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WEB_ROOT = REPO_ROOT / "web"
@@ -83,6 +124,9 @@ STATIC_FILES: dict[str, str] = {
     "/tabletop-model.js": "tabletop/tabletop-model.js",
     "/builder-model.js": "tabletop/builder-model.js",
     "/builder-view.js": "tabletop/builder-view.js",
+    "/feedback-model.js": "tabletop/feedback-model.js",
+    "/feedback-view.js": "tabletop/feedback-view.js",
+    "/narrator-view.js": "tabletop/narrator-view.js",
     "/tabletop.css": "tabletop/tabletop.css",
     "/styles.css": "styles.css",
     "/lib/board-view.js": "lib/board-view.js",
@@ -166,7 +210,39 @@ class TabletopConfig:
     dungeon: str | dict[str, Any] | None = None
     allow_short_rest: bool = True
     human_reactions: str = "manual"
+    gateway: bool = False
+    public_origin: str | None = None
+    trace_dir: Path | None = None  # gateway mode: every finished run's trace goes here (#181)
+    llm_profiles: dict[str, LLMSeatProfile] = field(default_factory=dict)
+    seat_agents: dict[str, str] = field(default_factory=dict)
+    seat_personas: dict[str, dict[str, str]] = field(default_factory=dict)
+    narrator_spec: str | None = None
+    dm_style: str = "classic"
     extra: dict[str, Any] = field(default_factory=dict)
+
+
+def normalize_public_origin(raw: str) -> tuple[str, str]:
+    """Validate a `--public-origin` value and return `(origin, host)` (#181).
+
+    The value must be an `https://host[:port]` origin with no path, query, fragment
+    or credentials. `host` is the Host header value a browser sends for it.
+    """
+    if not isinstance(raw, str) or not raw or raw != raw.strip():
+        raise ValueError("--public-origin must be an https:// origin such as https://play.example.")
+    parts = urlsplit(raw)
+    if parts.scheme != "https":
+        raise ValueError("--public-origin must use https://.")
+    if parts.path not in ("", "/") or parts.query or parts.fragment or "@" in parts.netloc:
+        raise ValueError("--public-origin must be a bare origin: no path, query, fragment or credentials.")
+    try:
+        port = parts.port
+    except ValueError:
+        raise ValueError("--public-origin has an invalid port.") from None
+    hostname = (parts.hostname or "").lower()
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", hostname) or ".." in hostname:
+        raise ValueError("--public-origin must name a DNS host.")
+    host = hostname if port in (None, 443) else f"{hostname}:{port}"
+    return f"https://{host}", host
 
 
 def _clean_text(value: Any, *, label: str) -> str:
@@ -494,6 +570,60 @@ class WebHumanDriver(HumanDriver):
         self._session._note_rejection(reason)
 
 
+class _AsyncWebNarrator:
+    """Non-blocking FIFO proxy for LLMNarrator inside TabletopSession."""
+
+    def __init__(self, session: "TabletopSession", delegate: LLMNarrator) -> None:
+        self._session = session
+        self.style = delegate.style
+        self.source = delegate.source
+        self.last_source = delegate.last_source
+
+    def narrate_scene(self, context: dict[str, Any]) -> None:
+        self._session._enqueue_narration(
+            "scene",
+            int(context.get("round") or 1),
+            context.get("room_index"),
+            "narrate_scene",
+            (copy.deepcopy(context),),
+        )
+        return None
+
+    def narrate_action(self, action_record: dict[str, Any], context: dict[str, Any]) -> None:
+        round_raw = action_record.get("round", context.get("round"))
+        round_num = int(round_raw) if round_raw is not None else None
+        self._session._enqueue_narration(
+            "action",
+            round_num,
+            context.get("room_index"),
+            "narrate_action",
+            (copy.deepcopy(action_record), copy.deepcopy(context)),
+        )
+        return None
+
+    def narrate_short_rest(self, rest_record: dict[str, Any], context: dict[str, Any]) -> None:
+        self._session._enqueue_narration(
+            "rest",
+            None,
+            context.get("room_index"),
+            "narrate_short_rest",
+            (copy.deepcopy(rest_record), copy.deepcopy(context)),
+        )
+        return None
+
+    def narrate_finish(self, result: dict[str, Any], context: dict[str, Any]) -> None:
+        round_raw = result.get("rounds")
+        round_num = int(round_raw) if round_raw is not None else None
+        self._session._enqueue_narration(
+            "finish",
+            round_num,
+            context.get("room_index"),
+            "narrate_finish",
+            (copy.deepcopy(result), copy.deepcopy(context)),
+        )
+        return None
+
+
 class TabletopSession:
     """One interactive table, run on a worker thread, driven by HTTP requests."""
 
@@ -503,15 +633,44 @@ class TabletopSession:
         *,
         rules: RulesStore,
         nl_driver: BaseLLMDriver | None = None,
+        broker: Any = None,
+        llm_http_transport: Any = None,
+        narrator: Any = None,
     ) -> None:
         if not isinstance(config.human_reactions, str) or config.human_reactions not in REACTION_POLICIES:
             raise ValueError(
                 f"human_reactions must be one of {', '.join(REACTION_POLICIES)}, got {config.human_reactions!r}."
             )
+        if not isinstance(config.dm_style, str) or config.dm_style not in DM_STYLES:
+            raise ValueError(
+                f"dm_style must be one of {', '.join(DM_STYLES)}, got {config.dm_style!r}."
+            )
         self.config = config
         self.rules = rules
         self.nl_driver = nl_driver
+        self.broker = broker  # gateway mode: the playtest broker client (gateway_child.BrokerClient)
+        self._gw_grant: dict[str, Any] | None = None  # the open run pass, kept across a save-and-resume
+        self.gateway_lock: dict[str, Any] | None = None  # why the broker refused the last run, for the UI
+        self._last_exc: BaseException | None = None
+        self._offline_runs = 0
+        self._llm_http_transport = llm_http_transport
+        self.narrator = narrator if narrator is not None else build_narrator(config)
         self._cv = threading.Condition()
+        self._narration: list[dict[str, Any]] = []
+        self._narration_seq = 0
+        self._narration_epoch = 0
+        self._narration_pending = 0
+        self._narrator_queue: queue.Queue[Any] = queue.Queue(maxsize=MAX_NARRATION_QUEUE)
+        self._narrator_thread: threading.Thread | None = None
+        self._async_narrator: _AsyncWebNarrator | None = None
+        if isinstance(self.narrator, LLMNarrator):
+            self._async_narrator = _AsyncWebNarrator(self, self.narrator)
+            self._narrator_thread = threading.Thread(
+                target=self._narrator_worker,
+                name="srd-web-narrator",
+                daemon=True,
+            )
+            self._narrator_thread.start()
         self.status = "builder" if config.builder_mode else "ready"  # builder | ready | running | awaiting_input | short_rest | finished | paused | error
         self._pending: str | None = None
         self._pending_rest: dict[str, Any] | None = None
@@ -522,6 +681,8 @@ class TabletopSession:
         self._view: dict[str, Any] | None = None
         self._menu: list[dict[str, Any]] = []
         self._party_entries: dict[str, dict[str, Any]] = {}  # compiled party PCs, for sheets and class labels
+        self._seat_thinking: dict[str, Any] | None = None
+        self._seat_fallbacks: dict[str, dict[str, Any]] = {}
         self._log: list[dict[str, Any]] = []
         self._log_seq = 0
         self._rejections: list[tuple[int, str]] = []
@@ -569,6 +730,145 @@ class TabletopSession:
                 self._log.append({"seq": self._log_seq, "text": _hud_line(line)})
             if len(self._log) > MAX_LOG_LINES:
                 del self._log[: len(self._log) - MAX_LOG_LINES]
+
+    def _session_narrator(self) -> Any:
+        if self._async_narrator is not None:
+            return self._async_narrator
+        return self.narrator
+
+    def _record_narration(self, entry: dict[str, Any]) -> None:
+        if not isinstance(entry, dict):
+            return
+        with self._cv:
+            self._narration_seq += 1
+            stored = dict(entry)
+            stored["seq"] = self._narration_seq
+            self._narration.append(stored)
+            if len(self._narration) > MAX_NARRATION_ENTRIES:
+                del self._narration[: len(self._narration) - MAX_NARRATION_ENTRIES]
+
+    def _enqueue_narration(
+        self,
+        kind: str,
+        round_num: int | None,
+        room_index: int | None,
+        method_name: str,
+        args_copy: tuple[Any, ...],
+    ) -> None:
+        with self._cv:
+            epoch = self._narration_epoch
+            self._narration_pending += 1
+        item = (epoch, kind, round_num, room_index, method_name, args_copy)
+        try:
+            self._narrator_queue.put_nowait(item)
+        except queue.Full:
+            try:
+                self._narrator_queue.get_nowait()
+                with self._cv:
+                    if self._narration_pending > 0:
+                        self._narration_pending -= 1
+            except queue.Empty:
+                pass
+            try:
+                self._narrator_queue.put_nowait(item)
+            except queue.Full:
+                with self._cv:
+                    if self._narration_pending > 0:
+                        self._narration_pending -= 1
+
+    def _drain_narration_queue(self) -> None:
+        while True:
+            try:
+                self._narrator_queue.get_nowait()
+            except queue.Empty:
+                break
+
+    def _reset_narration_epoch(self) -> None:
+        """Advance narration epoch and drop queued stale beats (call under `self._cv`)."""
+        self._narration_epoch += 1
+        self._drain_narration_queue()
+        self._narration_pending = 0
+
+    def _narrator_worker(self) -> None:
+        while True:
+            item = self._narrator_queue.get()
+            if item is None:
+                return
+            epoch, kind, round_num, room_index, method_name, args_copy = item
+            with self._cv:
+                if epoch != self._narration_epoch:
+                    continue
+            text: str | None = None
+            try:
+                fn = getattr(self.narrator, method_name)
+                raw = fn(*args_copy)
+                if isinstance(raw, str) and raw.strip():
+                    text = raw
+            except Exception:
+                text = None
+            with self._cv:
+                if epoch != self._narration_epoch:
+                    continue
+                if text:
+                    source = str(
+                        getattr(self.narrator, "last_source", None)
+                        or getattr(self.narrator, "source", "offline")
+                        or "offline"
+                    )
+                    if source not in NARRATION_SOURCES:
+                        source = "offline"
+                    self._narration_seq += 1
+                    entry = make_narration_entry(
+                        self._narration_seq,
+                        kind,
+                        text,
+                        source=source,
+                        round=round_num,
+                        room_index=room_index,
+                    )
+                    if entry["text"]:
+                        self._narration.append(entry)
+                        if len(self._narration) > MAX_NARRATION_ENTRIES:
+                            del self._narration[: len(self._narration) - MAX_NARRATION_ENTRIES]
+                if self._narration_pending > 0:
+                    self._narration_pending -= 1
+
+    def _narrate_dungeon_beat(
+        self,
+        kind: str,
+        method_name: str,
+        payload: dict[str, Any],
+        ctx: dict[str, Any],
+        *,
+        round_num: int | None,
+        room_index: int | None,
+    ) -> None:
+        narrator_obj = self._session_narrator()
+        if narrator_obj is None:
+            return
+        try:
+            fn = getattr(narrator_obj, method_name)
+            text = fn(copy.deepcopy(payload), ctx)
+            if isinstance(text, str) and text.strip():
+                source = str(
+                    getattr(narrator_obj, "last_source", None)
+                    or getattr(narrator_obj, "source", "offline")
+                    or "offline"
+                )
+                if source not in NARRATION_SOURCES:
+                    source = "offline"
+                entry = make_narration_entry(
+                    1,
+                    kind,
+                    text,
+                    source=source,
+                    round=round_num,
+                    room_index=room_index,
+                )
+                if entry["text"]:
+                    self._record_narration(entry)
+        except Exception:
+            pass
 
     def _input(self, _prompt: str) -> str:
         with self._cv:
@@ -664,26 +964,303 @@ class TabletopSession:
             show_hud=False,
         )
 
+    def _on_seat_status(self, event: dict[str, Any]) -> None:
+        phase = str(event.get("phase") or "")
+        with self._cv:
+            if phase == "thinking":
+                self._seat_thinking = {
+                    "actor_id": str(event.get("actor_id") or ""),
+                    "actor_name": str(event.get("actor_name") or ""),
+                    "profile_id": str(event.get("profile_id") or ""),
+                    "label": str(event.get("label") or ""),
+                }
+            elif phase == "idle":
+                if self._seat_thinking is None or self._seat_thinking.get("actor_id") == str(event.get("actor_id") or ""):
+                    self._seat_thinking = None
+            elif phase == "fallback":
+                aid = str(event.get("actor_id") or event.get("profile_id") or "seat")
+                prev = self._seat_fallbacks.get(aid)
+                count = int(prev["count"]) + 1 if prev else 1
+                self._seat_fallbacks[aid] = {
+                    "actor_id": str(event.get("actor_id") or ""),
+                    "actor_name": str(event.get("actor_name") or aid),
+                    "profile_id": str(event.get("profile_id") or ""),
+                    "label": str(event.get("label") or ""),
+                    "reason": str(event.get("reason") or "provider error"),
+                    "count": count,
+                }
+            self._cv.notify_all()
+
+    def _clear_seat_activity(self) -> None:
+        self._seat_thinking = None
+        self._seat_fallbacks = {}
+
+    def _make_llm_driver(
+        self,
+        profile: LLMSeatProfile,
+        *,
+        actor_id: str | None = None,
+        persona: str = "",
+        persona_note: str = "",
+        memory: SeatMemory | None = None,
+        seed: int | None = None,
+        base_url: str | None = None,
+        api_key: str | None = None,
+    ) -> LLMSeatDriver:
+        """Single construction seam for live LLM seat drivers (#180, shared with #181 gateway mode)."""
+        eff_base = base_url
+        eff_key = api_key
+        if self.config.gateway:
+            if self._gw_grant is None:
+                raise BrokerError("Gateway run pass missing for live LLM seat.")
+            eff_base = str(self._gw_grant["base_url"])
+            eff_key = str(self._gw_grant["run_bearer"])
+        return make_llm_driver(
+            profile,
+            rules=self.rules,
+            seed=int(self.config.seed if seed is None else seed),
+            actor_id=actor_id,
+            persona=persona,
+            persona_note=persona_note,
+            memory=memory,
+            on_status=self._on_seat_status,
+            output_fn=self._output,
+            base_url=eff_base,
+            api_key=eff_key,
+            http_transport=self._llm_http_transport,
+            reraise_provider_errors=bool(self.config.gateway),
+        )
+
+    def _lookup_llm_profile(self, spec: Any) -> LLMSeatProfile | None:
+        if not is_llm_profile_id(spec):
+            return None
+        prof = self.config.llm_profiles.get(str(spec))
+        if prof is None:
+            raise ValueError(f"Unknown LLM seat profile {spec!r}.")
+        return prof
+
+    def _resolve_runtime_drivers(
+        self,
+        combatants: list[dict[str, Any]],
+        *,
+        persistent_party: dict[str, LLMSeatDriver] | None = None,
+        seed: int | None = None,
+    ) -> tuple[Any, Any, dict[str, Any] | list[str] | None]:
+        """Resolve `llm:<slug>` profiles and per-PC bindings into runtime drivers for one encounter/room."""
+        cfg = self.config
+        eff_seed = int(cfg.seed if seed is None else seed)
+        present_ids = {str(c["id"]) for c in combatants if isinstance(c, dict) and c.get("id")}
+        party_ids = [
+            str(c["id"])
+            for c in combatants
+            if isinstance(c, dict) and c.get("id") and str(c.get("side") or "party") == "party"
+        ]
+        play_as = str(cfg.play_as or "").strip()
+
+        def _is_human_seat(cid: str, side: str) -> bool:
+            if play_as == "party":
+                return side == "party"
+            if play_as == "dm":
+                return side == "enemy"
+            return bool(play_as and cid == play_as)
+
+        raw_overrides: dict[str, Any] = {}
+        if isinstance(cfg.seat_overrides, dict):
+            raw_overrides.update(cfg.seat_overrides)
+        elif isinstance(cfg.seat_overrides, list):
+            for entry in cfg.seat_overrides:
+                if isinstance(entry, str) and "=" in entry:
+                    cid, _, spec = entry.partition("=")
+                    raw_overrides[cid.strip()] = spec.strip()
+        for cid, agent_spec in (cfg.seat_agents or {}).items():
+            if cid not in raw_overrides:
+                raw_overrides[cid] = agent_spec
+
+        # If party_agent is an LLM profile (or a PC has a persona/override), create per-PC LLMSeatDriver instances
+        # so each companion gets its own persona and cross-room SeatMemory.
+        party_profile = self._lookup_llm_profile(cfg.party_agent)
+        enemy_profile = self._lookup_llm_profile(cfg.enemy_agent)
+
+        resolved_overrides: dict[str, Any] = {}
+        for cid in sorted(present_ids):
+            side = "party" if cid in party_ids else "enemy"
+            if _is_human_seat(cid, side):
+                continue
+            ov = raw_overrides.get(cid)
+            if ov is not None:
+                if ov == "human":
+                    resolved_overrides[cid] = ov
+                    continue
+                prof = self._lookup_llm_profile(ov)
+                if prof is not None:
+                    p_meta = (cfg.seat_personas or {}).get(cid) or {}
+                    if persistent_party is not None and side == "party" and cid in persistent_party:
+                        resolved_overrides[cid] = persistent_party[cid]
+                    else:
+                        drv = self._make_llm_driver(
+                            prof,
+                            actor_id=cid,
+                            persona=str(p_meta.get("persona") or ""),
+                            persona_note=str(p_meta.get("persona_note") or ""),
+                            seed=eff_seed,
+                        )
+                        if persistent_party is not None and side == "party":
+                            persistent_party[cid] = drv
+                        resolved_overrides[cid] = drv
+                else:
+                    resolved_overrides[cid] = ov
+            elif side == "party" and party_profile is not None:
+                p_meta = (cfg.seat_personas or {}).get(cid) or {}
+                if persistent_party is not None and cid in persistent_party:
+                    resolved_overrides[cid] = persistent_party[cid]
+                else:
+                    drv = self._make_llm_driver(
+                        party_profile,
+                        actor_id=cid,
+                        persona=str(p_meta.get("persona") or ""),
+                        persona_note=str(p_meta.get("persona_note") or ""),
+                        seed=eff_seed,
+                    )
+                    if persistent_party is not None:
+                        persistent_party[cid] = drv
+                    resolved_overrides[cid] = drv
+
+        party_agent_out: Any = "heuristic-tactical" if party_profile is not None else cfg.party_agent
+        enemy_agent_out: Any = (
+            self._make_llm_driver(enemy_profile, seed=eff_seed) if enemy_profile is not None else cfg.enemy_agent
+        )
+        return party_agent_out, enemy_agent_out, (resolved_overrides or None)
+
     def _run(self) -> None:
+        if self.config.gateway:
+            self._run_gateway()
+        else:
+            self._run_body()
+
+    def _llm_seats(self) -> dict[str, str]:
+        """The driver specs of this run that make model calls, keyed 'party', 'enemy' or a combatant id."""
+        cfg = self.config
+        seats: dict[str, str] = {}
+
+        def _spec_if_llm(spec: Any) -> str | None:
+            if is_llm_profile_id(spec):
+                prof = cfg.llm_profiles.get(str(spec))
+                return prof.driver_spec if prof is not None else str(spec)
+            if is_llm_spec(spec):
+                return str(spec)
+            return None
+
+        for key, spec in (("party", cfg.party_agent), ("enemy", cfg.enemy_agent)):
+            resolved = _spec_if_llm(spec)
+            if resolved is not None:
+                seats[key] = resolved
+        for raw in cfg.seat_overrides or []:
+            cid, _, spec = str(raw).partition("=")
+            resolved = _spec_if_llm(spec.strip())
+            if resolved is not None:
+                seats[cid.strip()] = resolved
+        for cid, spec in (cfg.seat_agents or {}).items():
+            resolved = _spec_if_llm(spec)
+            if resolved is not None:
+                seats[str(cid)] = resolved
+        return seats
+
+    def _run_gateway(self) -> None:
+        """One run behind the playtest gateway (#181): an LLM run first gets a run pass from the broker, offline runs don't.
+
+        The pass's bearer is only in this process's environment while its run plays. A paused run keeps its pass so
+        Resume continues it. Any other end reports `/runs/<id>/end` to the broker.
+        """
+        cfg = self.config
+        seats = self._llm_seats()
+        self._last_exc = None
+        with self._cv:
+            self.gateway_lock = None
+        grant = self._gw_grant if self._resume_from is not None else None
+        if self._gw_grant is not None and grant is None:
+            self._end_gateway_run({"outcome": "abandoned"})
+        if seats and grant is None:
+            try:
+                if self.broker is None:
+                    raise BrokerError("No playtest broker is configured.")
+                grant = self.broker.open_run("dungeon" if cfg.dungeon is not None else "encounter", seats)
+            except BrokerRefused as refused:
+                with self._cv:
+                    self.gateway_lock = {"status": refused.status, "reason": refused.reason}
+                    self.status = "error"
+                    self.error = _GATEWAY_LOCK_TEXT.get(refused.reason, "The playtest gateway did not start this run.")
+                    self._cv.notify_all()
+                return
+            except BrokerError as exc:
+                with self._cv:
+                    self.status = "error"
+                    self.error = str(exc)
+                    self._cv.notify_all()
+                return
+            self._gw_grant = grant
+        saved = (cfg.api_base, cfg.api_key_env)
+        if grant is not None:
+            os.environ[RUN_BEARER_ENV] = grant["run_bearer"]
+            cfg.api_base, cfg.api_key_env = grant["base_url"], RUN_BEARER_ENV
+        try:
+            self._run_body()
+        finally:
+            cfg.api_base, cfg.api_key_env = saved
+            os.environ.pop(RUN_BEARER_ENV, None)
+        if grant is None or self.status == "paused":
+            return
+        if self.status == "finished":
+            body: dict[str, Any] = {"outcome": "finished"}
+            if self.trace_written:
+                body["trace_file"] = f"{grant['run_id']}.trace.json"
+        else:
+            reason = getattr(self._last_exc, "reason", None)
+            body = {"outcome": "aborted", "reason": "cap_reached" if reason == "out_of_credits" else "error"}
+            if reason == "out_of_credits":
+                with self._cv:
+                    self.error = "This run stopped: the AI budget for it ran out."
+        self._end_gateway_run(body)
+
+    def _surface_run_error(self, exc: BaseException) -> str:
+        """Error text for /api/state: fixed phrases in gateway mode so raw exception text never flashes (#180)."""
+        if self.config.gateway:
+            if getattr(exc, "reason", None) == "out_of_credits" or isinstance(exc, MatchBudgetExceeded):
+                return "This run stopped: the AI budget for it ran out."
+            if isinstance(exc, ProviderUnavailable):
+                return "This run stopped: the AI model service is unavailable."
+        return scrub_secrets(str(exc) or type(exc).__name__)
+
+    def _end_gateway_run(self, body: dict[str, Any]) -> None:
+        grant, self._gw_grant = self._gw_grant, None
+        if grant is not None and self.broker is not None:
+            self.broker.end_run(grant["run_id"], body)
+
+    def _run_body(self) -> None:
         cfg = self.config
         if cfg.dungeon is not None:
             self._run_dungeon()
             return
         resume = self._resume_from
+        combatants: list[dict[str, Any]] = []
         try:
             source = load_session_checkpoint(resume)["scenario"] if resume is not None else cfg.scenario
-            self._set_party_entries(load_scenario(source, self.rules)["combatants"])
+            combatants = list(load_scenario(source, self.rules)["combatants"])
+            self._set_party_entries(combatants)
         except Exception:  # the session reports a bad scenario itself
             self._set_party_entries([])
         while True:
             try:
+                party_agent_run, enemy_agent_run, seat_overrides_run = self._resolve_runtime_drivers(
+                    combatants,
+                    seed=cfg.seed,
+                )
                 result = run_interactive_session(
                     None if resume is not None else cfg.scenario,
                     rules=self.rules,
                     play_as=cfg.play_as,
-                    seat_overrides=cfg.seat_overrides,
-                    party_agent=cfg.party_agent,
-                    enemy_agent=cfg.enemy_agent,
+                    seat_overrides=seat_overrides_run,
+                    party_agent=party_agent_run,
+                    enemy_agent=enemy_agent_run,
                     human_driver=self._new_driver(),
                     output_fn=self._output,
                     seed=cfg.seed,
@@ -695,11 +1272,15 @@ class TabletopSession:
                     api_base=cfg.api_base,
                     api_key_env=cfg.api_key_env,
                     temperature=cfg.temperature,
+                    narrator=self._session_narrator(),
+                    narrator_callback=self._record_narration,
                 )
             except Exception as exc:  # surfaced to the browser, never a traceback
+                self._last_exc = exc
                 with self._cv:
+                    self._seat_thinking = None
                     self.status = "error"
-                    self.error = scrub_secrets(str(exc) or type(exc).__name__)
+                    self.error = self._surface_run_error(exc)
                     self._cv.notify_all()
                 return
 
@@ -711,6 +1292,7 @@ class TabletopSession:
                     resume = cfg.save_path
                     continue
                 with self._cv:
+                    self._seat_thinking = None
                     self.status = "paused"
                     self.pause_reason = reason
                     if saved:
@@ -720,6 +1302,7 @@ class TabletopSession:
 
             trace_note = self._write_trace(result)
             with self._cv:
+                self._seat_thinking = None
                 self.transcript = result
                 self.status = "finished"
                 if trace_note:
@@ -759,6 +1342,7 @@ class TabletopSession:
             rests: list[dict[str, Any]] = []
             rooms_cleared = 0
             last_winner = "enemy"
+            persistent_party_drivers: dict[str, LLMSeatDriver] = {}
 
             self._output(
                 f"=== Starting Dungeon: {compiled['name']} ({total_rooms} rooms, Tier {compiled['tier']}) ==="
@@ -784,13 +1368,19 @@ class TabletopSession:
                 self._output(f"\n--- Entering {room['name']} ({r_idx + 1}/{total_rooms}) ---")
                 room_scenario = dungeon_mod.build_room_scenario(compiled, r_idx, party_carryover)
                 room_seed = int(cfg.seed) + r_idx * 1000
+                room_combatants = list(room_scenario.get("combatants") or [])
+                party_agent_run, enemy_agent_run, seat_overrides_run = self._resolve_runtime_drivers(
+                    room_combatants,
+                    persistent_party=persistent_party_drivers,
+                    seed=room_seed,
+                )
                 room_res = run_interactive_session(
                     room_scenario,
                     rules=self.rules,
                     play_as=cfg.play_as,
-                    seat_overrides=cfg.seat_overrides,
-                    party_agent=cfg.party_agent,
-                    enemy_agent=cfg.enemy_agent,
+                    seat_overrides=seat_overrides_run,
+                    party_agent=party_agent_run,
+                    enemy_agent=enemy_agent_run,
                     human_driver=self._new_driver(),
                     output_fn=self._output,
                     seed=room_seed,
@@ -801,9 +1391,14 @@ class TabletopSession:
                     api_base=cfg.api_base,
                     api_key_env=cfg.api_key_env,
                     temperature=cfg.temperature,
+                    narrator=self._session_narrator(),
+                    narrator_callback=self._record_narration,
+                    room_index=r_idx,
+                    emit_finish=False,
                 )
                 if room_res.get("status") == "paused":
                     with self._cv:
+                        self._seat_thinking = None
                         self.status = "paused"
                         self.pause_reason = str(room_res.get("reason") or "quit")
                         self._cv.notify_all()
@@ -817,6 +1412,26 @@ class TabletopSession:
                     party_carryover,
                     room_won=room_won,
                 )
+                room_hooks: list[str] = []
+                for act in room_res.get("actions") or []:
+                    if isinstance(act, dict):
+                        room_hooks.extend(str(h) for h in (act.get("narrative_hooks") or []) if str(h).strip())
+                enemy_names = [
+                    str(c.get("name") or "")
+                    for c in (room_res.get("final_state") or {}).get("combatants", {}).values()
+                    if isinstance(c, dict) and c.get("side") == "enemy" and c.get("name")
+                ]
+                room_name_str = str(room.get("name") or f"Room {r_idx + 1}")
+                for pc_id, drv in persistent_party_drivers.items():
+                    drv.memory.record_room_summary(
+                        room_name=room_name_str,
+                        winner=last_winner,
+                        rounds=int(room_res.get("rounds") or 1),
+                        actor_id=pc_id,
+                        party_carryover=party_carryover,
+                        enemy_names=enemy_names,
+                        hooks=room_hooks,
+                    )
                 if not room_won:
                     break
 
@@ -862,8 +1477,31 @@ class TabletopSession:
                             "per_pc": {},
                         }
                     rests.append(rest_entry)
+                    for pc_id, drv in persistent_party_drivers.items():
+                        drv.memory.record_short_rest(
+                            after_room_name=room_name_str,
+                            rest_record=rest_entry,
+                            actor_id=pc_id,
+                        )
                     with self._cv:
                         self._last_rest_record = copy.deepcopy(rest_entry)
+                    viewer_side = "enemy" if str(cfg.play_as or "").strip().lower() == "dm" else "party"
+                    self._narrate_dungeon_beat(
+                        "rest",
+                        "narrate_short_rest",
+                        rest_entry,
+                        {
+                            "dungeon_name": str(compiled.get("name") or ""),
+                            "room_name": str(room.get("name") or f"Room {r_idx + 1}"),
+                            "next_room_name": str(next_room.get("name") or f"Room {r_idx + 2}"),
+                            "room_index": r_idx,
+                            "total_rooms": total_rooms,
+                            "pc_names": {str(pc["id"]): str(pc["name"]) for pc in compiled["party"]},
+                            "viewer_side": viewer_side,
+                        },
+                        round_num=None,
+                        room_index=r_idx,
+                    )
                     if not dungeon_mod._has_conscious_living_pc(party_carryover):
                         break
 
@@ -906,21 +1544,62 @@ class TabletopSession:
             dungeon_mod.scrub_dungeon_trace(result)
             result["scorecard"] = dungeon_mod.score_dungeon(result, self.rules)
             result["digest"] = dungeon_mod.compute_dungeon_digest(result)
+            viewer_side = "enemy" if str(cfg.play_as or "").strip().lower() == "dm" else "party"
+            total_rounds = sum(int(r.get("rounds") or 0) for r in room_traces)
+            survivor_names = [
+                str(co["name"])
+                for co in party_carryover.values()
+                if bool(co.get("alive", False)) and int(co.get("hp", 0)) > 0
+            ]
+            fallen_names = [
+                str(co["name"])
+                for co in party_carryover.values()
+                if not (bool(co.get("alive", False)) and int(co.get("hp", 0)) > 0)
+            ]
+            last_room_idx = max(0, len(room_traces) - 1) if room_traces else 0
+            self._narrate_dungeon_beat(
+                "finish",
+                "narrate_finish",
+                {
+                    "winner": winner,
+                    "rounds": total_rounds,
+                    "rooms_cleared": rooms_cleared,
+                    "total_rooms": total_rooms,
+                    "kind": "dungeon_trace",
+                    "party_alive": len(survivor_names),
+                    "party_total": len(party_carryover),
+                    "survivor_names": survivor_names,
+                    "fallen_names": fallen_names,
+                },
+                {
+                    "scenario_name": str(compiled.get("name") or ""),
+                    "dungeon_name": str(compiled.get("name") or ""),
+                    "room_index": last_room_idx,
+                    "total_rooms": total_rooms,
+                    "viewer_side": viewer_side,
+                },
+                round_num=total_rounds,
+                room_index=last_room_idx,
+            )
         except KeyboardInterrupt:
             with self._cv:
+                self._seat_thinking = None
                 self.status = "paused"
                 self.pause_reason = "quit"
                 self._cv.notify_all()
             return
         except Exception as exc:
+            self._last_exc = exc
             with self._cv:
+                self._seat_thinking = None
                 self.status = "error"
-                self.error = scrub_secrets(str(exc) or type(exc).__name__)
+                self.error = self._surface_run_error(exc)
                 self._cv.notify_all()
             return
 
         trace_note = self._write_trace(result)
         with self._cv:
+            self._seat_thinking = None
             self.transcript = result
             self.dungeon_progress = None
             self.status = "finished"
@@ -970,7 +1649,35 @@ class TabletopSession:
             suffix += 1
         return candidate
 
+    def _gateway_trace_path(self) -> Path:
+        """`<trace-dir>/<run_id>.trace.json` for a broker run, else the next free `offline-<n>.trace.json`."""
+        base = self.config.trace_dir
+        assert base is not None
+        grant = self._gw_grant
+        if grant is not None and RUN_ID_RE.fullmatch(str(grant.get("run_id"))):
+            return base / f"{grant['run_id']}.trace.json"
+        while True:
+            self._offline_runs += 1
+            candidate = base / f"offline-{self._offline_runs}.trace.json"
+            if not candidate.exists():
+                return candidate
+
     def _write_trace(self, transcript: dict[str, Any]) -> str | None:
+        if self.config.gateway and self.config.trace_dir is not None:
+            if transcript.get("kind") == "dungeon_trace":
+                from srd2024.arena import dungeon as dungeon_mod
+
+                dungeon_mod.scrub_dungeon_trace(transcript)
+            path = self._gateway_trace_path()
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(transcript, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            except OSError:
+                return "Trace not written. Use Export to download it."
+            self.trace_written = True
+            self.trace_autosaved = True
+            self.trace_path = path.name
+            return None
         path = self.config.out_trace
         autosave = False
         if path is None:
@@ -1023,13 +1730,14 @@ class TabletopSession:
             elif self.status != "ready":
                 raise ApiError(409, f"The session is {self.status}; it can't be started again.")
             mark = self._log_seq
+            narration_mark = self._narration_seq
             self.status = "running"
             self.pause_reason = None
             self.notice = None
             self._thread = threading.Thread(target=self._run, name="srd-web-session", daemon=True)
             self._thread.start()
             self._wait_quiet(wait_s)
-            return self.snapshot(since=mark)
+            return self.snapshot(since=mark, narration_since=narration_mark)
 
     def restart(self, wait_s: float = DEFAULT_WAIT_S) -> dict[str, Any]:
         """Start a fresh run of the current scenario or dungeon after finish/pause/error."""
@@ -1064,12 +1772,15 @@ class TabletopSession:
             self.checkpoint_written = False
             self._view = None
             self._menu = []
+            self._clear_seat_activity()
+            self._reset_narration_epoch()
             mark = self._log_seq
+            narration_mark = self._narration_seq
             self.status = "running"
             self._thread = threading.Thread(target=self._run, name="srd-web-session", daemon=True)
             self._thread.start()
             self._wait_quiet(wait_s)
-            return self.snapshot(since=mark)
+            return self.snapshot(since=mark, narration_since=narration_mark)
 
     def _wait_quiet(self, wait_s: float) -> None:
         deadline = time.monotonic() + max(0.0, wait_s)
@@ -1087,6 +1798,7 @@ class TabletopSession:
             if decision is not None and decision != self._decision_id:
                 raise ApiError(409, "That menu is out of date. Refresh and choose again.", decision=self._decision_id)
             mark = self._log_seq
+            narration_mark = self._narration_seq
             rej_mark = len(self._rejections)
             self._pending = line
             self.status = "running"
@@ -1098,7 +1810,7 @@ class TabletopSession:
             for entry in self._log:
                 if entry["seq"] > mark and entry["text"].strip().startswith(_REJECTED_PREFIX):
                     error = entry["text"].strip()[len(_REJECTED_PREFIX):].strip()
-            return self.snapshot(since=mark), error
+            return self.snapshot(since=mark, narration_since=narration_mark), error
 
     def launch_custom(
         self,
@@ -1128,8 +1840,11 @@ class TabletopSession:
                 raise ApiError(409, f"A session is already active ({self.status}); finish or quit it first.")
             self.config.builder_mode = False
             self.config.play_as = launch_spec["play_as"]
+            self.config.seat_overrides = None
             self.config.party_agent = launch_spec["party_agent"]
             self.config.enemy_agent = launch_spec["enemy_agent"]
+            self.config.seat_agents = dict(launch_spec.get("seat_agents") or {})
+            self.config.seat_personas = copy.deepcopy(launch_spec.get("seat_personas") or {})
             self.config.seed = int(launch_spec["seed"])
             self.config.allow_short_rest = bool(launch_spec.get("allow_short_rest", True))
             self.config.human_reactions = str(launch_spec.get("human_reactions", "manual"))
@@ -1164,7 +1879,10 @@ class TabletopSession:
             self.checkpoint_written = False
             self._view = None
             self._menu = []
+            self._clear_seat_activity()
+            self._reset_narration_epoch()
             mark = self._log_seq
+            narration_mark = self._narration_seq
             build_notice = self._write_build(compiled_spec)
             if build_notice:
                 self.notice = build_notice
@@ -1172,7 +1890,7 @@ class TabletopSession:
             self._thread = threading.Thread(target=self._run, name="srd-web-session", daemon=True)
             self._thread.start()
             self._wait_quiet(wait_s)
-            return self.snapshot(since=mark)
+            return self.snapshot(since=mark, narration_since=narration_mark)
 
     def edit_builder(self) -> tuple[dict[str, Any], dict[str, Any]]:
         """Return to the Custom Builder lobby pre-populated with the last launched payload."""
@@ -1189,7 +1907,11 @@ class TabletopSession:
                 raise ApiError(409, f"The session is {self.status}; finish or quit before returning to the Builder.")
             if self._last_builder_payload is None:
                 raise ApiError(409, "No custom Builder payload is stored for this session.")
-            draft = normalize_builder_payload(self._last_builder_payload, self.rules)
+            draft = normalize_builder_payload(
+                self._last_builder_payload,
+                self.rules,
+                llm_profiles=self.config.llm_profiles,
+            )
             self.config.builder_mode = True
             self._scenario_name = "Custom Builder"
             self._scenario_id = "builder"
@@ -1210,16 +1932,19 @@ class TabletopSession:
             self._view = None
             self._menu = []
             self._party_entries = {}
+            self._clear_seat_activity()
+            self._reset_narration_epoch()
             mark = self._log_seq
+            narration_mark = self._narration_seq
             self.status = "builder"
-            return self.snapshot(since=mark), draft
+            return self.snapshot(since=mark, narration_since=narration_mark), draft
 
     def builder_draft(self) -> dict[str, Any] | None:
         with self._cv:
             payload = copy.deepcopy(self._last_builder_payload)
         if payload is None:
             return None
-        return normalize_builder_payload(payload, self.rules)
+        return normalize_builder_payload(payload, self.rules, llm_profiles=self.config.llm_profiles)
 
     def export_build(self) -> tuple[str, dict[str, Any]]:
         """Return `(mode, spec_dict)` for the most recently launched custom build."""
@@ -1241,12 +1966,13 @@ class TabletopSession:
             if self.status != "short_rest":
                 raise ApiError(409, f"Not waiting for a Short Rest (session is {self.status}).")
             mark = self._log_seq
+            narration_mark = self._narration_seq
             self._last_rest_record = None
             self._pending_rest = {"take_rest": bool(take_rest), "plan": copy.deepcopy(plan) if plan is not None else None}
             self.status = "running"
             self._cv.notify_all()
             self._wait_quiet(wait_s)
-            return self.snapshot(since=mark), copy.deepcopy(self._last_rest_record)
+            return self.snapshot(since=mark, narration_since=narration_mark), copy.deepcopy(self._last_rest_record)
 
     def current_menu(self) -> tuple[int, list[dict[str, Any]], dict[str, Any] | None]:
         with self._cv:
@@ -1254,9 +1980,10 @@ class TabletopSession:
                 raise ApiError(409, f"Not waiting for your input (session is {self.status}).")
             return self._decision_id, copy.deepcopy(self._menu), copy.deepcopy(self._view)
 
-    def snapshot(self, *, since: int = 0) -> dict[str, Any]:
+    def snapshot(self, *, since: int = 0, narration_since: int = 0) -> dict[str, Any]:
         with self._cv:
             lines = [e for e in self._log if e["seq"] > since][:MAX_LOG_PER_RESPONSE]
+            narration_entries = [e for e in self._narration if e["seq"] > narration_since][:MAX_NARRATION_PER_RESPONSE]
             result = None
             if self.transcript is not None:
                 sc = self.transcript.get("scorecard") or {}
@@ -1299,7 +2026,12 @@ class TabletopSession:
                     ),
                     "edit_builder": self.status in ("finished", "paused", "error")
                     and self._last_builder_payload is not None,
+                    "narrator": self.narrator is not None,
                 },
+                "dm_style": self.config.dm_style if self.narrator is not None else None,
+                "narration": copy.deepcopy(narration_entries),
+                "narration_next": narration_entries[-1]["seq"] if narration_entries else narration_since,
+                "narration_pending": bool(self._narration_pending > 0),
                 "decision": self._decision_id if live else None,
                 "view": copy.deepcopy(self._view),
                 "menu": copy.deepcopy(self._menu) if live else [],
@@ -1318,8 +2050,14 @@ class TabletopSession:
                 "build_written": self.build_written,
                 "checkpoint_written": self.checkpoint_written,
                 "pause_reason": self.pause_reason,
+                "seat_activity": {
+                    "thinking": copy.deepcopy(self._seat_thinking),
+                    "fallbacks": copy.deepcopy(list(self._seat_fallbacks.values())),
+                },
                 "notice": self.notice,
                 "error": self.error,
+                # Gateway mode (#181): the page shows the feedback panel and the run lock from this.
+                "gateway": {"lock": copy.deepcopy(self.gateway_lock)} if self.config.gateway else None,
             }
 
     def trace(self) -> dict[str, Any]:
@@ -1331,10 +2069,22 @@ class TabletopSession:
     def shutdown(self, timeout: float = 5.0) -> None:
         with self._cv:
             self._abort = True
+            self._reset_narration_epoch()
             self._cv.notify_all()
             thread = self._thread
+            narrator_thread = self._narrator_thread
         if thread is not None:
             thread.join(timeout)
+        if narrator_thread is not None:
+            try:
+                self._narrator_queue.put_nowait(None)
+            except queue.Full:
+                self._drain_narration_queue()
+                try:
+                    self._narrator_queue.put_nowait(None)
+                except queue.Full:
+                    pass
+            narrator_thread.join(min(2.0, timeout))
 
 
 # ---- action validation ---------------------------------------------------------
@@ -1451,9 +2201,20 @@ class TabletopServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 
-    def __init__(self, session: TabletopSession, *, host: str = BIND_HOST, port: int = 0, token: str | None = None) -> None:
+    def __init__(
+        self,
+        session: TabletopSession,
+        *,
+        host: str = BIND_HOST,
+        port: int = 0,
+        token: str | None = None,
+        public_origin: str | None = None,
+    ) -> None:
         if host != BIND_HOST:
             raise ValueError(f"srd-web only binds {BIND_HOST}; refusing host {host!r}.")
+        self.gateway = public_origin is not None
+        if self.gateway and (token is None or not _GATEWAY_TOKEN_RE.fullmatch(token)):
+            raise ValueError("Gateway mode needs a gateway-issued token of 32+ URL-safe characters.")
         self.session = session
         self.token = token or secrets.token_urlsafe(32)
         self.static = load_static_files()
@@ -1464,6 +2225,10 @@ class TabletopServer(ThreadingHTTPServer):
         self.port = bound
         self.allowed_hosts = {f"127.0.0.1:{bound}", f"localhost:{bound}"}
         self.allowed_origins = {f"http://{h}" for h in self.allowed_hosts}
+        if public_origin is not None:
+            origin, public_host = normalize_public_origin(public_origin)
+            self.allowed_hosts.add(public_host)
+            self.allowed_origins.add(origin)
 
     @property
     def url(self) -> str:
@@ -1505,6 +2270,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _check_origin(self, *, require: bool) -> None:
         host = self.headers.get("Host", "")
+        if self.server.gateway:
+            host = host.lower()  # DNS names are case-insensitive; the gateway's public host may arrive in any case
         if host not in self.server.allowed_hosts:
             raise ApiError(403, "Host not allowed.")
         origin = self.headers.get("Origin")
@@ -1578,6 +2345,11 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             parts = urlsplit(self.path)
             path = parts.path
+            if self.server.gateway and path == "/healthz" and method in ("GET", "HEAD"):
+                # The gateway's readiness probe needs no token and returns no data.
+                self._check_origin(require=False)
+                self._json(200, {"ok": True})
+                return
             if method in ("GET", "HEAD") and not path.startswith("/api/"):
                 self._check_origin(require=False)
                 if path not in self.server.static:
@@ -1604,7 +2376,13 @@ class _Handler(BaseHTTPRequestHandler):
                 if not raw.isdigit():
                     raise ApiError(400, "'since' must be a non-negative integer.")
                 since = int(raw)
-            self._json(200, session.snapshot(since=since))
+            narration_since = 0
+            if "narration_since" in query:
+                raw_n = query["narration_since"][0]
+                if not raw_n.isdigit():
+                    raise ApiError(400, "'narration_since' must be a non-negative integer.")
+                narration_since = int(raw_n)
+            self._json(200, session.snapshot(since=since, narration_since=narration_since))
             return
         if method == "GET" and path == "/api/trace":
             trace = session.trace()
@@ -1624,7 +2402,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, session.party_sheet(cid))
             return
         if method == "GET" and path == "/api/builder/catalog":
-            self._json(200, get_builder_catalog(session.rules))
+            self._json(200, get_builder_catalog(session.rules, llm_profiles=session.config.llm_profiles))
             return
         if method == "GET" and path == "/api/builder/state":
             if query:
@@ -1717,7 +2495,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/builder/launch":
             try:
-                compiled = compile_launch_payload(body, session.rules)
+                compiled = compile_launch_payload(body, session.rules, llm_profiles=session.config.llm_profiles)
             except KeyError as exc:
                 raise ApiError(400, exc.args[0] if exc.args else str(exc)) from None
             except ValueError as exc:
@@ -1727,7 +2505,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/builder/export":
             try:
-                compiled = compile_launch_payload(body, session.rules)
+                compiled = compile_launch_payload(body, session.rules, llm_profiles=session.config.llm_profiles)
             except KeyError as exc:
                 raise ApiError(400, exc.args[0] if exc.args else str(exc)) from None
             except ValueError as exc:
@@ -1747,7 +2525,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/builder/import":
             try:
-                imported = import_builder_json(body, session.rules)
+                imported = import_builder_json(body, session.rules, llm_profiles=session.config.llm_profiles)
             except KeyError as exc:
                 raise ApiError(400, exc.args[0] if exc.args else str(exc)) from None
             except ValueError as exc:
@@ -1874,7 +2652,43 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seat", dest="seats", action="append", default=None, help="Per-seat driver override '<combatant_id>=<driver_spec>' (repeatable).")
     p.add_argument("--party-agent", default="heuristic-tactical", help="AI driver for non-human party seats.")
     p.add_argument("--enemy-agent", default="heuristic-tactical", help="AI driver for non-human enemy seats.")
+    p.add_argument(
+        "--llm-profile",
+        dest="llm_profiles",
+        action="append",
+        default=None,
+        help="Register a server-side live LLM seat profile '<id>=<provider>:<model>[;base=...][;key_env=...][;temp=...][;label=...]' (repeatable).",
+    )
+    p.add_argument(
+        "--allow-local-llm",
+        action="store_true",
+        default=False,
+        help="Allow loopback OpenAI-compatible local LLM seat profiles (e.g. Ollama/vLLM on 127.0.0.1).",
+    )
+    p.add_argument(
+        "--local-llm-base",
+        default=None,
+        help="Loopback base URL for --allow-local-llm (default: http://127.0.0.1:11434/v1).",
+    )
+    p.add_argument(
+        "--local-llm-model",
+        default=None,
+        help="Model name for --allow-local-llm (or omit to auto-discover from <local-llm-base>/models).",
+    )
     p.add_argument("--nl-driver", default=None, help="Optional LLM driver spec for natural-language orders.")
+    p.add_argument(
+        "--narrator",
+        dest="narrator",
+        default=None,
+        help="Optional AI DM / Narrator spec: 'offline' or a live LLM spec (anthropic:<model>, openai:<model>, xai:<model>, gemini:<model>, openai-compat:<model>, typesafe:<model>).",
+    )
+    p.add_argument(
+        "--dm-style",
+        dest="dm_style",
+        choices=list(DM_STYLES),
+        default="classic",
+        help="Narrator prose style preset: classic (default), terse, or cinematic.",
+    )
     p.add_argument("--api-base", default=None, help="Optional API base URL for live LLM seat or NL driver.")
     p.add_argument("--api-key-env", default=None, help="Environment variable holding the LLM API key.")
     p.add_argument("--temperature", type=float, default=0.0)
@@ -1894,7 +2708,35 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", default=False, help="Allow overwriting an existing --save, --out-trace, or --save-build file.")
     p.add_argument("--host", default=BIND_HOST, help="Only 127.0.0.1 is accepted.")
     p.add_argument("--port", type=int, default=0, help="Port on 127.0.0.1 (default 0: pick a free port).")
+    p.add_argument(
+        "--gateway",
+        action="store_true",
+        default=False,
+        help=f"Run as one tester's child behind the hosted-playtest gateway: the bearer comes from ${GATEWAY_TOKEN_ENV} and is never printed (#181).",
+    )
+    p.add_argument(
+        "--public-origin",
+        default=None,
+        help="The gateway's public https:// origin, added to the Host/Origin allowlist (needs --gateway).",
+    )
+    p.add_argument(
+        "--trace-dir",
+        default=None,
+        help="Gateway mode: write each finished run's trace here, as <run_id>.trace.json or offline-<n>.trace.json.",
+    )
     return p
+
+
+def _check_gateway_narrator(spec: Any) -> None:
+    """In --gateway mode, refuse any narrator except absent (None) or 'offline'."""
+    if spec is None:
+        return
+    if isinstance(spec, str) and spec.strip().lower() == "offline":
+        return
+    raise ValueError(
+        "--narrator with a live LLM spec is not allowed with --gateway "
+        "(only absent or --narrator offline is allowed)."
+    )
 
 
 def config_from_args(args: argparse.Namespace) -> TabletopConfig:
@@ -1907,6 +2749,69 @@ def config_from_args(args: argparse.Namespace) -> TabletopConfig:
     builder_mode = bool(getattr(args, "builder", False)) or (
         args.scenario is None and args.resume_path is None and getattr(args, "dungeon", None) is None
     )
+    gateway = bool(getattr(args, "gateway", False))
+    public_origin = getattr(args, "public_origin", None)
+    if public_origin is not None and not gateway:
+        raise ValueError("--public-origin needs --gateway.")
+    trace_dir_raw = getattr(args, "trace_dir", None)
+    if trace_dir_raw is not None and not gateway:
+        raise ValueError("--trace-dir needs --gateway.")
+    if gateway:
+        if public_origin is None:
+            raise ValueError("--gateway needs --public-origin https://<host>.")
+        public_origin = normalize_public_origin(public_origin)[0]
+        if trace_dir_raw is None:
+            raise ValueError("--gateway needs --trace-dir.")
+        if args.save_path is None:
+            raise ValueError("--gateway needs --save.")
+        # The gateway owns LLM access: seats get a per-run pass from its broker, never a key or endpoint of their own.
+        for flag, value in (
+            ("--out-trace", args.out_trace),
+            ("--api-base", args.api_base),
+            ("--api-key-env", args.api_key_env),
+            ("--nl-driver", args.nl_driver),
+            ("--save-build", getattr(args, "save_build", None)),
+            ("--local-llm-base", getattr(args, "local_llm_base", None)),
+            ("--local-llm-model", getattr(args, "local_llm_model", None)),
+        ):
+            if value is not None:
+                raise ValueError(f"{flag} is not allowed with --gateway.")
+        _check_gateway_narrator(getattr(args, "narrator", None))
+        if bool(getattr(args, "allow_local_llm", False)):
+            raise ValueError("--allow-local-llm is not allowed with --gateway.")
+        llm_profiles = build_llm_profile_registry(
+            profile_specs=getattr(args, "llm_profiles", None),
+            allow_local_llm=False,
+            default_api_base=None,
+            default_api_key_env=None,
+            default_temperature=args.temperature,
+        )
+        for prof in llm_profiles.values():
+            if prof.api_base is not None or prof.api_key_env is not None:
+                raise ValueError(
+                    f"--llm-profile '{prof.id}' endpoints and keys (base=/key_env=) are not allowed with --gateway."
+                )
+            check_gateway_spec(prof.driver_spec, f"--llm-profile {prof.id}")
+        for flag_label, spec_val in (
+            ("--party-agent", args.party_agent),
+            ("--enemy-agent", args.enemy_agent),
+            *(("--seat", str(raw).partition("=")[2]) for raw in args.seats or []),
+        ):
+            if is_llm_profile_id(spec_val):
+                if spec_val not in llm_profiles:
+                    raise ValueError(f"{flag_label} references unknown LLM profile {spec_val!r}.")
+            else:
+                check_gateway_spec(spec_val, flag_label)
+    else:
+        llm_profiles = build_llm_profile_registry(
+            profile_specs=getattr(args, "llm_profiles", None),
+            allow_local_llm=bool(getattr(args, "allow_local_llm", False)),
+            local_llm_base=str(getattr(args, "local_llm_base", None) or "http://127.0.0.1:11434/v1"),
+            local_llm_model=getattr(args, "local_llm_model", None),
+            default_api_base=args.api_base,
+            default_api_key_env=args.api_key_env,
+            default_temperature=args.temperature,
+        )
     if args.max_rounds is not None and args.max_rounds < 1:
         raise ValueError("--max-rounds must be >= 1.")
     if args.max_actions_per_turn < 1:
@@ -1918,7 +2823,14 @@ def config_from_args(args: argparse.Namespace) -> TabletopConfig:
     save_build = Path(args.save_build).expanduser() if getattr(args, "save_build", None) else None
     resume_path = Path(args.resume_path).expanduser() if args.resume_path else None
     output_paths = [("--save", save_path), ("--out-trace", out_trace), ("--save-build", save_build)]
+    # After an idle reap the gateway respawns a child with `--resume X --save X`: saving over the checkpoint it
+    # resumes from is the point, so that one pair needs no --force.
+    gateway_resave = (
+        gateway and save_path is not None and resume_path is not None and save_path.resolve() == resume_path.resolve()
+    )
     for label, path in output_paths:
+        if label == "--save" and gateway_resave:
+            continue
         if path is not None and path.exists() and not args.force:
             raise FileExistsError(f"Refusing to overwrite '{path}' ({label}). Pass --force to replace it.")
     resolved_outputs: dict[Path, str] = {}
@@ -1953,6 +2865,23 @@ def config_from_args(args: argparse.Namespace) -> TabletopConfig:
         builder_mode=builder_mode,
         dungeon=getattr(args, "dungeon", None) if not builder_mode else None,
         human_reactions=getattr(args, "human_reactions", "manual"),
+        gateway=gateway,
+        public_origin=public_origin,
+        trace_dir=Path(trace_dir_raw).expanduser() if trace_dir_raw is not None else None,
+        llm_profiles=llm_profiles,
+        narrator_spec=getattr(args, "narrator", None),
+        dm_style=getattr(args, "dm_style", "classic"),
+    )
+
+
+def build_narrator(config: TabletopConfig) -> Any:
+    if config.gateway:
+        _check_gateway_narrator(config.narrator_spec)
+    return create_narrator(
+        config.narrator_spec,
+        style=config.dm_style,
+        api_base=config.api_base,
+        api_key_env=config.api_key_env,
     )
 
 
@@ -1981,20 +2910,39 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = config_from_args(args)
         rules = load_rules_store(args.rules)
-        session = TabletopSession(config, rules=rules, nl_driver=build_nl_driver(config, rules))
-        server = TabletopServer(session, port=args.port)
+        token = None
+        broker = None
+        if config.gateway:
+            # Take the secrets out of the environment so nothing this process starts inherits them.
+            token = os.environ.pop(GATEWAY_TOKEN_ENV, "").strip()
+            if not _GATEWAY_TOKEN_RE.fullmatch(token):
+                raise ValueError(f"--gateway needs ${GATEWAY_TOKEN_ENV}: 32+ URL-safe characters, set by the gateway.")
+            broker = BrokerClient(os.environ.get(BROKER_URL_ENV, ""), os.environ.pop(BROKER_CHILD_KEY_ENV, "").strip())
+        session = TabletopSession(config, rules=rules, nl_driver=build_nl_driver(config, rules), broker=broker)
+        server = TabletopServer(session, port=args.port, token=token, public_origin=config.public_origin)
     except (ValueError, FileExistsError, FileNotFoundError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
-    print("srd-web: local 5e 2024 (SRD 5.2) tabletop on 127.0.0.1 only. Open this URL (it carries this launch's token):")
-    print(server.url, flush=True)
-    print("Press Ctrl-C to stop. A running session pauses (and saves when --save was given).", file=sys.stderr, flush=True)
+    if config.gateway:
+        # Never print the token. The gateway already knows it and the port it chose.
+        print(f"srd-web: gateway child on 127.0.0.1:{server.port} for {config.public_origin}", flush=True)
+        import signal
+
+        def _on_sigterm(_signum: int, _frame: Any) -> None:
+            # The gateway's stop: unwind like Ctrl-C, so a running session pauses and saves to --save.
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGTERM, _on_sigterm)
+    else:
+        print("srd-web: local 5e 2024 (SRD 5.2) tabletop on 127.0.0.1 only. Open this URL (it carries this launch's token):")
+        print(server.url, flush=True)
+        print("Press Ctrl-C to stop. A running session pauses (and saves when --save was given).", file=sys.stderr, flush=True)
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         pass
     finally:
-        session.shutdown()
+        session.shutdown(timeout=4.0 if config.gateway else 5.0)
         server.server_close()
     return 0
 
@@ -2006,6 +2954,7 @@ __all__ = [
     "TabletopSession",
     "WebHumanDriver",
     "action_to_line",
+    "build_narrator",
     "build_parser",
     "client_view",
     "config_from_args",

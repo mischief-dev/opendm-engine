@@ -29,19 +29,24 @@ from .agents import (
     CHECKPOINT_KEEP_TOP,
     AgentDriver,
     BaseLLMDriver,
+    ProviderUnavailable,
     create_driver,
     nl_trace_fields,
     scrub_secrets,
     scrub_trace_text,
 )
+from .budget import MatchBudgetExceeded
 from .human import HumanDriver, HumanSessionPause
 from .runner import (
     MAX_MOVE_SEGMENTS_PER_TURN,
     _arena_intent_rejection,
     _cannot_act,
+    _condition_slugs,
     _describe_driver_config,
     _driver_visible_error,
+    _effect_kinds,
     _find_monster_action,
+    _hp_band,
     _is_action_on_cooldown,
     _is_match_over,
     _is_recharge_action,
@@ -126,6 +131,124 @@ def _sanitize_stream_hook(hook: str, hidden_names: list[str]) -> str:
         if f"hits {name}" in hook or f"misses {name}" in hook:
             return _VS_AC_RE.sub(r"(roll \1)", hook)
     return hook
+
+
+def _public_combatant_summary(combatant: dict[str, Any], *, include_exact: bool) -> dict[str, Any]:
+    band, _bloodied = _hp_band(combatant)
+    is_alive = bool(
+        combatant.get("alive", False)
+        and (combatant.get("kind") == "pc" or int(combatant.get("hp", 0)) > 0)
+    )
+    row: dict[str, Any] = {
+        "id": str(combatant.get("id") or ""),
+        "name": str(combatant.get("name") or ""),
+        "source_id": str(combatant.get("source_id") or ""),
+        "size": str(combatant.get("size") or "Medium"),
+        "position": copy.deepcopy(combatant.get("position") or {"x": 0, "y": 0}),
+        "alive": is_alive,
+        "hp_band": band,
+        "conditions": _condition_slugs(combatant),
+        "visible_effects": _effect_kinds(combatant, visible_only=True),
+    }
+    if include_exact:
+        row["hp"] = int(combatant.get("hp", 0))
+        row["hp_max"] = int(combatant.get("hp_max", 1))
+    return row
+
+
+def _build_scene_narration_context(
+    compiled: dict[str, Any],
+    state: dict[str, Any],
+    *,
+    viewer_side: str,
+    room_index: int | None,
+) -> dict[str, Any]:
+    party_rows: list[dict[str, Any]] = []
+    enemy_rows: list[dict[str, Any]] = []
+    for c in (state.get("combatants") or {}).values():
+        c_side = str(c.get("side") or "enemy")
+        if c_side == "party":
+            party_rows.append(_public_combatant_summary(c, include_exact=(viewer_side != "enemy")))
+        else:
+            enemy_rows.append(_public_combatant_summary(c, include_exact=(viewer_side == "enemy")))
+    init_names = [
+        str(state["combatants"][cid]["name"])
+        for cid in (state.get("turn_order") or [])
+        if cid in state.get("combatants", {})
+    ]
+    return {
+        "scenario_id": str(compiled.get("id") or ""),
+        "scenario_name": str(compiled.get("name") or ""),
+        "description": str(compiled.get("description") or ""),
+        "dungeon_name": None,
+        "room_name": str(compiled.get("name") or "") if room_index is not None else None,
+        "room_index": room_index,
+        "total_rooms": None,
+        "round": int(state.get("round", 1)),
+        "viewer_side": viewer_side,
+        "bounds": copy.deepcopy(compiled.get("bounds")) if compiled.get("bounds") is not None else None,
+        "terrain": copy.deepcopy(compiled.get("terrain")) if compiled.get("terrain") is not None else None,
+        "party": party_rows,
+        "enemies": enemy_rows,
+        "initiative_order": init_names,
+    }
+
+
+def _build_action_narration_context(
+    compiled: dict[str, Any],
+    state: dict[str, Any],
+    *,
+    viewer_side: str,
+    room_index: int | None,
+    cur_round: int,
+) -> dict[str, Any]:
+    combatants = state.get("combatants") or {}
+    return {
+        "scenario_name": str(compiled.get("name") or ""),
+        "room_name": str(compiled.get("name") or "") if room_index is not None else None,
+        "room_index": room_index,
+        "round": int(cur_round),
+        "viewer_side": viewer_side,
+        "combatant_names": {cid: str(c.get("name") or cid) for cid, c in combatants.items()},
+        "combatant_sides": {cid: str(c.get("side") or "enemy") for cid, c in combatants.items()},
+        "terrain": copy.deepcopy(compiled.get("terrain")) if compiled.get("terrain") is not None else None,
+    }
+
+
+def _emit_narration(
+    narrator: Any,
+    kind: str,
+    text: Any,
+    *,
+    seq_box: list[int],
+    round_num: int | None,
+    room_index: int | None,
+    narrator_callback: Callable[[dict[str, Any]], None] | None,
+    output_fn: Callable[[str], Any],
+) -> None:
+    if not isinstance(text, str) or not text.strip():
+        return
+    from .narrator import NARRATION_SOURCES, make_narration_entry
+
+    source = str(getattr(narrator, "last_source", None) or getattr(narrator, "source", "offline") or "offline")
+    if source not in NARRATION_SOURCES:
+        source = "offline"
+    seq_box[0] += 1
+    entry = make_narration_entry(
+        seq_box[0],
+        kind,
+        text,
+        source=source,
+        round=round_num,
+        room_index=room_index,
+    )
+    if not entry["text"]:
+        return
+    if narrator_callback is not None:
+        narrator_callback(entry)
+    else:
+        entry_text = entry["text"]
+        output_fn(f"[DM] {entry_text}")
 
 
 def resolve_seat_drivers(
@@ -338,6 +461,10 @@ def run_interactive_session(
     api_base: str | None = None,
     api_key_env: str | None = None,
     temperature: float = 0.0,
+    narrator: Any = None,
+    narrator_callback: Callable[[dict[str, Any]], None] | None = None,
+    room_index: int | None = None,
+    emit_finish: bool = True,
 ) -> dict[str, Any]:
     """Run an interactive human-in-the-loop 5e 2024 (SRD 5.2) tabletop session.
 
@@ -537,6 +664,56 @@ def run_interactive_session(
         output_fn(f"Initiative: {init_names}")
         output_fn(f"Human seat(s): {', '.join(human_roster) if human_roster else 'none (spectator)'}")
 
+    viewer_side = "enemy" if human_sides == {"enemy"} else "party"
+    narration_seq_box = [0]
+
+    def _narrate_action_record(record: dict[str, Any], round_num: int) -> None:
+        if narrator is None:
+            return
+        try:
+            act_ctx = _build_action_narration_context(
+                compiled,
+                state,
+                viewer_side=viewer_side,
+                room_index=room_index,
+                cur_round=round_num,
+            )
+            prose = narrator.narrate_action(copy.deepcopy(record), act_ctx)
+            _emit_narration(
+                narrator,
+                "action",
+                prose,
+                seq_box=narration_seq_box,
+                round_num=round_num,
+                room_index=room_index,
+                narrator_callback=narrator_callback,
+                output_fn=output_fn,
+            )
+        except Exception:
+            pass
+
+    if narrator is not None and not resumed:
+        try:
+            scene_ctx = _build_scene_narration_context(
+                compiled,
+                state,
+                viewer_side=viewer_side,
+                room_index=room_index,
+            )
+            scene_text = narrator.narrate_scene(scene_ctx)
+            _emit_narration(
+                narrator,
+                "scene",
+                scene_text,
+                seq_box=narration_seq_box,
+                round_num=int(state.get("round", 1)),
+                room_index=room_index,
+                narrator_callback=narrator_callback,
+                output_fn=output_fn,
+            )
+        except Exception:
+            pass
+
     max_total_turns = eff_max_rounds * max(1, len(state["turn_order"])) + 4
 
     while not _is_match_over(state) and int(state["round"]) <= eff_max_rounds:
@@ -616,6 +793,7 @@ def run_interactive_session(
                 output_fn(f"  * {_sanitize_stream_hook(str(h), hidden_target_names)}")
             recent_hooks.extend(skip_res.get("narrative_hooks") or [])
             state = skip_res["state"]
+            _narrate_action_record(actions[-1], cur_round)
             turn_counter += 1
             resume_action_index = 0
             resume_recharge_checked = False
@@ -681,6 +859,7 @@ def run_interactive_session(
                     output_fn(f"  * {_sanitize_stream_hook(str(h), hidden_target_names)}")
                 recent_hooks.extend(drop_res.get("narrative_hooks") or [])
                 state = drop_res["state"]
+                _narrate_action_record(actions[-1], cur_round)
                 turn_ended = True
                 break
 
@@ -752,6 +931,8 @@ def run_interactive_session(
                         "round": cur_round,
                         "actions_taken": len(actions),
                     }
+                except (ProviderUnavailable, MatchBudgetExceeded):
+                    raise
                 except Exception as exc:
                     err_msg = scrub_secrets(str(exc) or type(exc).__name__)
                     violations.append(
@@ -884,6 +1065,7 @@ def run_interactive_session(
                         output_fn(f"  * {_sanitize_stream_hook(str(h), hidden_target_names)}")
                     recent_hooks.extend(res.get("narrative_hooks") or [])
                     state = res["state"]
+                    _narrate_action_record(actions[-1], cur_round)
                     accepted = True
                     if itype == "end_turn":
                         turn_ended = True
@@ -944,6 +1126,7 @@ def run_interactive_session(
                     output_fn(f"  * {_sanitize_stream_hook(str(h), hidden_target_names)}")
                 recent_hooks.extend(fb_res.get("narrative_hooks") or [])
                 state = fb_res["state"]
+                _narrate_action_record(actions[-1], cur_round)
                 turn_ended = True
                 break
 
@@ -993,6 +1176,7 @@ def run_interactive_session(
                     output_fn(f"  * {_sanitize_stream_hook(str(h), hidden_target_names)}")
                 recent_hooks.extend(end_res.get("narrative_hooks") or [])
                 state = end_res["state"]
+                _narrate_action_record(actions[-1], cur_round)
 
         turn_counter += 1
 
@@ -1058,6 +1242,49 @@ def run_interactive_session(
         f"\n=== Match Complete | Winner: {winner.upper()} | Rounds: {rounds_played} "
         f"| Composite Score: {sc_card['composite_score']:.2f}/100 ==="
     )
+    if narrator is not None and emit_finish:
+        try:
+            party_members = [
+                c for c in (state.get("combatants") or {}).values() if str(c.get("side")) == "party"
+            ]
+            survivor_names = [
+                str(c["name"])
+                for c in party_members
+                if bool(c.get("alive", False)) and int(c.get("hp", 0)) > 0
+            ]
+            fallen_names = [
+                str(c["name"])
+                for c in party_members
+                if not (bool(c.get("alive", False)) and int(c.get("hp", 0)) > 0)
+            ]
+            finish_result = {
+                "winner": winner,
+                "rounds": rounds_played,
+                "party_alive": len(survivor_names),
+                "party_total": len(party_members),
+                "survivor_names": survivor_names,
+                "fallen_names": fallen_names,
+            }
+            finish_ctx = {
+                "scenario_name": str(compiled.get("name") or ""),
+                "dungeon_name": None,
+                "room_index": room_index,
+                "total_rooms": None,
+                "viewer_side": viewer_side,
+            }
+            finish_text = narrator.narrate_finish(finish_result, finish_ctx)
+            _emit_narration(
+                narrator,
+                "finish",
+                finish_text,
+                seq_box=narration_seq_box,
+                round_num=rounds_played,
+                room_index=room_index,
+                narrator_callback=narrator_callback,
+                output_fn=output_fn,
+            )
+        except Exception:
+            pass
     return transcript
 
 

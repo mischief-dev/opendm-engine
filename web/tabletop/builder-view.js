@@ -11,6 +11,7 @@ import {
   ALLOWED_DRIVERS,
   DEFAULT_MAX_ROUNDS,
   MAX_MAX_ROUNDS,
+  MAX_PERSONA_NOTE_CHARS,
   MIN_MAX_ROUNDS,
   POINT_BUY_BUDGET,
   REACTION_POLICIES,
@@ -29,8 +30,12 @@ import {
   assignStandardArrayScore,
   buildLaunchPayload,
   builderStateFromDraft,
+  catalogLlmProfiles,
+  catalogPersonas,
   computeLocalBudget,
   createBuilderState,
+  driverChoices,
+  driverLabel,
   effectiveRoomMaxRounds,
   exportFilename,
   isClassProficientWithArmor,
@@ -38,6 +43,7 @@ import {
   isClassProficientWithWeapon,
   monsterQueryString,
   pcClassOptions,
+  personaLabel,
   pointBuyBudgetLabel,
   pointBuySpent,
   removePartyMember,
@@ -47,6 +53,8 @@ import {
   setBuilderMode,
   setDefaultMaxRounds,
   setPcAbilityMethod,
+  setPcAgent,
+  setPcPersona,
   setRoomMaxRounds,
   togglePcMastery,
   togglePcSpell,
@@ -341,6 +349,13 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
 
       const subInfo = (catalog.character_options?.subclasses || []).find((s) => s.slug === pc.spec.subclass);
       const subBadge = subInfo ? badge(`${subInfo.name} (${subInfo.coverage})`, subInfo.coverage === "partial" ? "on" : "fx") : null;
+      const seatBadges = [];
+      if (pc.agent && pc.agent !== "inherit") {
+        seatBadges.push(badge(`AI: ${driverLabel(pc.agent, bstate)}`, pc.agent.startsWith("llm:") ? "on" : "fx"));
+      }
+      if (pc.persona) {
+        seatBadges.push(badge(personaLabel(pc.persona, bstate), "conc"));
+      }
 
       const card = el("div", { class: "bld-pc-card" }, [
         el("div", { class: "bld-pc-top" }, [
@@ -348,6 +363,7 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
             el("b", { text: pc.spec.name || pc.id }),
             el("span", { class: "hint", text: ` · ${pc.spec.class} ` }),
             ...(subBadge ? [subBadge] : []),
+            ...seatBadges,
           ]),
           el("div", { class: "rp-row" }, [lvlSel, editBtn, dupBtn, remBtn]),
         ]),
@@ -811,6 +827,87 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
         abGrid,
       ]),
       ...spellNodes,
+      (() => {
+        const choices = driverChoices(bstate);
+        const personas = catalogPersonas(bstate);
+        const curAgent = pc.agent || "inherit";
+        const curPersona = pc.persona || "";
+        const curPersonaObj = personas.find((p) => p.id === curPersona) || personas[0];
+
+        const seatAiSel = el("select", { class: "bld-select", "aria-label": `${pc.spec.name || pc.id} seat AI` }, [
+          el("option", { value: "inherit", text: "Inherit Party AI" }),
+          ...choices.map((c) => {
+            const opt = el("option", { value: c.id, text: c.label });
+            if (curAgent === c.id) opt.selected = true;
+            return opt;
+          }),
+        ]);
+        seatAiSel.value = curAgent;
+        seatAiSel.addEventListener("change", () => {
+          const res = setPcAgent(bstate, idx, seatAiSel.value);
+          if (!res.ok) {
+            setMsg("warn", res.error);
+            paintParty();
+            return;
+          }
+          setMsg(null);
+          bstate = res.state;
+          paintParty();
+          paintSettings();
+        });
+
+        const personaSel = el(
+          "select",
+          { class: "bld-select", "aria-label": `${pc.spec.name || pc.id} voice persona` },
+          personas.map((p) => {
+            const opt = el("option", { value: p.id, text: p.label });
+            if (curPersona === p.id) opt.selected = true;
+            return opt;
+          }),
+        );
+        personaSel.addEventListener("change", () => {
+          const res = setPcPersona(bstate, idx, personaSel.value, pc.persona_note || "");
+          if (!res.ok) {
+            setMsg("warn", res.error);
+            paintParty();
+            return;
+          }
+          setMsg(null);
+          bstate = res.state;
+          paintParty();
+        });
+
+        const noteIn = el("input", {
+          type: "text",
+          class: "tt-text",
+          maxlength: String(MAX_PERSONA_NOTE_CHARS),
+          value: pc.persona_note || "",
+          placeholder: "Optional 1-line flavor cue, e.g. 'Calls Bram boss, dislikes undead'",
+          "aria-label": `${pc.spec.name || pc.id} custom voice note`,
+        });
+        noteIn.addEventListener("change", () => {
+          const res = setPcPersona(bstate, idx, pc.persona || "", noteIn.value);
+          if (!res.ok) {
+            setMsg("warn", res.error);
+            paintParty();
+            return;
+          }
+          setMsg(null);
+          bstate = res.state;
+          paintParty();
+          paintSettings();
+        });
+
+        return el("div", { class: "bld-subsec bld-seat-ai" }, [
+          el("span", { class: "bld-subh", text: "Companion AI & Voice" }),
+          el("div", { class: "bld-seat-row" }, [
+            el("label", { class: "bld-field" }, [el("span", { text: "Seat AI" }), seatAiSel]),
+            el("label", { class: "bld-field" }, [el("span", { text: "Voice / Persona" }), personaSel]),
+          ]),
+          ...(curPersonaObj && curPersonaObj.summary ? [el("p", { class: "hint", text: curPersonaObj.summary })] : []),
+          el("label", { class: "bld-field" }, [el("span", { text: "Custom voice note (optional)" }), noteIn]),
+        ]);
+      })(),
     ]);
   }
 
@@ -1127,22 +1224,27 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
       bstate.play_as = seatSel.value;
     });
 
-    const partyAiSel = el("select", { class: "bld-select", "aria-label": "Party AI driver" }, ALLOWED_DRIVERS.map((d) => {
-      const opt = el("option", { value: d, text: d });
-      if (bstate.party_agent === d) opt.selected = true;
+    const choices = driverChoices(bstate);
+    const llmProfiles = catalogLlmProfiles(bstate);
+
+    const partyAiSel = el("select", { class: "bld-select", "aria-label": "Party AI driver" }, choices.map((c) => {
+      const opt = el("option", { value: c.id, text: c.label });
+      if (bstate.party_agent === c.id) opt.selected = true;
       return opt;
     }));
     partyAiSel.addEventListener("change", () => {
       bstate.party_agent = partyAiSel.value;
+      paintSettings();
     });
 
-    const enemyAiSel = el("select", { class: "bld-select", "aria-label": "Enemy AI driver" }, ALLOWED_DRIVERS.map((d) => {
-      const opt = el("option", { value: d, text: d });
-      if (bstate.enemy_agent === d) opt.selected = true;
+    const enemyAiSel = el("select", { class: "bld-select", "aria-label": "Enemy AI driver" }, choices.map((c) => {
+      const opt = el("option", { value: c.id, text: c.label });
+      if (bstate.enemy_agent === c.id) opt.selected = true;
       return opt;
     }));
     enemyAiSel.addEventListener("change", () => {
       bstate.enemy_agent = enemyAiSel.value;
+      paintSettings();
     });
 
     const seedIn = el("input", { type: "number", class: "tt-num", value: String(bstate.seed), "aria-label": "Deterministic seed" });
@@ -1230,6 +1332,9 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
         ]),
         el("label", { class: "bld-field" }, [el("span", { text: "Seed" }), seedIn]),
       ]),
+      ...(llmProfiles.length === 0
+        ? [el("p", { class: "hint", text: "Launch bin/srd-web with --llm-profile or --allow-local-llm to enable live LLM seats." })]
+        : []),
       ...(bstate.mode === "dungeon"
         ? [el("label", { class: "bld-check" }, [restChk, el("span", { text: "Allow Short Rest between rooms" })])]
         : []),

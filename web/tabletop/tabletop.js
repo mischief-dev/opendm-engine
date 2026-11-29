@@ -3,6 +3,8 @@
  *
  * The launch token arrives in the URL fragment, is kept in memory, and is
  * removed from the address bar. Every API call sends it as a bearer token.
+ * Behind the hosted-playtest gateway (#181) the page has no token: the
+ * gateway injects the bearer, so calls go out without Authorization.
  * Server text (combat log, names, LLM table talk) is untrusted and is only
  * rendered with textContent through board-view.js helpers.
  */
@@ -11,7 +13,12 @@ import { attributionPieces } from "../lib/attribution.js";
 import { badge, createBoard, el, notice, paintBoard, paintRoster, svgEl, terrainLegendItems } from "../lib/board-view.js";
 import { mountReplayTrace } from "../lib/replay-view.js";
 import { mountBuilderView, renderShortRestView } from "./builder-view.js";
+import { wantsFeedbackCheck } from "./feedback-model.js";
+import { refreshFeedbackPanel } from "./feedback-view.js";
+import { createChroniclePanel, renderChroniclePanel } from "./narrator-view.js";
 import {
+  authHeaders,
+  credentialsFor,
   boardModel,
   clickAction,
   downloadName,
@@ -26,6 +33,7 @@ import {
   menuItemDisabledReason,
   moveBodyFromInput,
   newLines,
+  newNarrationEntries,
   cancelsNumberBuffer,
   numberKeyAllowed,
   numberKeyHint,
@@ -37,6 +45,7 @@ import {
   recentActionsSinceLastTurn,
   reconcilePickedTarget,
   resolveClickNote,
+  seatFallbackSummary,
   sheetAt,
   sheetSections,
   squareAt,
@@ -55,6 +64,9 @@ fillAttribution();
 let state = null;
 let lastSeq = 0;
 let logHistory = [];
+let lastNarrationSeq = 0;
+let narrationHistory = [];
+let chronicleCollapsed = false;
 let recentExpanded = false;
 let busy = false;
 let pollTimer = 0;
@@ -76,11 +88,9 @@ function setClickNote(text) {
   ui.clickNote.textContent = text;
 }
 
-if (!token) {
-  ui.status.replaceChildren(notice("err", "No session token.", ["Open the full URL that bin/srd-web printed when it started (it ends in #token=…)."]));
-} else {
-  boot();
-}
+// Without a #token the page may sit behind the hosted-playtest gateway, which adds the bearer itself.
+// A local server answers 401 then, and api() shows the "no session token" notice.
+boot();
 
 async function boot() {
   const first = await api("GET", "/api/state");
@@ -97,8 +107,8 @@ async function boot() {
  * @returns {Promise<{ status: number, body: any } | null>} null after showing an error
  */
 async function api(method, path, body) {
-  const headers = { Authorization: `Bearer ${token}` };
-  const init = { method, headers, cache: "no-store", credentials: "omit", redirect: "error" };
+  const headers = authHeaders(token);
+  const init = { method, headers, cache: "no-store", credentials: credentialsFor(token), redirect: "error" };
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);
@@ -110,6 +120,10 @@ async function api(method, path, body) {
     data = await res.json();
   } catch (err) {
     showError("The local server did not answer.", [err && err.message ? err.message : "Network error"]);
+    return null;
+  }
+  if (res.status === 401 && !token) {
+    ui.status.replaceChildren(notice("err", "No session token.", ["Open the full URL that bin/srd-web printed when it started (it ends in #token=…)."]));
     return null;
   }
   if (res.status === 401 || res.status === 403) {
@@ -126,7 +140,7 @@ async function api(method, path, body) {
 }
 
 async function refresh() {
-  const got = await api("GET", `/api/state?since=${lastSeq}`);
+  const got = await api("GET", `/api/state?since=${lastSeq}&narration_since=${lastNarrationSeq}`);
   if (got) accept(got.body, null);
 }
 
@@ -166,6 +180,10 @@ function accept(raw, actionError, opts = {}) {
   ui.stage.hidden = false;
   const incoming = newLines(state.log, lastSeq);
   appendLog(incoming);
+  appendNarration(newNarrationEntries(state.narration || [], lastNarrationSeq));
+  if (Number.isInteger(state.narration_next) && state.narration_next > lastNarrationSeq) {
+    lastNarrationSeq = state.narration_next;
+  }
   const resolvedNote = resolveClickNote({
     prevState,
     nextState: state,
@@ -179,12 +197,21 @@ function accept(raw, actionError, opts = {}) {
   const nextNote = !resolvedNote && prevPicked && !picked && reconciled.reason ? reconciled.reason : resolvedNote;
   if (opts.afterAction || actionError || state.status !== "running") pendingMove = null;
   setClickNote(nextNote);
+  const fallbackLines = seatFallbackSummary(state);
   if (actionError) showError("The engine rejected that action.", [actionError]);
   else if (state.error) showError("The session stopped with an error.", [state.error]);
-  else if (state.notice) ui.status.replaceChildren(notice("warn", state.notice, []));
+  else if (state.notice) ui.status.replaceChildren(notice("warn", state.notice, fallbackLines));
+  else if (fallbackLines.length) ui.status.replaceChildren(notice("warn", "Live LLM fallback active", fallbackLines));
   else ui.status.replaceChildren();
   paint();
-  if (state.status === "running") pollTimer = window.setTimeout(refresh, POLL_MS);
+  // Behind the playtest gateway, ask once per change of status whether feedback is owed (#181).
+  if (!wantsFeedbackCheck(state)) {
+    ui.feedbackBox.hidden = true;
+    ui.feedbackBox.replaceChildren();
+  } else if (!prevState || prevState.status !== state.status) {
+    refreshFeedbackPanel(ui.feedbackBox);
+  }
+  if (state.status === "running" || state.narration_pending === true) pollTimer = window.setTimeout(refresh, POLL_MS);
 }
 
 /** Drop null placeholders before replaceChildren, which would print them as text. */
@@ -248,6 +275,12 @@ function buildShell() {
   const recentBox = el("section", { class: "panel pad tt-recent", "aria-label": "Since your last turn", "aria-live": "polite" });
   recentBox.hidden = true;
   const roster = el("div", { class: "rp-roster" });
+  const chroniclePanel = createChroniclePanel({
+    onToggle: () => {
+      chronicleCollapsed = !chronicleCollapsed;
+      paintChronicle();
+    },
+  });
   const talk = el("ul", { class: "tt-talk" });
   const log = el("ol", { class: "rp-log panel tt-log", "aria-label": "Combat log" });
   const right = el("div", { class: "rp-right" }, [
@@ -255,6 +288,7 @@ function buildShell() {
     me,
     recentBox,
     roster,
+    chroniclePanel.root,
     el("h2", { class: "sec-h", text: "Table talk" }),
     talk,
     el("h2", { class: "sec-h", text: "Combat log" }),
@@ -262,6 +296,8 @@ function buildShell() {
   ]);
   const finishBox = el("section", { class: "panel pad tt-finish", "aria-label": "Finished run actions" });
   finishBox.hidden = true;
+  const feedbackBox = el("div", { class: "tt-feedback-box" });
+  feedbackBox.hidden = true;
   const replayBox = el("section", { class: "tt-replay", "aria-label": "Match replay" });
   replayBox.hidden = true;
   const builderBox = el("div", { class: "bld-host" });
@@ -269,7 +305,7 @@ function buildShell() {
   const restBox = el("div", { class: "bld-host" });
   restBox.hidden = true;
   const combatStage = el("div", { class: "rp-main" }, [left, right]);
-  const stage = el("div", { class: "tt-stage" }, [finishBox, replayBox, builderBox, restBox, combatStage]);
+  const stage = el("div", { class: "tt-stage" }, [finishBox, feedbackBox, replayBox, builderBox, restBox, combatStage]);
   const sheet = el("dialog", { class: "panel tt-sheet", "aria-labelledby": "tt-sheet-title" });
   main.replaceChildren(head, status, stage, sheet);
 
@@ -320,7 +356,7 @@ function buildShell() {
     if (sheetOpener && document.contains(sheetOpener)) sheetOpener.focus();
     sheetOpener = null;
   });
-  return { title, pills, saveBtn, quitBtn, resumeBtn, editBuilderBtn, exportBtn, status, stage, finishBox, replayBox, builderBox, restBox, combatStage, boardBox, legend, clickNote, targets, reroll, menuBox, moveRow, moveBtn, moveX, moveY, sayRow, sayBtn, sayInput, nlRow, nlBtn, nlInput, me, recentBox, roster, talk, log, sheet, keyHint };
+  return { title, pills, saveBtn, quitBtn, resumeBtn, editBuilderBtn, exportBtn, status, stage, finishBox, feedbackBox, replayBox, builderBox, restBox, combatStage, boardBox, legend, clickNote, targets, reroll, menuBox, moveRow, moveBtn, moveX, moveY, sayRow, sayBtn, sayInput, nlRow, nlBtn, nlInput, me, recentBox, roster, chroniclePanel, talk, log, sheet, keyHint };
 }
 
 // ---- painting ----------------------------------------------------------------
@@ -371,6 +407,7 @@ function paint() {
         onLaunched: (nextState, err) => {
           builderMounted = false;
           logHistory = [];
+          narrationHistory = [];
           recentExpanded = false;
           ui.log.replaceChildren();
           accept(nextState, err, { afterAction: true });
@@ -424,6 +461,7 @@ function paintFinish(finish) {
 function paintBoardAndStatus() {
   const view = state.view;
   paintRecentFeed();
+  paintChronicle();
   if (!view) {
     ui.boardBox.replaceChildren(el("p", { class: "hint pad", text: "The board appears when a seat you control is up." }));
     ui.me.replaceChildren(el("p", { class: "hint", text: "No seat to show yet." }));
@@ -711,9 +749,9 @@ async function openSheet(id) {
   try {
     res = await fetch(`/api/sheet?id=${encodeURIComponent(id)}`, {
       method: "GET",
-      headers: { Authorization: `Bearer ${token}` },
+      headers: authHeaders(token),
       cache: "no-store",
-      credentials: "omit",
+      credentials: credentialsFor(token),
       redirect: "error",
     });
     data = await res.json();
@@ -790,6 +828,24 @@ function paintRecentFeed() {
   ui.recentBox.replaceChildren(head, list);
 }
 
+function paintChronicle() {
+  const enabled = Boolean(state && state.features && state.features.narrator);
+  renderChroniclePanel(ui.chroniclePanel, {
+    enabled,
+    dmStyle: state ? state.dm_style : null,
+    entries: narrationHistory,
+    pending: Boolean(state && state.narration_pending),
+    collapsed: chronicleCollapsed,
+  });
+}
+
+function appendNarration(entries) {
+  if (!entries.length) return;
+  for (const entry of entries) narrationHistory.push(entry);
+  if (narrationHistory.length > 500) narrationHistory = narrationHistory.slice(-500);
+  lastNarrationSeq = entries[entries.length - 1].seq;
+}
+
 function appendLog(lines) {
   if (!lines.length) return;
   for (const line of lines) {
@@ -810,7 +866,7 @@ function appendLog(lines) {
 async function exportTrace() {
   let res;
   try {
-    res = await fetch("/api/trace", { headers: { Authorization: `Bearer ${token}` }, cache: "no-store", credentials: "omit" });
+    res = await fetch("/api/trace", { headers: authHeaders(token), cache: "no-store", credentials: credentialsFor(token) });
   } catch {
     showError("The local server did not answer.", []);
     return;
@@ -846,9 +902,9 @@ async function openReplay() {
   let trace;
   try {
     res = await fetch("/api/trace", {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: authHeaders(token),
       cache: "no-store",
-      credentials: "omit",
+      credentials: credentialsFor(token),
       redirect: "error",
     });
     if (!res.ok) {
@@ -900,6 +956,7 @@ async function playAgain() {
   picked = null;
   pendingMove = null;
   logHistory = [];
+  narrationHistory = [];
   recentExpanded = false;
   setClickNote("");
   ui.log.replaceChildren();
@@ -913,6 +970,7 @@ async function editBuilder() {
   picked = null;
   pendingMove = null;
   logHistory = [];
+  narrationHistory = [];
   recentExpanded = false;
   setClickNote("");
   paintControls();
@@ -934,12 +992,12 @@ async function exportBuild(payload, fallbackName) {
     res = await fetch("/api/builder/export", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${token}`,
+        ...authHeaders(token),
         "Content-Type": "application/json",
       },
       body: JSON.stringify(payload),
       cache: "no-store",
-      credentials: "omit",
+      credentials: credentialsFor(token),
       redirect: "error",
     });
   } catch (err) {

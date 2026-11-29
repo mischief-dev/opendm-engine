@@ -1,0 +1,145 @@
+"""Strict request-parsing helpers for the gateway (#182). Everything here is fuzzed (tests/test_gateway_fuzz.py).
+
+The gateway is the only internet-facing code, so parsing is deliberately narrow: anything unexpected is refused,
+never "repaired".
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+SESSION_COOKIE = "__Host-srdpt"  # __Host- prefix: browsers require Secure, Path=/ and no Domain
+MAX_COOKIE_HEADER = 4096
+_COOKIE_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,128}$")
+_SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+INVITE_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")  # token_urlsafe(16)
+RUN_ID_RE = re.compile(r"^r_[A-Za-z0-9_-]{22}$")
+
+
+class BadRequest(Exception):
+    def __init__(self, status: int, message: str, **extra: Any) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.extra = extra
+
+
+def session_secret_from_cookie_header(header: str | None) -> str | None:
+    """The session secret, or None. Refuses (None) on oversize headers, malformed pairs, a duplicated session
+    cookie, or a value that isn't a url-safe secret. Other cookies are ignored."""
+    if not header:
+        return None
+    if len(header) > MAX_COOKIE_HEADER or any(ord(ch) < 0x20 or ord(ch) > 0x7E for ch in header):
+        return None
+    found: list[str] = []
+    for part in header.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        name, sep, value = part.partition("=")
+        if not sep or not _COOKIE_NAME_RE.match(name):
+            return None
+        if name == SESSION_COOKIE:
+            if value.startswith('"') and value.endswith('"') and len(value) >= 2:
+                value = value[1:-1]
+            found.append(value)
+    if len(found) != 1 or not _SECRET_RE.match(found[0]):
+        return None
+    return found[0]
+
+
+def session_cookie(secret: str, max_age_s: int) -> str:
+    return f"{SESSION_COOKIE}={secret}; Max-Age={int(max_age_s)}; Path=/; Secure; HttpOnly; SameSite=Strict"
+
+
+def clear_session_cookie() -> str:
+    return f"{SESSION_COOKIE}=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Strict"
+
+
+def bearer(header: str | None) -> str | None:
+    if not header or len(header) > 512:
+        return None
+    scheme, _, value = header.partition(" ")
+    value = value.strip()
+    if scheme.lower() != "bearer" or not _SECRET_RE.match(value):
+        return None
+    return value
+
+
+def json_depth_ok(value: Any, max_depth: int, max_nodes: int = 200_000) -> bool:
+    """Iterative depth/size check (no recursion, so hostile nesting can't blow the stack)."""
+    stack: list[tuple[Any, int]] = [(value, 1)]
+    nodes = 0
+    while stack:
+        v, d = stack.pop()
+        nodes += 1
+        if d > max_depth or nodes > max_nodes:
+            return False
+        if isinstance(v, dict):
+            stack.extend((x, d + 1) for x in v.values())
+        elif isinstance(v, list):
+            stack.extend((x, d + 1) for x in v)
+    return True
+
+
+def parse_json_body(raw: bytes, *, max_depth: int = 32) -> Any:
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise BadRequest(400, "Body must be UTF-8 JSON.") from exc
+    try:
+        value = json.loads(text, parse_constant=_no_constants)
+    except (ValueError, RecursionError) as exc:
+        raise BadRequest(400, "Body must be valid JSON.") from exc
+    if not json_depth_ok(value, max_depth):
+        raise BadRequest(400, "JSON is nested too deeply.")
+    return value
+
+
+def _no_constants(name: str) -> Any:
+    raise ValueError(f"{name} is not allowed")
+
+
+def content_length(headers: Any, max_body: int) -> int:
+    if headers.get("Transfer-Encoding"):
+        raise BadRequest(411, "Chunked bodies are not accepted; send Content-Length.")
+    raw = headers.get("Content-Length")
+    if raw is None:
+        return 0
+    if not raw.isdigit() or len(raw) > 12:
+        raise BadRequest(400, "Bad Content-Length.")
+    n = int(raw)
+    if n > max_body:
+        raise BadRequest(413, "Request body too large.")
+    return n
+
+
+class RateLimiter:
+    """Token bucket per key. Deterministic under an injected clock."""
+
+    def __init__(self, rate_per_s: float, burst: int, clock: Callable[[], float] = time.monotonic,
+                 max_keys: int = 10_000) -> None:
+        self.rate = float(rate_per_s)
+        self.burst = float(burst)
+        self.clock = clock
+        self.max_keys = max_keys
+        self._b: dict[str, tuple[float, float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str, cost: float = 1.0) -> bool:
+        now = self.clock()
+        with self._lock:
+            tokens, last = self._b.get(key, (self.burst, now))
+            tokens = min(self.burst, tokens + (now - last) * self.rate)
+            ok = tokens >= cost
+            if ok:
+                tokens -= cost
+            if key not in self._b and len(self._b) >= self.max_keys:
+                self._b.clear()  # bounded memory; a reset only ever loosens briefly
+            self._b[key] = (tokens, now)
+            return ok

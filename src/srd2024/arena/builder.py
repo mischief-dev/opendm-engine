@@ -24,6 +24,13 @@ from srd2024.engine.character import compile_character
 from srd2024.engine.combat import in_bounds, is_wall, validate_bounds, validate_terrain
 from srd2024.engine.store import RulesStore, strip_prefix
 
+from .llm_seats import (
+    LLMSeatProfile,
+    public_persona_catalog,
+    public_profile_catalog,
+    sanitize_persona_note,
+    validate_persona_id,
+)
 from .scenarios import BUILTIN_SCENARIO_IDS, _BUILTIN_SCENARIOS
 from .session import REACTION_POLICIES
 
@@ -1156,7 +1163,11 @@ def auto_place_combatants(
 # ----------------------------------------------------------------------
 
 
-def get_builder_catalog(rules: RulesStore) -> dict[str, Any]:
+def get_builder_catalog(
+    rules: RulesStore,
+    *,
+    llm_profiles: dict[str, LLMSeatProfile] | None = None,
+) -> dict[str, Any]:
     """Return static options, PC presets, map presets, dungeon presets, limits, and XP table."""
     cc = rules._data.get("character_creation") or {}
     equipment = rules._data.get("equipment") or {}
@@ -1375,6 +1386,8 @@ def get_builder_catalog(rules: RulesStore) -> dict[str, Any]:
             "spells": spells_list,
             "creature_types": creature_types,
             "drivers": sorted(ALLOWED_BROWSER_DRIVERS),
+            "llm_profiles": public_profile_catalog(llm_profiles),
+            "personas": public_persona_catalog(),
         },
         "maps": maps,
         "dungeons": dungeons,
@@ -1419,9 +1432,16 @@ _ROOM_KEYS: frozenset[str] = frozenset(
 )
 
 
+_PARTY_ENTRY_KEYS: frozenset[str] = frozenset(
+    {"id", "spec", "agent", "persona", "persona_note"}
+)
+
+
 def compile_launch_payload(
     body: dict[str, Any],
     rules: RulesStore,
+    *,
+    llm_profiles: dict[str, LLMSeatProfile] | None = None,
 ) -> dict[str, Any]:
     """Validate and compile a `POST /api/builder/launch` payload.
 
@@ -1439,15 +1459,19 @@ def compile_launch_payload(
     if mode not in ("encounter", "dungeon"):
         raise ValueError("'mode' must be 'encounter' or 'dungeon'.")
 
+    allowed_drivers = set(ALLOWED_BROWSER_DRIVERS)
+    if llm_profiles:
+        allowed_drivers.update(llm_profiles.keys())
+
     party_agent = body.get("party_agent", "heuristic-tactical")
     enemy_agent = body.get("enemy_agent", "heuristic-tactical")
-    if party_agent not in ALLOWED_BROWSER_DRIVERS:
+    if not isinstance(party_agent, str) or party_agent not in allowed_drivers:
         raise ValueError(
-            f"Browser-selected 'party_agent' must be one of {sorted(ALLOWED_BROWSER_DRIVERS)} (got {party_agent!r})."
+            f"Browser-selected 'party_agent' must be one of {sorted(allowed_drivers)} (got {party_agent!r})."
         )
-    if enemy_agent not in ALLOWED_BROWSER_DRIVERS:
+    if not isinstance(enemy_agent, str) or enemy_agent not in allowed_drivers:
         raise ValueError(
-            f"Browser-selected 'enemy_agent' must be one of {sorted(ALLOWED_BROWSER_DRIVERS)} (got {enemy_agent!r})."
+            f"Browser-selected 'enemy_agent' must be one of {sorted(allowed_drivers)} (got {enemy_agent!r})."
         )
 
     seed = body.get("seed", 42)
@@ -1477,10 +1501,17 @@ def compile_launch_payload(
     compiled_party: list[dict[str, Any]] = []
     party_ids: list[str] = []
     party_levels: list[int] = []
+    seat_agents: dict[str, str] = {}
+    seat_personas: dict[str, dict[str, str]] = {}
     seen_pc_ids: set[str] = set()
     for idx, entry in enumerate(raw_party):
         if not isinstance(entry, dict):
             raise ValueError(f"party[{idx}] must be an object.")
+        extra_pc = set(entry) - _PARTY_ENTRY_KEYS
+        if extra_pc:
+            raise KeyError(
+                f"Unknown field(s) in party[{idx}]: {', '.join(sorted(extra_pc))}."
+            )
         spec = entry.get("spec")
         if not isinstance(spec, dict):
             raise ValueError(f"party[{idx}] must include a 'spec' object.")
@@ -1488,6 +1519,24 @@ def compile_launch_payload(
         if cid in seen_pc_ids:
             cid = f"{cid}-{idx + 1}"
         seen_pc_ids.add(cid)
+
+        raw_agent = entry.get("agent")
+        if raw_agent is not None:
+            if not isinstance(raw_agent, str):
+                raise ValueError(f"party[{idx}].agent must be a string.")
+            agent_val = raw_agent.strip()
+            if agent_val and agent_val != "inherit":
+                if agent_val not in allowed_drivers:
+                    raise ValueError(
+                        f"Browser-selected party[{idx}].agent must be 'inherit' or one of "
+                        f"{sorted(allowed_drivers)} (got {agent_val!r})."
+                    )
+                seat_agents[cid] = agent_val
+
+        persona_id = validate_persona_id(entry.get("persona"))
+        persona_note = sanitize_persona_note(entry.get("persona_note"))
+        if persona_id or persona_note:
+            seat_personas[cid] = {"persona": persona_id, "persona_note": persona_note}
 
         res = validate_pc_spec(spec, rules)
         if not res["valid"]:
@@ -1647,6 +1696,8 @@ def compile_launch_payload(
             "play_as": play_as,
             "party_agent": party_agent,
             "enemy_agent": enemy_agent,
+            "seat_agents": seat_agents,
+            "seat_personas": seat_personas,
             "seed": seed,
             "allow_short_rest": allow_short_rest,
             "human_reactions": human_reactions,
@@ -1669,6 +1720,8 @@ def compile_launch_payload(
         "play_as": play_as,
         "party_agent": party_agent,
         "enemy_agent": enemy_agent,
+        "seat_agents": seat_agents,
+        "seat_personas": seat_personas,
         "seed": seed,
         "allow_short_rest": allow_short_rest,
         "human_reactions": human_reactions,
@@ -1790,21 +1843,30 @@ def _validate_optional_positions(
 def normalize_builder_payload(
     body: dict[str, Any],
     rules: RulesStore,
+    *,
+    llm_profiles: dict[str, LLMSeatProfile] | None = None,
 ) -> dict[str, Any]:
     """Validate a Builder launch payload and return an enriched builder draft for UI hydration."""
-    compiled = compile_launch_payload(body, rules)
+    compiled = compile_launch_payload(body, rules, llm_profiles=llm_profiles)
     mode = compiled["mode"]
     spec_obj = compiled["dungeon"] if mode == "dungeon" else compiled["scenario"]
     raw_rooms = body["rooms"]
+    seat_agents = compiled.get("seat_agents") or {}
+    seat_personas = compiled.get("seat_personas") or {}
 
     party_rows: list[dict[str, Any]] = []
     for entry in spec_obj["party"]:
+        cid = entry["id"]
         spec = copy.deepcopy(entry["spec"])
+        p_meta = seat_personas.get(cid) or {}
         party_rows.append(
             {
-                "id": entry["id"],
+                "id": cid,
                 "archetype": _infer_archetype(spec),
                 "spec": spec,
+                "agent": seat_agents.get(cid, "inherit"),
+                "persona": p_meta.get("persona", ""),
+                "persona_note": p_meta.get("persona_note", ""),
                 "validation": validate_pc_spec(spec, rules),
             }
         )
@@ -1889,6 +1951,8 @@ def _import_party_entries(raw_party: Any, rules: RulesStore) -> list[dict[str, A
 def import_builder_json(
     raw: dict[str, Any],
     rules: RulesStore,
+    *,
+    llm_profiles: dict[str, LLMSeatProfile] | None = None,
 ) -> dict[str, Any]:
     """Validate and convert an uploaded ScenarioSpec, DungeonSpec, or Builder payload into builder state.
 
@@ -1903,7 +1967,7 @@ def import_builder_json(
     if "mode" in raw and "rooms" in raw and "enemies" not in raw:
         return {
             "kind": "builder",
-            "builder_state": normalize_builder_payload(raw, rules),
+            "builder_state": normalize_builder_payload(raw, rules, llm_profiles=llm_profiles),
         }
 
     # Case 2: Compiled DungeonSpec JSON (has party + rooms).

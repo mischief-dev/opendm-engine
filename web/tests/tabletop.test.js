@@ -26,6 +26,7 @@ import {
   recentActionsSinceLastTurn,
   reconcilePickedTarget,
   resolveClickNote,
+  seatFallbackSummary,
   squareAt,
   statusText,
   turnKey,
@@ -336,7 +337,7 @@ test("clickNote resolves moves, reports stopped moves, and clears on new turns (
 test("the tabletop is plain modules with no HTML injection or inline styles, and stays off the Pages allowlist", () => {
   const dir = new URL("../tabletop/", import.meta.url);
   const files = readdirSync(dir).filter((f) => f.endsWith(".js"));
-  assert.deepEqual(files.sort(), ["builder-model.js", "builder-view.js", "tabletop-model.js", "tabletop.js"]);
+  assert.deepEqual(files.sort(), ["builder-model.js", "builder-view.js", "feedback-model.js", "feedback-view.js", "narrator-view.js", "tabletop-model.js", "tabletop.js"]);
   for (const f of [...files.map((f) => new URL(f, dir)), new URL("../lib/board-view.js", import.meta.url)]) {
     const src = readFileSync(f, "utf8");
     assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/, f.pathname);
@@ -346,7 +347,9 @@ test("the tabletop is plain modules with no HTML injection or inline styles, and
     assert.doesNotMatch(src, /https?:\/\/(?!creativecommons|www\.dndbeyond|www\.w3\.org\/2000\/svg)/, f.pathname);
   }
   const ui = readFileSync(new URL("tabletop.js", dir), "utf8");
-  assert.match(ui, /Authorization: `Bearer \$\{token\}`/);
+  assert.match(ui, /authHeaders\(token\)/);
+  assert.doesNotMatch(ui, /Authorization:/, "every call builds its headers through authHeaders()");
+  assert.doesNotMatch(ui, /credentials: "omit"/, "every call picks its cookie policy through credentialsFor()");
   assert.match(ui, /history\.replaceState/);
   assert.match(ui, /from "\.\.\/lib\/board-view\.js"/);
   assert.match(ui, /from "\.\.\/lib\/replay-view\.js"/);
@@ -643,6 +646,49 @@ test("recentActionsSinceLastTurn surfaces other seats' actions newest-first for 
   // 7. Above-the-fold placement guard: recentBox sits in the right status panel right below `me` and above `roster`.
   const tabletopSrc = readFileSync(new URL("../tabletop/tabletop.js", import.meta.url), "utf8");
   assert.match(tabletopSrc, /const right = el\("div", \{ class: "rp-right" \}, \[\s*el\("h2", \{ class: "sec-h", text: "Status" \}\),\s*me,\s*recentBox,\s*roster,/);
+});
+
+test("validateState, statusText, and seatFallbackSummary handle live LLM seat_activity (#180)", () => {
+  const thinkingState = state({
+    status: "running",
+    decision: null,
+    menu: [],
+    seat_activity: {
+      thinking: { actor_id: "pc-talia", actor_name: "Talia Spark", profile_id: "llm:rtx3060", label: "Local RTX 3060" },
+      fallbacks: [],
+    },
+  });
+  assert.equal(validateState(thinkingState).ok, true);
+  assert.equal(statusText(thinkingState), "Talia Spark (Local RTX 3060) is thinking…");
+  assert.deepEqual(seatFallbackSummary(thinkingState), []);
+
+  const fbState = state({
+    seat_activity: {
+      thinking: null,
+      fallbacks: [
+        {
+          actor_id: "pc-talia",
+          actor_name: "Talia Spark",
+          profile_id: "llm:rtx3060",
+          label: "Local RTX 3060",
+          reason: "connection refused",
+          count: 2,
+        },
+      ],
+    },
+  });
+  assert.equal(validateState(fbState).ok, true);
+  assert.deepEqual(seatFallbackSummary(fbState), [
+    "Talia Spark (Local RTX 3060) used tactical fallback [2×]: connection refused",
+  ]);
+
+  // Malformed seat_activity fails closed.
+  assert.equal(validateState(state({ seat_activity: "bad" })).ok, false);
+  assert.equal(validateState(state({ seat_activity: { thinking: { actor_id: 123 } } })).ok, false);
+  assert.equal(
+    validateState(state({ seat_activity: { thinking: null, fallbacks: [{ actor_id: "x", count: 0 }] } })).ok,
+    false,
+  );
 });
 
 test("hasConsciousAbleAlly and menuItemDisabledReason disable Help against an enemy when no conscious ally can benefit (#177)", () => {

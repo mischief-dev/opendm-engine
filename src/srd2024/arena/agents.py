@@ -3791,6 +3791,8 @@ class BaseLLMDriver:
         self._consecutive_failures = 0
         # Set by the bench for paid contenders: a budget.MatchMeter checked before and charged after every attempt.
         self.meter: Any = None
+        # Optional seat-level system prompt addendum (e.g., persona + cross-room dungeon memory in web tabletop).
+        self.extra_system_prompt: str | None = None
 
     def _resolve_api_key(self, *, allow_empty_local: bool = False) -> str:
         key = self._explicit_api_key if self._explicit_api_key is not None else os.environ.get(self.api_key_env, "")
@@ -3877,6 +3879,9 @@ class BaseLLMDriver:
 
     def decide(self, observation: dict[str, Any]) -> AgentDecision:
         system_prompt = build_system_prompt()
+        extra_sys = getattr(self, "extra_system_prompt", None)
+        if isinstance(extra_sys, str) and extra_sys.strip():
+            system_prompt = f"{system_prompt}\n\n{extra_sys.strip()}"
         user_prompt = build_user_prompt(observation)
         url, headers, payload = self._build_request(system_prompt, user_prompt)
         _assert_safe_llm_url(url)
