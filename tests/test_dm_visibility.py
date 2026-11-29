@@ -9,7 +9,7 @@ import random
 import time
 import unittest
 
-from srd2024.dm.contracts import tile_id
+from srd2024.dm.contracts import TOKEN_NUMERIC_FIELDS, parse_tile_id, tile_id
 from srd2024.dm.module import engine_terrain, load_fixture
 from srd2024.dm.visibility import TABLE_VIEWER, VisibilityService, hp_band, ray_clear
 from srd2024.engine.combat import distance_ft, has_line_of_sight
@@ -410,6 +410,69 @@ class TestLeaks(unittest.TestCase):
         snap = svc.snapshot("pc-a")
         self.assertNotIn("door-guard", json.dumps(snap))
         self.assertEqual(next(t for t in snap["tiles"] if t["id"] == "25,30")["terrain"], "floor")
+
+
+def _payloads_from_walk(seed):
+    m = load_fixture()
+    svc = VisibilityService(m, PARTY)
+    rng = random.Random(seed)
+    free = [(x, y) for x in range(0, 70, 5) for y in range(0, 50, 5) if [x, y] not in m["map"]["walls"]]
+    out = []
+    for i in range(1, 40):
+        toks = [pc(p, *rng.choice(free), hp=rng.randrange(0, 11)) for p in PARTY]
+        toks += [foe(f, *rng.choice(free), hp=rng.randrange(0, 8)) for f in ("goblin-a", "goblin-b", "goblin-c", "goblin-d")]
+        toks.append({**foe("wren", *rng.choice(free), side="neutral"), "temp_hp": 3, "ac": 12})
+        if rng.random() < 0.3:
+            toks = toks[: rng.randrange(len(toks))]
+        states = {"door-guard": rng.choice(["open", "closed"]), "vault-door": rng.choice(["barred", "open"])}
+        out.append(("delta", svc.update(event_id=i, turn=i, tokens=toks, object_states=states)))
+        if i % 5 == 0:
+            out.append(("delta", svc.reveal([rng.choice(PARTY)], [f"{x},{y}" for x, y in rng.sample(free, 6)], event_id=i)))
+        for v in [*PARTY, TABLE_VIEWER]:
+            out.append(("snap", svc.snapshot(v)))
+    return out
+
+
+class TestContractShapes(unittest.TestCase):
+    def test_no_numeric_fields_on_non_party_tokens(self):
+        seen_enemy = seen_party = 0
+        for kind, p in _payloads_from_walk(21):
+            blob = json.loads(json.dumps(p))
+            views = [blob] if kind == "snap" else list(blob.values())
+            for view in views:
+                for key in ("tokens", "tokens_appeared", "tokens_moved"):
+                    for t in view.get(key, []):
+                        self.assertIn(t["hp_band"], ("unhurt", "hurt", "bloodied", "down"))
+                        if t["side"] == "party":
+                            seen_party += 1
+                            self.assertIsInstance(t["hp"], int)
+                            self.assertIsInstance(t["hp_max"], int)
+                        else:
+                            seen_enemy += 1
+                            for f in TOKEN_NUMERIC_FIELDS:
+                                self.assertNotIn(f, t, (t["id"], f))
+        self.assertGreater(seen_enemy, 0)
+        self.assertGreater(seen_party, 0)
+
+    def test_delta_ordering(self):
+        def row_major(ids):
+            keys = [(parse_tile_id(i)["y"], parse_tile_id(i)["x"]) for i in ids]
+            return keys == sorted(keys)
+
+        checked = 0
+        for kind, p in _payloads_from_walk(22):
+            if kind != "delta":
+                continue
+            for d in p.values():
+                checked += 1
+                self.assertTrue(row_major([t["id"] for t in d["newly_visible"]]))
+                self.assertTrue(row_major(d["newly_remembered"]))
+                self.assertTrue(row_major([t["id"] for t in d["tiles_changed"]]))
+                for key in ("tokens_appeared", "tokens_moved", "objects_appeared", "objects_changed"):
+                    ids = [x["id"] for x in d[key]]
+                    self.assertEqual(ids, sorted(ids), key)
+                self.assertEqual(d["tokens_disappeared"], sorted(d["tokens_disappeared"]))
+        self.assertGreater(checked, 20)
 
 
 class TestPersistence(unittest.TestCase):
