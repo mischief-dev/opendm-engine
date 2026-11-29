@@ -5,7 +5,10 @@ Installed on PATH under both names; argv[0] picks the role. State lives in $FAKE
 is appended to $FAKE_LOG. Knobs (env):
 - FAKE_FAIL_GET_AFTER_KILL=1: the read-back GET right after the kill PUT fails (curl exit 22).
 - FAKE_CHILDREN: the answer to the children probe ("" means the exec fails).
-- FAKE_ANON: the anonymous URL status (default 401).
+- FAKE_ANON: the anonymous URL status for a request with Accept: application/json (default 401).
+- FAKE_ANON_PLAIN, FAKE_ANON_LOCATION, FAKE_ANON_BODY: the answer to a plain anonymous request (no JSON Accept).
+  The default is what the real Sprites proxy sends (#211): 302 to https://sprites.dev/auth/sprite?return_url=..., with a small login
+  body. -o and -w '%{http_code} %{redirect_url}' are honoured.
 - FAKE_MODEL: the provider's status for an allowed model call (default 400: empty contents).
 - FAKE_EXACT_BLOCK_BROKEN=1: exact-path block entries don't match (to prove the drill catches it). An allowed
   GET /v1beta/models then answers FAKE_MODEL like any allowed call.
@@ -72,6 +75,8 @@ def log(role: str, argv: list[str]) -> None:
 def curl(argv: list[str]) -> int:
     st = load()
     method, data, cfg, url = "GET", None, None, None
+    headers: list[str] = []
+    out_file, wfmt = None, "%{http_code}"
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -81,7 +86,13 @@ def curl(argv: list[str]) -> int:
             data = argv[i + 1]; i += 2; continue
         if a in ("--config", "-K"):
             cfg = argv[i + 1]; i += 2; continue
-        if a in ("-o", "-w", "--max-time", "-H"):
+        if a == "-H":
+            headers.append(argv[i + 1].lower()); i += 2; continue
+        if a == "-o":
+            out_file = argv[i + 1]; i += 2; continue
+        if a == "-w":
+            wfmt = argv[i + 1]; i += 2; continue
+        if a in ("--max-time",):
             i += 2; continue
         if not a.startswith("-"):
             url = a
@@ -119,7 +130,16 @@ def curl(argv: list[str]) -> int:
         print(json.dumps({"connection": {"id": "DeaSns9CUT6lucCL8NRz1w", "provider": "gemini", "access_policy": readback}}))
         return 0
     if url and ".sprites.app" in url:
-        print(os.environ.get("FAKE_ANON", "401"), end="")
+        if "accept: application/json" in headers:
+            code, location, body = os.environ.get("FAKE_ANON", "401"), "", '{"error":"unauthorized"}'
+        else:
+            code = os.environ.get("FAKE_ANON_PLAIN", "302")
+            location = os.environ.get("FAKE_ANON_LOCATION", "https://sprites.dev/auth/sprite?return_url=" + url)
+            body = os.environ.get("FAKE_ANON_BODY", '<html><a href="https://sprites.dev/auth/sprite">Sign in</a></html>')
+        if out_file and out_file != "/dev/null":
+            Path(out_file).write_text(body)
+        print(wfmt.replace("%{http_code}", code).replace("%{redirect_url}", location if code.startswith("3") else ""),
+              end="")
         return 0
     print("000", end="")
     return 7

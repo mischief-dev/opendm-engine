@@ -125,7 +125,7 @@ class TestGatewayDrill(unittest.TestCase):
                          "policy: exact-path block: GET /v1beta/models (on both lists) is refused",
                          "policy: block-wins: generateContent passes again",
                          "kill on: /healthz 503 inside the Sprite", "kill on: srd-web children gone", "kill on: audit records it",
-                         "url-auth sprite: an anonymous request gets 401 or 403",
+                         "url-auth sprite: an anonymous request gets 401 or 403 (JSON) and a 302 to the sprites.dev login (plain)",
                          "connector: full PUT of the kill policy, read back and diffed",
                          "connector: the model gateway answers 403 from inside the Sprite",
                          "restore: full PUT of the live policy, read back and diffed",
@@ -133,6 +133,10 @@ class TestGatewayDrill(unittest.TestCase):
                          "restore: kill off, /healthz 200 within 2 s", "restore: kill file gone"):
                 self.assertIn(f"PASS {name}", out)
             self.assertEqual(out.count("POLICY MATCHES"), 4, "block-wins PUT, back to live, kill PUT, restore")
+            # #211: both anonymous paths were asked: plain (302 to sprites.dev) and JSON (401).
+            anon = [line for line in log.read_text().splitlines() if ".sprites.app" in line]
+            self.assertTrue(any("Accept: application/json" in line for line in anon), anon)
+            self.assertTrue(any("Accept:" not in line and "%{redirect_url}" in line for line in anon), anon)
             st = self._state(env)
             self.assertEqual(st["policy"], LIVE_POLICY, "the connector ends on the reviewed live policy")
             self.assertFalse(st["killed"], "the app kill is undone")
@@ -209,11 +213,26 @@ class TestGatewayDrill(unittest.TestCase):
             self.assertEqual(self._state(env)["policy"], LIVE_POLICY, "the trap restored the live policy")
 
     def test_missing_or_wrong_answers_never_count_as_a_pass(self) -> None:
+        ANON_FAIL = "FAIL url-auth sprite: an anonymous request gets 401 or 403 (JSON) and a 302 to the sprites.dev login (plain)"
         cases = {
             "children exec fails": ({"FAKE_CHILDREN": ""}, "FAIL kill on: srd-web children gone"),
             "children still alive": ({"FAKE_CHILDREN": "alive"}, "FAIL kill on: srd-web children gone"),
-            "anonymous 500": ({"FAKE_ANON": "500"}, "FAIL url-auth sprite: an anonymous request gets 401 or 403"),
-            "anonymous 200": ({"FAKE_ANON": "200"}, "FAIL url-auth sprite: an anonymous request gets 401 or 403"),
+            "anonymous JSON 500": ({"FAKE_ANON": "500"}, ANON_FAIL),
+            "anonymous JSON 200": ({"FAKE_ANON": "200"}, ANON_FAIL),
+            # #211: the JSON path must be 401/403; a redirect there isn't a refusal.
+            "anonymous JSON 302": ({"FAKE_ANON": "302"}, ANON_FAIL),
+            # #211: the plain path must be a 302 to exactly the sprites.dev auth host, with no app content.
+            "plain 200": ({"FAKE_ANON_PLAIN": "200"}, ANON_FAIL),
+            "plain 401, no redirect": ({"FAKE_ANON_PLAIN": "401"}, ANON_FAIL),
+            "plain 301 to sprites.dev": ({"FAKE_ANON_PLAIN": "301"}, ANON_FAIL),
+            "plain 302 to the app host": ({"FAKE_ANON_LOCATION": "https://srd-playtest-live-abc123.sprites.app/auth/sprite"}, ANON_FAIL),
+            "plain 302, relative": ({"FAKE_ANON_LOCATION": "/auth/sprite"}, ANON_FAIL),
+            "plain 302 to an attacker host": ({"FAKE_ANON_LOCATION": "https://sprites.dev.evil.example/auth/sprite"}, ANON_FAIL),
+            "plain 302 to a lookalike": ({"FAKE_ANON_LOCATION": "https://evil.example/auth/sprite?u=https://sprites.dev/auth/sprite"}, ANON_FAIL),
+            "plain 302 with userinfo": ({"FAKE_ANON_LOCATION": "https://sprites.dev@evil.example/auth/sprite"}, ANON_FAIL),
+            "plain 302 to sprites.dev outside /auth/": ({"FAKE_ANON_LOCATION": "https://sprites.dev/login"}, ANON_FAIL),
+            "plain 302 over http": ({"FAKE_ANON_LOCATION": "http://sprites.dev/auth/sprite"}, ANON_FAIL),
+            "plain 302 with app content": ({"FAKE_ANON_BODY": '{"ok": true}'}, ANON_FAIL),
             "provider 500": ({"FAKE_MODEL": "500"}, "FAIL policy: generateContent passes the connector"),
         }
         for label, (knobs, want) in cases.items():
