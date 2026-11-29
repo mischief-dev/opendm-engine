@@ -12,6 +12,7 @@ import hashlib
 import http.client
 import random
 import re
+import time
 import unittest
 
 from srd2024.gateway.httputil import MAX_COOKIE_HEADER, SESSION_COOKIE, session_secret_from_cookie_header
@@ -173,12 +174,20 @@ class TestAccessLog(GatewayCase):
         self.req("GET", "/healthz")
         self.assertEqual(self.lines, [], "/i/ and /healthz aren't access-logged")
 
-        self.req("GET", "/")
-        self.req("GET", "/", cookie=GOOD)
-        self.req("GET", "/", headers={"Cookie": f"{SPRITES_COOKIE}; {SESSION_COOKIE}={secret}"})
-        self.req("GET", "/echo", cookie=secret)
-        self.req("GET", "/gw/feedback/pending", cookie=secret)
-        self.req("GET", "/gw/nope", cookie=secret)
+        def logged(*args: object, **kw: object) -> None:
+            # Each line is written after its response, so wait for it before the next request (keeps order).
+            n = len(self.lines)
+            self.req(*args, **kw)  # type: ignore[arg-type]
+            deadline = time.monotonic() + 5
+            while len(self.lines) == n and time.monotonic() < deadline:
+                time.sleep(0.005)
+
+        logged("GET", "/")
+        logged("GET", "/", cookie=GOOD)
+        logged("GET", "/", headers={"Cookie": f"{SPRITES_COOKIE}; {SESSION_COOKIE}={secret}"})
+        logged("GET", "/echo", cookie=secret)
+        logged("GET", "/gw/feedback/pending", cookie=secret)
+        logged("GET", "/gw/nope", cookie=secret)
         self.assertEqual(self.lines, [
             "srd-gateway access: route=root status=401 session_cookie=n valid=n",
             "srd-gateway access: route=root status=401 session_cookie=y valid=n",
