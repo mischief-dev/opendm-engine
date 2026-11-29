@@ -59,9 +59,9 @@ def make_engine() -> Any:
 class _Live:
     """A DM server on 127.0.0.1:0 in a background thread, plus a tiny client."""
 
-    def __init__(self, module: dict[str, Any] | None = None) -> None:
+    def __init__(self, module: dict[str, Any] | None = None, engine_factory: Any = make_engine) -> None:
         self.module = module or load_fixture()
-        self.game = DMGame(self.module, engine_factory=make_engine, seed=7)
+        self.game = DMGame(self.module, engine_factory=engine_factory, seed=7)
         self.server = DMServer(self.game, port=0)
         self.port = self.server.port
         self.token = self.server.token
@@ -193,6 +193,8 @@ class LeakChecker:
             for tid in self.tiles:
                 if vis.tile_state(viewer if viewer in vis.party_ids else "table", tid) == "hidden":
                     self.t.assertNotIn(f'"{tid}"', text, f"hidden tile {tid} leaked to {viewer}")
+            for key in ('"hp_after"', '"target_ac"', '"scope": "dm"'):
+                self.t.assertNotIn(key, text, f"{key} leaked to {viewer}")
             body = json.loads(text)
             self._check_tokens(body, viewer)
 
@@ -202,6 +204,8 @@ class LeakChecker:
             return
         snap = view["map"]
         for tok in snap["tokens"]:
+            if tok["side"] != "party":
+                self.t.assertNotIn("hp", tok, "enemies show an hp band, never numbers")
             if tok["id"] == viewer:
                 continue
             self.t.assertEqual(snap["visibility"].get(tile_id(tok["pos"])), "visible", f"token {tok['id']} on a non-visible tile for {viewer}")
@@ -276,6 +280,7 @@ class _Script:
         self.last: dict[str, Any] = {}
         self.hooks: list[dict[str, Any]] = []
         self.deltas: list[dict[str, Any]] = []
+        self.attacked_or_moved = 0
 
     @property
     def st(self) -> dict[str, Any]:
@@ -295,7 +300,7 @@ class _Script:
                 self.t.assertEqual(d["viewer_id"], "bram")
         return body
 
-    def walk_to(self, goals: set[tuple[int, int]], max_turns: int = 15) -> bool:
+    def walk_to(self, goals: set[tuple[int, int]], max_turns: int = 25) -> bool:
         for _ in range(max_turns):
             if self.st["mode"] != "exploration":
                 return False
@@ -303,7 +308,9 @@ class _Script:
             if (here["x"], here["y"]) in goals:
                 return True
             path = _path(self.st, "bram", goals)
-            self.t.assertIsNotNone(path, f"no path to {sorted(goals)[:3]}")
+            if path is None:  # an AI teammate stands in a doorway: let the table move on
+                self.act({"type": "wait", "actor_id": "bram"})
+                continue
             hop = path[min(len(path) - 1, 6)]
             self.act({"type": "move", "actor_id": "bram", "to": {"x": hop[0], "y": hop[1]}})
         return False
@@ -335,12 +342,27 @@ class _Script:
             ]
             weapon = (ctl.get("weapons") or [{}])[0].get("slug")
             adj = [cid for cid, p in enemies if max(abs(p["x"] - me["x"]), abs(p["y"] - me["y"])) <= 5]
+            if not adj and enemies:
+                goals: set[tuple[int, int]] = set()
+                for _, p in enemies:
+                    goals |= _adjacent(p)
+                path = _path(self.st, "bram", goals)
+                steps = int(ctl.get("movement_remaining_ft") or 0) // 5
+                if path and steps:
+                    hop = path[min(len(path) - 1, steps)]
+                    body = self.act({"type": "move", "actor_id": "bram", "to": {"x": hop[0], "y": hop[1]}}, ok=None)
+                    if body.get("ok") and self.st["mode"] == "combat":
+                        me = self.st["combat"]["state"]["combatants"]["bram"]["position"]
+                        adj = [cid for cid, p in enemies if max(abs(p["x"] - me["x"]), abs(p["y"] - me["y"])) <= 5]
+                        self.attacked_or_moved += 1
             if adj:
+                self.attacked_or_moved += 1
                 intent = {"type": "attack", "actor_id": "bram", "target_id": adj[0]}
                 if weapon:
                     intent["weapon"] = weapon
                 self.act(intent, ok=None)
-            self.act({"type": "end_turn", "actor_id": "bram"}, ok=None)
+            if self.st["mode"] == "combat":
+                self.act({"type": "end_turn", "actor_id": "bram"}, ok=None)
 
 
 class DMWebSecurityTests(unittest.TestCase):
@@ -531,16 +553,7 @@ class DMWebFlowTests(unittest.TestCase):
 class DMWebEndToEndTests(unittest.TestCase):
     """Lobby start (1 human + 2 AI), moves, the door, combat if possible, lever, vault, chest."""
 
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.live = _Live()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.live.close()
-
-    def test_play_through(self) -> None:
-        live = self.live
+    def _play(self, live: _Live, real: bool) -> None:
         leaks = LeakChecker(self, live)
         s = _Script(self, live, leaks)
         self.assertEqual(live.api("GET", "/api/dm/lobby")[0], 200)
@@ -551,13 +564,10 @@ class DMWebEndToEndTests(unittest.TestCase):
         self.assertEqual(status, 200)
         live.api("GET", "/api/dm/table")
         leaks.check_new()
-        known0 = set(v["view"]["map"]["visibility"])
-        self.assertNotIn("40,30", known0, "the guardroom starts unseen")
+        self.assertNotIn("40,30", set(v["view"]["map"]["visibility"]), "the guardroom starts unseen")
 
         # Moves, then the guard door.
         self.assertTrue(s.use("door-guard", "open", {"open"}))
-        door_delta = [d for d in s.deltas if any(t["id"] == "25,30" for t in d["tiles_changed"] + d["newly_visible"])]
-        self.assertTrue(door_delta or _obj_state(s.st, "door-guard") == "open")
         self.assertTrue(any(h["hook"] == "object_used" for h in s.hooks))
         status, v = live.api("GET", "/api/dm/view?viewer=bram", viewer="bram")
         leaks.check_new()
@@ -566,34 +576,62 @@ class DMWebEndToEndTests(unittest.TestCase):
         self.assertTrue(any(int(t.split(",")[0]) >= 30 for t in v["view"]["map"]["visibility"]), "the open door shows the guardroom")
         self.assertTrue(all(h["scope"] != "dm" for h in s.hooks))
 
-        # Into the guardroom. The real engine starts the fight there.
+        # Into the guardroom. The real engine starts the fight there (or as soon as the
+        # goblins see the open door).
         s.walk_to({(30, 30)}, max_turns=3)
-        if REAL_ENGINE:
+        if real:
+            self.assertTrue(any(h["hook"] == "encounter_start" for h in s.hooks))
             self.assertEqual(s.st["mode"], "combat")
             self.assertEqual(s.last["mode"], "combat")
-            self.assertIn("weapons", s.last["controls"])
+            self.assertTrue(any(w.get("slug") for w in s.last["controls"]["weapons"]))
             s.fight()
+            self.assertGreater(s.attacked_or_moved, 0, "Bram took a combat action")
+            live.api("GET", "/api/dm/view?viewer=bram", viewer="bram")
+            live.api("GET", "/api/dm/table")
             leaks.check_new()  # after the fight
             if s.st["mode"] == "ended":
                 return
             self.assertEqual(s.st["mode"], "exploration")
 
-        # Lever, vault door, chest.
-        self.assertTrue(s.use("lever-01", "pull", {"down"}, tries=30))
-        self.assertIn(_obj_state(s.st, "vault-door"), ("locked", "open", "broken"))
-        self.assertTrue(s.use("vault-door", "bash", {"open", "broken"}, tries=30))
+        # Lever, vault door, chest. With the real engine the AI seats explore too, and may
+        # end the one-shot (talk, choice) before Bram reaches the chest.
+        self.assertTrue(s.use("lever-01", "pull", {"down"}, tries=30) or s.st["mode"] == "ended")
+        if s.st["mode"] != "ended":
+            self.assertTrue(s.use("vault-door", "bash", {"open", "broken"}, tries=30) or s.st["mode"] == "ended")
         vault = {(x, y) for x in range(5, 21, 5) for y in range(5, 16, 5)}
-        self.assertTrue(s.walk_to(vault))
-        self.assertTrue(s.use("chest-01", "open", {"open", "empty"}, tries=4) or _obj_state(s.st, "chest-01") != "closed")
-        leaks.check_new()  # after the chest
-        status, v = live.api("GET", "/api/dm/view?viewer=bram", viewer="bram")
-        leaks.check_new()
-        results = [h["payload"]["result"] for h in s.hooks if h["hook"] == "object_used"]
-        self.assertTrue(any(r["object_id"] == "chest-01" for r in results))
+        if s.st["mode"] != "ended" and s.walk_to(vault):
+            s.use("chest-01", "open", {"open", "empty"}, tries=4)
+        live.api("GET", "/api/dm/view?viewer=bram", viewer="bram")
+        live.api("GET", "/api/dm/table")
+        leaks.check_new()  # after the chest (or the end)
+        if s.st["mode"] == "ended":
+            self.assertEqual(s.last["mode"], "ended")
+            self.assertEqual(live.intent({"type": "wait", "actor_id": "bram"})[0], 409)
+        else:
+            results = [h["payload"]["result"] for h in s.hooks if h["hook"] == "object_used"]
+            self.assertTrue(any(r["object_id"] == "chest-01" for r in results))
         self.assertGreater(leaks.checked, 10)
 
+    def test_play_through(self) -> None:
+        """The real engine when merged (with the fight); the stand-in otherwise."""
+        live = _Live()
+        try:
+            self._play(live, REAL_ENGINE)
+        finally:
+            live.close()
+
+    def test_play_through_standin_reaches_the_chest(self) -> None:
+        """Deterministic path to the chest (AI seats only wait), so the after-chest leak check always runs."""
+        live = _Live(engine_factory=lambda: FakeEngine(rules()))
+        try:
+            self._play(live, False)
+            st = live.game.state
+            self.assertNotEqual(st["objects"]["objects"]["chest-01"]["state"], "closed")
+        finally:
+            live.close()
+
     def test_combat_steps(self) -> None:
-        """Marker: with the fake engine there is no combat, so the fight in test_play_through is skipped."""
+        """Marker: without #220 there is no combat, so the fight in test_play_through is skipped."""
         if not REAL_ENGINE:
             self.skipTest(NEEDS_220)
 

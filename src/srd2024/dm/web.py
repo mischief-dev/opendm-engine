@@ -101,7 +101,7 @@ _EVENT_DATA: dict[str, tuple[str, ...]] = {
     "object_result": (),
     "session_started": (),
 }
-_COMBAT_EVENT_FIELDS = ("target_id", "hit", "crit", "damage", "damage_total", "total", "outcome", "attack_total")
+_COMBAT_EVENT_FIELDS = ("target_id", "hit", "crit", "total", "total_damage", "outcome")  # never hp_after or target_ac
 _ID_FIELDS = {"target_id"}
 
 
