@@ -525,6 +525,12 @@ def build_parser() -> argparse.ArgumentParser:
     k = sub.add_parser("kill", help="Kill switch: 'on' makes every route 503 and stops all children.")
     k.add_argument("state", choices=["on", "off"])
     sub.add_parser("status", help="Testers, tokens and today's spend.")
+    c = sub.add_parser("calibrate", help="Run real LLM-seat matches through the broker; report tokens and USD per run. "
+                                         "Spends real budget (counts toward the global daily cap).")
+    c.add_argument("--runs", type=int, default=3, help="Number of runs, 1-10 (default 3).")
+    c.add_argument("--scenario", default="goblin-ambush", help="Built-in scenario the LLM party plays.")
+    c.add_argument("--seed", type=int, default=1)
+    c.add_argument("--max-tokens", type=int, default=None, help="Per-call output cap (<= provider.max_tokens).")
     return p
 
 
@@ -544,6 +550,23 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             gw.shutdown()
         return 0
+    if args.cmd == "calibrate":
+        from .calibrate import calibrate
+
+        if args.max_tokens is not None and not 16 <= args.max_tokens <= config.provider.max_tokens:
+            print(f"--max-tokens must be 16..{config.provider.max_tokens}", file=sys.stderr)
+            return 2
+        gw = Gateway(config, bind="127.0.0.1", port=0)
+        gw.start()
+        try:
+            report = calibrate(gw, runs=args.runs, scenario=args.scenario, seed=args.seed, max_tokens=args.max_tokens)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        finally:
+            gw.shutdown()
+        print(json.dumps(report, indent=2))
+        return 0 if report["summary"]["completed_runs"] == args.runs else 1
     config.data_dir.mkdir(parents=True, exist_ok=True)
     store = Store(config.data_dir / "gateway.sqlite3")
     audit = AuditLog(config.data_dir / "audit.jsonl", clock=time.time)
