@@ -13,6 +13,7 @@ import {
   REACTION_POLICY_LABELS,
   STANDARD_ARRAY,
   XP_TABLE_2024,
+  abilityScoreDisplay,
   addPartyMember,
   addPcWeapon,
   adjustPointBuyScore,
@@ -35,6 +36,7 @@ import {
   isValidMaxRounds,
   monsterQueryString,
   pcClassOptions,
+  pointBuyBudgetLabel,
   pointBuySpent,
   removePartyMember,
   removePcWeapon,
@@ -570,6 +572,64 @@ test("builder dungeon-default and per-room max_rounds validate, emit, and hydrat
   assert.equal(hydrated.state.rooms[0].max_rounds, 30);
   assert.equal(hydrated.state.rooms[1].max_rounds, null);
   assert.equal(hydrated.state.rooms[2].max_rounds, null);
+});
+
+test("PC drawer ability score display distinguishes base vs final, labels point budget clearly, and disables + at 0 left (#157)", () => {
+  // 27/27 spent (0 left): STR 15 (+2 bg, +2 L4 ASI -> 19), CON 14 (+1 bg -> 15), DEX 14 (no bonus -> 14), INT 8.
+  const spec = {
+    level: 5,
+    ability_method: "point_buy",
+    base_abilities: { str: 15, dex: 14, con: 14, int: 8, wis: 12, cha: 8 },
+    background_asi: { str: 2, con: 1 },
+    asi_choices: [{ level: 4, type: "asi", increases: { str: 2 } }],
+  };
+  const pbFull = pointBuySpent(spec.base_abilities);
+  assert.equal(pbFull.spent, 27);
+  assert.equal(pbFull.remaining, 0);
+  assert.equal(pointBuyBudgetLabel(pbFull), "27/27 spent · 0 left");
+
+  const strCell = abilityScoreDisplay(spec, "str", pbFull);
+  assert.equal(strCell.base, 15);
+  assert.equal(strCell.bgBonus, 2);
+  assert.equal(strCell.asiBonus, 2);
+  assert.equal(strCell.finalScore, 19);
+  assert.equal(strCell.headerText, "STR (+4)");
+  assert.equal(strCell.summaryText, "Base 15 → 19");
+  assert.equal(strCell.canIncrease, false);
+  assert.equal(strCell.canDecrease, true);
+
+  // At L1, L4 ASI is not yet active -> Base 15 -> 17 (background +2 only).
+  const strL1 = abilityScoreDisplay({ ...spec, level: 1 }, "str", pbFull);
+  assert.equal(strL1.finalScore, 17);
+  assert.equal(strL1.headerText, "STR (+2)");
+  assert.equal(strL1.summaryText, "Base 15 → 17");
+
+  // No bonus -> clearly labeled as Base without arrow.
+  const dexCell = abilityScoreDisplay(spec, "dex", pbFull);
+  assert.equal(dexCell.headerText, "DEX");
+  assert.equal(dexCell.summaryText, "Base 14");
+  assert.equal(dexCell.canIncrease, false);
+
+  // At 0 points left, + is disabled for EVERY ability (even base 8).
+  for (const ab of ["str", "dex", "con", "int", "wis", "cha"]) {
+    assert.equal(abilityScoreDisplay(spec, ab, pbFull).canIncrease, false, `${ab} + must be disabled at 0 left`);
+  }
+  assert.equal(abilityScoreDisplay(spec, "int", pbFull).canDecrease, false, "base 8 - must be disabled");
+
+  // With 1 point left (26/27 spent): 12->13 (costs 1) is enabled, while 14->15 (costs 2) stays disabled.
+  const oneLeftSpec = { ...spec, base_abilities: { ...spec.base_abilities, wis: 11 } };
+  const pbOne = pointBuySpent(oneLeftSpec.base_abilities);
+  assert.equal(pbOne.remaining, 1);
+  assert.equal(pointBuyBudgetLabel(pbOne), "26/27 spent · 1 left");
+  assert.equal(abilityScoreDisplay(oneLeftSpec, "wis", pbOne).canIncrease, true);
+  assert.equal(abilityScoreDisplay(oneLeftSpec, "int", pbOne).canIncrease, true);
+  assert.equal(abilityScoreDisplay(oneLeftSpec, "dex", pbOne).canIncrease, false);
+
+  // Layout CSS guards: single-row non-wrapping stepper and bounded select width so Shield never overlaps Armor.
+  const css = readFileSync(new URL("../tabletop/tabletop.css", import.meta.url), "utf8");
+  assert.match(css, /\.bld-ab-step\{[^}]*flex-wrap:nowrap/);
+  assert.match(css, /\.bld-armor-row\{[^}]*flex-wrap:wrap/);
+  assert.match(css, /\.bld-field \.bld-select[^{]*\{[^}]*width:100%/);
 });
 
 test("builder modules obey strict ADR 0001 CSP and stay off the Pages allowlist", () => {

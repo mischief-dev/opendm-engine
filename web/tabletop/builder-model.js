@@ -684,6 +684,62 @@ export function pointBuySpent(abilities) {
   return { ok: validRange && spent <= POINT_BUY_BUDGET, spent, remaining: POINT_BUY_BUDGET - spent };
 }
 
+/**
+ * Unambiguous point-buy budget label showing spent and remaining points (#157).
+ */
+export function pointBuyBudgetLabel(pbInfo) {
+  const spent = Number(pbInfo?.spent ?? 0);
+  const remaining = Number(pbInfo?.remaining ?? POINT_BUY_BUDGET - spent);
+  if (remaining < 0) {
+    return `${spent}/${POINT_BUY_BUDGET} spent (over by ${-remaining})`;
+  }
+  return `${spent}/${POINT_BUY_BUDGET} spent · ${remaining} left`;
+}
+
+/**
+ * Pure display model for one ability cell in the PC Customize drawer (#157):
+ * distinguishes base vs final score (including background ASI and level ASI increases)
+ * and computes exact point-buy `-`/`+` enabled states.
+ */
+export function abilityScoreDisplay(spec, abilityKey, pbInfo = null) {
+  const ab = String(abilityKey || "").toLowerCase();
+  const base = Number(spec?.base_abilities?.[ab] ?? 10);
+  const bgBonus = Number(spec?.background_asi?.[ab] || 0);
+  const level = Math.max(1, Number(spec?.level) || 1);
+  let asiBonus = 0;
+  for (const choice of Array.isArray(spec?.asi_choices) ? spec.asi_choices : []) {
+    if (!choice || choice.type !== "asi") continue;
+    if (Number(choice.level) > level) continue;
+    const inc = Number(choice.increases && choice.increases[ab]);
+    if (Number.isFinite(inc) && inc > 0) asiBonus += inc;
+  }
+  const totalBonus = bgBonus + asiBonus;
+  const finalScore = Math.min(20, base + totalBonus);
+  const pb = pbInfo || pointBuySpent(spec?.base_abilities);
+  const nextCost =
+    base >= 8 && base < 15 && base in POINT_BUY_COSTS && base + 1 in POINT_BUY_COSTS
+      ? POINT_BUY_COSTS[base + 1] - POINT_BUY_COSTS[base]
+      : Infinity;
+  const canDecrease = base > 8;
+  const canIncrease = base < 15 && pb.remaining >= nextCost;
+  const label = ab.toUpperCase();
+  const headerText = totalBonus > 0 ? `${label} (+${totalBonus})` : label;
+  const summaryText = totalBonus > 0 ? `Base ${base} → ${finalScore}` : `Base ${base}`;
+  return {
+    ability: ab,
+    label,
+    base,
+    bgBonus,
+    asiBonus,
+    totalBonus,
+    finalScore,
+    headerText,
+    summaryText,
+    canDecrease,
+    canIncrease,
+  };
+}
+
 /** True when `classInfo` is proficient with the given armor category ("light"|"medium"|"heavy"). */
 export function isClassProficientWithArmor(classInfo, armorCategory) {
   const profs = Array.isArray(classInfo?.proficiencies) ? classInfo.proficiencies : [];
