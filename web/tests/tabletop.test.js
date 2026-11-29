@@ -10,14 +10,17 @@ import {
   finishActions,
   groupMenu,
   isReplayHash,
+  isSingleSeat,
   itemTargetsId,
   itemsTargeting,
   logKind,
   menuBody,
   moveBodyFromInput,
   newLines,
+  RECENT_FEED_DEFAULT_LIMIT,
   reachableSquares,
   readToken,
+  recentActionsSinceLastTurn,
   reconcilePickedTarget,
   resolveClickNote,
   squareAt,
@@ -511,4 +514,130 @@ test("reconcilePickedTarget persists across actions and turns and clears on defe
     const nonCombat = state({ status: stName, decision: null, menu: [] });
     assert.deepEqual(reconcilePickedTarget("goblin-1", nonCombat), { id: null, reason: null }, stName);
   }
+});
+
+test("recentActionsSinceLastTurn surfaces other seats' actions newest-first for single-seat play (#168)", () => {
+  assert.equal(isSingleSeat("pc-bram"), true);
+  assert.equal(isSingleSeat("party"), false);
+  assert.equal(isSingleSeat("dm"), false);
+  assert.equal(isSingleSeat(""), false);
+  assert.equal(isSingleSeat(null), false);
+
+  const lines = [
+    { seq: 1, text: "=== 5e 2024 (SRD 5.2) Interactive Play: Goblin Ambush (seed 42) ===" },
+    { seq: 2, text: "--- Round 1 | Goblin Scout A (ai) ---" },
+    { seq: 3, text: "  * Goblin Scout A moved to (15, 0)." },
+    { seq: 4, text: "  * Goblin Scout A hit Talia Spark for 5 piercing damage." },
+    { seq: 5, text: "--- Round 1 | Talia Spark (ai) ---" },
+    { seq: 6, text: '  [Talia Spark says]: "Watch the flank!"' },
+    { seq: 7, text: "  * Talia Spark cast Fire Bolt at Goblin Scout A (hit for 7 fire)." },
+  ];
+
+  // 1. Live while AI seats act before human's first turn (newest-first).
+  const liveBeforeTurn = recentActionsSinceLastTurn(lines, {
+    seat: "pc-bram",
+    activeActorName: "Bram Ironhand",
+  });
+  assert.equal(liveBeforeTurn.singleSeat, true);
+  assert.equal(liveBeforeTurn.total, 4);
+  assert.equal(liveBeforeTurn.hiddenCount, 0);
+  assert.deepEqual(
+    liveBeforeTurn.visible.map((x) => `${x.round}:${x.actorName}:${x.kind}`),
+    [
+      "1:Talia Spark:hook",
+      "1:Talia Spark:talk",
+      "1:Goblin Scout A:hook",
+      "1:Goblin Scout A:hook",
+    ],
+  );
+  assert.equal(liveBeforeTurn.visible[0].text, "Talia Spark cast Fire Bolt at Goblin Scout A (hit for 7 fire).");
+
+  // 2. When human's turn starts and human acts, feed stays stable showing the other seats' prior actions (not human's own).
+  const duringHumanTurn = [
+    ...lines,
+    { seq: 8, text: "--- Round 1 | Bram Ironhand (human) ---" },
+    { seq: 9, text: "  * Bram Ironhand moved to (10, 0)." },
+    { seq: 10, text: "  * Bram Ironhand hit Goblin Scout A for 9 slashing damage." },
+  ];
+  const steady = recentActionsSinceLastTurn(duringHumanTurn, {
+    seat: "pc-bram",
+    activeActorName: "Bram Ironhand",
+  });
+  assert.equal(steady.total, 4);
+  assert.ok(steady.items.every((x) => x.actorName !== "Bram Ironhand"));
+  assert.equal(steady.visible[0].text, "Talia Spark cast Fire Bolt at Goblin Scout A (hit for 7 fire).");
+
+  // 3. After human ends turn, other seats' new turns replace the window and collapse at RECENT_FEED_DEFAULT_LIMIT (4).
+  const afterHumanTurn = [
+    ...duringHumanTurn,
+    { seq: 11, text: "--- Round 1 | Goblin Scout B (ai) ---" },
+    { seq: 12, text: "  * Goblin Scout B moved to (20, 10)." },
+    { seq: 13, text: "  * Goblin Scout B missed Bram Ironhand." },
+    { seq: 14, text: "--- Round 2 | Goblin Scout A (ai) ---" },
+    { seq: 15, text: "  * Goblin Scout A disengaged." },
+    { seq: 16, text: "  * Goblin Scout A moved to (25, 0)." },
+    { seq: 17, text: "--- Round 2 | Talia Spark (ai) ---" },
+    { seq: 18, text: "  * Talia Spark cast Magic Missile on Goblin Scout A (10 force)." },
+    { seq: 19, text: "--- Round 2 | Bram Ironhand (human) ---" },
+  ];
+  const collapsed = recentActionsSinceLastTurn(afterHumanTurn, {
+    seat: "pc-bram",
+    activeActorName: "Bram Ironhand",
+    expanded: false,
+  });
+  assert.equal(collapsed.total, 5);
+  assert.equal(collapsed.visible.length, RECENT_FEED_DEFAULT_LIMIT);
+  assert.equal(collapsed.hiddenCount, 1);
+  assert.equal(collapsed.visible[0].text, "Talia Spark cast Magic Missile on Goblin Scout A (10 force).");
+  assert.equal(collapsed.visible[0].round, 2);
+
+  const expanded = recentActionsSinceLastTurn(afterHumanTurn, {
+    seat: "pc-bram",
+    activeActorName: "Bram Ironhand",
+    expanded: true,
+  });
+  assert.equal(expanded.visible.length, 5);
+  assert.equal(expanded.hiddenCount, 0);
+  assert.equal(expanded.visible[4].text, "Goblin Scout B moved to (20, 10).");
+
+  // 4. Dungeon room transition banner resets the feed cleanly.
+  const nextRoom = [
+    ...afterHumanTurn,
+    { seq: 20, text: "=== Room Cleared: Gatehouse -> Next: Barracks ===" },
+    { seq: 21, text: "--- Round 1 | Hobgoblin Captain (ai) ---" },
+    { seq: 22, text: "  * Hobgoblin Captain raised its shield." },
+  ];
+  const roomFeed = recentActionsSinceLastTurn(nextRoom, {
+    seat: "pc-bram",
+    activeActorName: "Bram Ironhand",
+  });
+  assert.equal(roomFeed.total, 1);
+  assert.equal(roomFeed.visible[0].actorName, "Hobgoblin Captain");
+
+  // 5. Fallback to view.recent_events when no turn headers exist yet (newest-first).
+  const fallback = recentActionsSinceLastTurn([], {
+    seat: "pc-bram",
+    activeActorName: "Bram Ironhand",
+    fallbackEvents: ["First event", "Second event"],
+  });
+  assert.deepEqual(fallback.visible.map((x) => x.text), ["Second event", "First event"]);
+
+  // 6. Multi-seat party mode excludes all human turns and surfaces only non-human actions since last human turn.
+  const partyLines = [
+    { seq: 1, text: "--- Round 1 | Bram Ironhand (human) ---" },
+    { seq: 2, text: "  * Bram Ironhand swung." },
+    { seq: 3, text: "--- Round 1 | Goblin Scout A (ai) ---" },
+    { seq: 4, text: "  * Goblin Scout A shot Talia Spark." },
+    { seq: 5, text: "--- Round 1 | Talia Spark (human) ---" },
+  ];
+  const partyFeed = recentActionsSinceLastTurn(partyLines, {
+    seat: "party",
+    activeActorName: "Talia Spark",
+  });
+  assert.equal(partyFeed.singleSeat, false);
+  assert.deepEqual(partyFeed.visible.map((x) => x.text), ["Goblin Scout A shot Talia Spark."]);
+
+  // 7. Above-the-fold placement guard: recentBox sits in the right status panel right below `me` and above `roster`.
+  const tabletopSrc = readFileSync(new URL("../tabletop/tabletop.js", import.meta.url), "utf8");
+  assert.match(tabletopSrc, /const right = el\("div", \{ class: "rp-right" \}, \[\s*el\("h2", \{ class: "sec-h", text: "Status" \}\),\s*me,\s*recentBox,\s*roster,/);
 });
