@@ -345,7 +345,8 @@ The AI DM work (#219) adds a non-combat layer around the combat engine in `src/s
   - Exploration event types: `session_started`, `moved`, `talked`, `object_result`, `scouted`, `choice_made`, `retreated`, `waited`, `mode_changed`, `dm_hook`.
   - Hooks carry ids only. Story, secret and resolution text stay in the module.
   - `object_used` at party scope carries `contracts.player_object_result` (no DC, object HP or linked effects). A DM-scope copy adds `result_dm`. A linked object's change reaches a player only through that viewer's own VisibilityDelta.
-  - The engine never emits `choice_prompt`. The DM layer sends it with `emit_dm_hook`; it must name a module choice with exactly its options (`choice_prompt_emit(module, choice_id)` builds one). That opens the choice and fires `fallback: {trigger: "choice"}` secrets.
+  - `emit_dm_hook` accepts only `contracts.hook_fact_keys(hook)` with typed values. `arc_stage_changed` needs the module `arc_id`, module stage ids (`from_stage` may be absent or null) and a slug `reason` (`[a-z0-9_-]`, at most 64). Payloads carrying module secret, story or hook text are refused. A refusal says "The DM hook was refused." with the reason in `dm_error`.
+  - The engine never emits `choice_prompt`. The DM layer sends it with `emit_dm_hook`; it must name a module choice with exactly its prompt and options (`choice_prompt_emit(module, choice_id)` builds one). That opens the choice and fires `fallback: {trigger: "choice"}` secrets.
   - Secret fallbacks reveal a not-yet-revealed secret to the party with `source: "scene"`: `enter_room` when a party member is in that room, `choice` when its prompt is accepted. They never fire twice.
 - **AI seats:** in `srd2024.dm.ai_players`. Only `policy: "heuristic"` runs; `"llm"` is refused.
   - Exploration choices read only the seat's PlayerView. Combat uses the arena heuristic driver.

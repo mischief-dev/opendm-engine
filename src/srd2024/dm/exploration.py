@@ -42,6 +42,7 @@ import copy
 import hashlib
 import heapq
 import json
+import re
 from typing import Any
 
 from srd2024.arena.dungeon import build_room_scenario, extract_party_carryover, init_party_carryover
@@ -54,7 +55,7 @@ from srd2024.engine.store import RulesStore, strip_prefix
 
 from . import ai_players
 from . import objects as _objects
-from .contracts import EXPLORATION_MOVE_FT, HOOK_TYPES, TALK_TEXT_MAX, player_object_result, tile_id
+from .contracts import EXPLORATION_MOVE_FT, HOOK_TYPES, TALK_TEXT_MAX, hook_fact_keys, player_object_result, tile_id
 from .module import engine_terrain, room_cells, room_of, validate_module
 from .visibility import VisibilityService
 
@@ -1032,6 +1033,44 @@ def step_exploration(state: dict[str, Any], intent: dict[str, Any], rules: Rules
         return _result("invalid_intent", f"engine_error: {type(exc).__name__}", state, None)
 
 
+DM_HOOK_REFUSED = "The DM hook was refused."
+_SLUG_RE = re.compile(r"[a-z0-9_-]{1,64}")
+_TEXT_WINDOW = 12
+
+
+def _module_texts(module: dict[str, Any]) -> list[str]:
+    """DM-only module text: secrets, story fields, the hook and resolution text."""
+    out = [module.get("hook")]
+    out += [x.get("text") for x in module.get("secrets") or []]
+    out += [x.get("text") for x in module.get("resolutions") or []]
+    for key in ("rooms", "cast", "items"):
+        out += [x.get("story") for x in module.get(key) or []]
+    for o in module.get("objects") or []:
+        out += list((o.get("story") or {}).values())
+    return [t.lower() for t in out if isinstance(t, str) and t.strip()]
+
+
+def _strings_in(v: Any) -> list[str]:
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, dict):
+        return [s for k, x in v.items() for s in _strings_in(k) + _strings_in(x)]
+    if isinstance(v, list):
+        return [s for x in v for s in _strings_in(x)]
+    return []
+
+
+def _reject_module_text(module: dict[str, Any], payload: dict[str, Any]) -> None:
+    """Defense in depth: no DM hook may carry module secret/story/hook text (exact match, or
+    any shared case-insensitive run of at least _TEXT_WINDOW characters)."""
+    values = [s.lower() for s in _strings_in(payload)]
+    for t in _module_texts(module):
+        windows = {t[i : i + _TEXT_WINDOW] for i in range(max(1, len(t) - _TEXT_WINDOW + 1))} if len(t) >= _TEXT_WINDOW else set()
+        for v in values:
+            if v == t or any(w in v for w in windows):
+                raise IntentError("payload carries module secret or story text")
+
+
 def emit_dm_hook(state: dict[str, Any], emit: dict[str, Any]) -> dict[str, Any]:
     """Validate and record a DM-layer hook (`arc_stage_changed` or `choice_prompt`).
 
@@ -1063,10 +1102,29 @@ def emit_dm_hook(state: dict[str, Any], emit: dict[str, Any]) -> dict[str, Any]:
             viewer_ids = emit.get("viewer_ids")
             if not isinstance(viewer_ids, list) or not viewer_ids or any(v not in party_ids for v in viewer_ids):
                 raise IntentError("viewer scope needs viewer_ids naming party members")
+        extra = set(emit) - {"hook", "scope", "payload", "viewer_ids"}
+        if extra:
+            raise IntentError(f"unknown DMHookEmit keys {sorted(extra)[:4]}")
+        allowed = hook_fact_keys(hook)
+        unknown = [k for k in payload if k not in allowed]
+        if unknown:
+            raise IntentError(f"{hook} payload has unknown keys {sorted(str(k) for k in unknown)[:4]}")
         if hook == "arc_stage_changed":
+            _reject_module_text(state["module"], payload)
+            arc = state["module"].get("arc") or {}
+            stages = {st["id"] for st in arc.get("stages") or []}
             for k in ("arc_id", "to_stage", "reason"):
                 if not isinstance(payload.get(k), str):
                     raise IntentError(f"arc_stage_changed payload needs string {k}")
+            if payload["arc_id"] != arc.get("id"):
+                raise IntentError("arc_id is not the module arc")
+            if payload["to_stage"] not in stages:
+                raise IntentError("to_stage is not a module arc stage")
+            fs = payload.get("from_stage")
+            if fs is not None and (not isinstance(fs, str) or fs not in stages):
+                raise IntentError("from_stage must be absent, null or a module arc stage")
+            if not _SLUG_RE.fullmatch(payload["reason"]):
+                raise IntentError("reason must be a slug of at most 64 characters [a-z0-9_-]")
         else:
             if scope == "dm":
                 raise IntentError("choice_prompt is for players: scope party or viewer")
@@ -1076,12 +1134,17 @@ def emit_dm_hook(state: dict[str, Any], emit: dict[str, Any]) -> dict[str, Any]:
             ch = next((c for c in state["module"].get("choices") or [] if c["id"] == chid), None) if isinstance(chid, str) else None
             if ch is None:
                 raise IntentError("choice_prompt must name a module choice")
-            if not isinstance(payload.get("prompt"), str):
-                raise IntentError("choice_prompt payload needs a prompt")
+            if payload.get("prompt") != ch["prompt"]:
+                raise IntentError("choice_prompt prompt must be the module choice's prompt")
+            if "for_actor_ids" not in payload:
+                raise IntentError("choice_prompt payload needs for_actor_ids (may be empty)")
             if payload.get("options") != [{"id": o["id"], "label": o["label"]} for o in ch["options"]]:
                 raise IntentError("choice_prompt options must match the module choice")
-            fa = payload.get("for_actor_ids", [])
-            if not isinstance(fa, list) or any(v not in party_ids for v in fa):
+            # The prompt and labels are the module's player-facing text, checked exactly above;
+            # everything else must not carry DM text.
+            _reject_module_text(state["module"], {k: v for k, v in payload.items() if k not in ("prompt", "options")})
+            fa = payload.get("for_actor_ids")
+            if not isinstance(fa, list) or any(not isinstance(v, str) or v not in party_ids for v in fa):
                 raise IntentError("for_actor_ids must name party members")
             if state["choices"].get(chid, {}).get("status") == "answered":
                 raise IntentError("that choice was already made")
@@ -1105,10 +1168,10 @@ def emit_dm_hook(state: dict[str, Any], emit: dict[str, Any]) -> dict[str, Any]:
         st["dm_hooks"].append({"event_id": ev["event_id"], "hook": hook, "scope": scope})
         st["log"].append({"kind": "dm_hook", "emit": copy.deepcopy(emit)})
         return _result("ok", None, ctx.finish(), ctx)
-    except IntentError as exc:
-        return _result("invalid_intent", str(exc), state if isinstance(state, dict) else {}, None)
+    except IntentError as exc:  # player-safe error; the reason is DM scope
+        return _result("invalid_intent", DM_HOOK_REFUSED, state if isinstance(state, dict) else {}, None, dm_error=str(exc))
     except Exception as exc:  # noqa: BLE001
-        return _result("invalid_intent", f"engine_error: {type(exc).__name__}", state if isinstance(state, dict) else {}, None)
+        return _result("invalid_intent", DM_HOOK_REFUSED, state if isinstance(state, dict) else {}, None, dm_error=f"engine_error: {type(exc).__name__}")
 
 
 # ---------------------------------------------------------------------------
