@@ -44,6 +44,7 @@ MAX_WALLS = 200
 MAX_DIFFICULT = 200
 MAX_COVER = 100
 MAX_BUILDER_BODY_BYTES = 64 * 1024
+MAX_JSON_DEPTH = 32
 MAX_MONSTER_PAGE_LIMIT = 100
 DEFAULT_MONSTER_PAGE_LIMIT = 50
 
@@ -94,6 +95,25 @@ def _is_int(value: Any) -> bool:
 def _slugify_id(raw: str, fallback: str) -> str:
     cleaned = _ID_SANITIZE_RE.sub("-", str(raw or "").strip().lower()).strip("-")
     return cleaned[:48] if cleaned else fallback
+
+
+def check_json_depth(value: Any, *, max_depth: int = MAX_JSON_DEPTH) -> None:
+    """Iteratively reject deeply nested JSON structures before recursive processing (#152 N1)."""
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > max_depth:
+            raise KeyError(f"JSON nesting depth exceeds maximum of {max_depth}.")
+        if isinstance(cur, dict):
+            next_d = depth + 1
+            for v in cur.values():
+                if isinstance(v, (dict, list)):
+                    stack.append((v, next_d))
+        elif isinstance(cur, list):
+            next_d = depth + 1
+            for v in cur:
+                if isinstance(v, (dict, list)):
+                    stack.append((v, next_d))
 
 
 # ----------------------------------------------------------------------
@@ -1162,11 +1182,28 @@ def get_builder_catalog(rules: RulesStore) -> dict[str, Any]:
             strip_prefix(s.get("slug") or s.get("id") or str(s)) if isinstance(s, dict) else strip_prefix(str(s))
             for s in (sp.get("subspecies") or [])
         ]
+        trait_slugs = {
+            strip_prefix(t.get("slug") or t.get("id") or str(t)) if isinstance(t, dict) else strip_prefix(str(t))
+            for t in (sp.get("traits") or [])
+        }
+        raw_size_opts = sp.get("size_options")
+        raw_size = sp.get("size")
+        if isinstance(raw_size_opts, list) and raw_size_opts:
+            size_options = [str(s) for s in raw_size_opts]
+        elif isinstance(raw_size, list) and raw_size:
+            size_options = [str(s) for s in raw_size]
+        elif isinstance(raw_size, str) and raw_size:
+            size_options = [raw_size]
+        else:
+            size_options = ["Medium", "Small"]
         species_list.append(
             {
                 "slug": slug,
                 "name": str(sp.get("name") or slug),
+                "size": size_options[0],
+                "size_options": size_options,
                 "subspecies": sorted(sub_slugs),
+                "extra_origin_feat": "versatile" in trait_slugs,
             }
         )
 
@@ -1177,7 +1214,7 @@ def get_builder_catalog(rules: RulesStore) -> dict[str, Any]:
             {
                 "slug": slug,
                 "name": str(bg.get("name") or slug),
-                "ability_scores": list(bg.get("ability_scores") or []),
+                "ability_scores": [strip_prefix(str(a)) for a in (bg.get("ability_scores") or [])],
                 "feat": strip_prefix(str(bg.get("feat") or "")) if bg.get("feat") else None,
             }
         )
@@ -1185,11 +1222,33 @@ def get_builder_catalog(rules: RulesStore) -> dict[str, Any]:
     classes_list: list[dict[str, Any]] = []
     for slug in sorted(cc.get("classes") or {}):
         cl = cc["classes"][slug]
+        fs_level: int | None = None
+        wm_by_level: dict[str, int] = {}
+        sc_by_level: dict[str, dict[str, int]] = {}
+        for lv in range(MIN_PC_LEVEL, MAX_PC_LEVEL + 1):
+            wm_by_level[str(lv)] = _weapon_mastery_count(slug, lv, rules)
+            lv_rec = rules.get_level(f"{slug}-{lv}") or {}
+            if fs_level is None:
+                feats_at_lv = [strip_prefix(str(f)) for f in (lv_rec.get("features") or [])]
+                if any("fighting-style" in f for f in feats_at_lv):
+                    fs_level = lv
+            sc = lv_rec.get("spellcasting")
+            if isinstance(sc, dict):
+                sc_by_level[str(lv)] = {
+                    "cantrips": int(sc.get("cantrips_known") or 0),
+                    "prepared": int(sc.get("prepared_spells") or 0),
+                    "max_slot_level": _max_slot_level_for(slug, lv, rules),
+                }
         classes_list.append(
             {
                 "slug": slug,
                 "name": str(cl.get("name") or slug),
                 "hit_die": int(cl.get("hit_die") or 8),
+                "proficiencies": [strip_prefix(str(p)) for p in (cl.get("proficiencies") or [])],
+                "spellcasting_ability": strip_prefix(str(cl["spellcasting_ability"])) if cl.get("spellcasting_ability") else None,
+                "fighting_style_level": fs_level,
+                "weapon_mastery_by_level": wm_by_level,
+                "spellcasting_by_level": sc_by_level,
             }
         )
 
@@ -1205,17 +1264,79 @@ def get_builder_catalog(rules: RulesStore) -> dict[str, Any]:
             }
         )
 
+    fighting_styles: list[dict[str, Any]] = []
+    origin_feats: list[dict[str, Any]] = []
+    for slug in sorted(cc.get("feats") or {}):
+        ft = cc["feats"][slug]
+        if not isinstance(ft, dict):
+            continue
+        ftype = str(ft.get("feat_type") or ft.get("type") or "").strip().lower()
+        row = {"slug": slug, "name": str(ft.get("name") or slug)}
+        if ftype == "fighting-style":
+            fighting_styles.append(row)
+        elif ftype == "origin":
+            origin_feats.append(row)
+
     armors: list[dict[str, Any]] = []
     weapons: list[dict[str, Any]] = []
     for slug in sorted(equipment):
         eq = equipment[slug]
         if not isinstance(eq, dict):
             continue
-        cat = str(eq.get("category") or "").lower()
-        if cat == "armor" and str(eq.get("armor_category") or "").lower() != "shield":
-            armors.append({"slug": slug, "name": str(eq.get("name") or slug), "armor_category": str(eq.get("armor_category") or "")})
-        elif cat == "weapon":
-            weapons.append({"slug": slug, "name": str(eq.get("name") or slug), "weapon_category": str(eq.get("weapon_category") or "")})
+        kind = str(eq.get("kind") or "").lower()
+        cats = {str(c).lower() for c in (eq.get("categories") or [])}
+        armor_cat = str(eq.get("armor_category") or "").lower()
+        weapon_cat = str(eq.get("weapon_category") or "").lower()
+        is_armor = bool(armor_cat) or kind == "armor" or "armor" in cats
+        is_weapon = bool(weapon_cat) or kind == "weapon" or "weapons" in cats
+        if is_armor and armor_cat != "shield":
+            ac_info = eq.get("armor_class") if isinstance(eq.get("armor_class"), dict) else {}
+            armors.append(
+                {
+                    "slug": slug,
+                    "name": str(eq.get("name") or slug),
+                    "armor_category": armor_cat,
+                    "ac_base": int(ac_info.get("base") or 10),
+                    "dex_bonus": bool(ac_info.get("dex_bonus", False)),
+                    "max_bonus": ac_info.get("max_bonus"),
+                    "str_minimum": int(eq.get("str_minimum") or 0),
+                    "stealth_disadvantage": bool(eq.get("stealth_disadvantage", False)),
+                }
+            )
+        elif is_weapon:
+            weapons.append(
+                {
+                    "slug": slug,
+                    "name": str(eq.get("name") or slug),
+                    "weapon_category": weapon_cat,
+                    "weapon_range": str(eq.get("weapon_range") or "melee").lower(),
+                    "damage_dice": str(eq.get("damage_dice") or ""),
+                    "damage_type": str(eq.get("damage_type") or ""),
+                    "mastery": strip_prefix(str(eq["mastery"])) if eq.get("mastery") else None,
+                    "properties": [strip_prefix(str(p)) for p in (eq.get("properties") or [])],
+                }
+            )
+
+    spells_list: list[dict[str, Any]] = []
+    for slug, sp in sorted((rules._data.get("spells") or {}).items()):
+        if not isinstance(sp, dict):
+            continue
+        sp_lvl = int(sp.get("level") or 0)
+        if sp_lvl > 5:
+            continue
+        sp_classes = sorted(strip_prefix(str(c)) for c in (sp.get("classes") or []))
+        if not sp_classes:
+            continue
+        spells_list.append(
+            {
+                "slug": slug,
+                "name": str(sp.get("name") or slug),
+                "level": sp_lvl,
+                "classes": sp_classes,
+                "coverage": str(sp.get("coverage") or "narrative"),
+            }
+        )
+    spells_list.sort(key=lambda s: (s["level"], s["name"]))
 
     creature_types = sorted(
         {
@@ -1246,8 +1367,11 @@ def get_builder_catalog(rules: RulesStore) -> dict[str, Any]:
             "backgrounds": backgrounds_list,
             "classes": classes_list,
             "subclasses": subclasses_list,
+            "fighting_styles": fighting_styles,
+            "origin_feats": origin_feats,
             "armors": armors,
             "weapons": weapons,
+            "spells": spells_list,
             "creature_types": creature_types,
             "drivers": sorted(ALLOWED_BROWSER_DRIVERS),
         },
@@ -1301,6 +1425,7 @@ def compile_launch_payload(
     """
     if not isinstance(body, dict):
         raise KeyError("Launch payload must be a JSON object.")
+    check_json_depth(body)
     extra = set(body) - _LAUNCH_KEYS
     if extra:
         raise KeyError(f"Unknown field(s) in launch payload: {', '.join(sorted(extra))}.")
@@ -1748,6 +1873,7 @@ def import_builder_json(
     """
     if not isinstance(raw, dict):
         raise KeyError("Imported JSON must be an object.")
+    check_json_depth(raw)
 
     # Case 1: Native builder launch payload.
     if "mode" in raw and "rooms" in raw and "enemies" not in raw:
@@ -1925,6 +2051,7 @@ __all__ = [
     "MAX_DIFFICULT",
     "MAX_DUNGEON_ROOMS",
     "MAX_ENEMIES_PER_ROOM",
+    "MAX_JSON_DEPTH",
     "MAX_MAP_FT",
     "MAX_PARTY_SIZE",
     "MAX_PC_LEVEL",
@@ -1938,6 +2065,7 @@ __all__ = [
     "auto_place_combatants",
     "build_map_preset",
     "build_pc_preset",
+    "check_json_depth",
     "compile_launch_payload",
     "compute_encounter_budget",
     "get_builder_catalog",

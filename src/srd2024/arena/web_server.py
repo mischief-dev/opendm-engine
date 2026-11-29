@@ -49,6 +49,7 @@ from srd2024.engine.store import RulesStore
 from .agents import BaseLLMDriver, _available_slots_map, create_driver, scrub_secrets
 from .builder import (
     MAX_BUILDER_BODY_BYTES,
+    check_json_depth,
     compile_launch_payload,
     compute_encounter_budget,
     get_builder_catalog,
@@ -1525,10 +1526,14 @@ class _Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         try:
             data = json.loads(raw.decode("utf-8")) if raw else {}
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            raise ApiError(400, "Body is not valid JSON.") from None
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+            raise ApiError(400, "Body is not valid JSON or exceeds nesting depth limit.") from None
         if not isinstance(data, dict):
             raise ApiError(400, "Body must be a JSON object.")
+        try:
+            check_json_depth(data)
+        except KeyError as exc:
+            raise ApiError(400, exc.args[0] if exc.args else "JSON nesting depth exceeds limit.") from None
         return data
 
     # ---- routing

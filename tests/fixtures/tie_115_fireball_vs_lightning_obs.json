@@ -1,0 +1,489 @@
+{
+ "allies": [
+  {
+   "ac": 19,
+   "active_effects": [],
+   "alive": true,
+   "concentration": null,
+   "conditions": [
+    "unconscious",
+    "prone"
+   ],
+   "distance_ft": 60,
+   "hp": 0,
+   "hp_max": 44,
+   "id": "pc-aldric",
+   "kind": "pc",
+   "name": "Aldric Vance",
+   "position": {
+    "x": 0,
+    "y": 15
+   },
+   "source_id": "classes:fighter",
+   "unconscious": true
+  },
+  {
+   "ac": 16,
+   "active_effects": [],
+   "alive": true,
+   "concentration": null,
+   "conditions": [
+    "unconscious",
+    "prone"
+   ],
+   "distance_ft": 65,
+   "hp": 0,
+   "hp_max": 43,
+   "id": "pc-dorian",
+   "kind": "pc",
+   "name": "Dorian Dawnshield",
+   "position": {
+    "x": 5,
+    "y": 15
+   },
+   "source_id": "classes:cleric",
+   "unconscious": true
+  }
+ ],
+ "enemies": [
+  {
+   "alive": false,
+   "bloodied": false,
+   "conditions": [],
+   "distance_ft": 65,
+   "hp_band": "defeated",
+   "id": "ghast-1",
+   "name": "Crypt Ghast",
+   "position": {
+    "x": 5,
+    "y": 20
+   },
+   "size": "Medium",
+   "source_id": "monsters:ghast",
+   "visible_effects": []
+  },
+  {
+   "alive": true,
+   "bloodied": false,
+   "conditions": [],
+   "distance_ft": 95,
+   "hp_band": "unharmed",
+   "id": "skeleton-1",
+   "name": "Crypt Archer",
+   "position": {
+    "x": 35,
+    "y": 15
+   },
+   "size": "Medium",
+   "source_id": "monsters:skeleton",
+   "visible_effects": []
+  },
+  {
+   "alive": false,
+   "bloodied": false,
+   "conditions": [],
+   "distance_ft": 35,
+   "hp_band": "defeated",
+   "id": "ghoul-2",
+   "name": "Crypt Ghoul B",
+   "position": {
+    "x": -25,
+    "y": 45
+   },
+   "size": "Medium",
+   "source_id": "monsters:ghoul",
+   "visible_effects": []
+  },
+  {
+   "alive": true,
+   "bloodied": false,
+   "conditions": [],
+   "distance_ft": 40,
+   "hp_band": "unharmed",
+   "id": "ghoul-3",
+   "name": "Crypt Ghoul C",
+   "position": {
+    "x": -20,
+    "y": 15
+   },
+   "size": "Medium",
+   "source_id": "monsters:ghoul",
+   "visible_effects": []
+  },
+  {
+   "alive": false,
+   "bloodied": false,
+   "conditions": [],
+   "distance_ft": 65,
+   "hp_band": "defeated",
+   "id": "ghoul-1",
+   "name": "Crypt Ghoul A",
+   "position": {
+    "x": 5,
+    "y": 20
+   },
+   "size": "Medium",
+   "source_id": "monsters:ghoul",
+   "visible_effects": []
+  },
+  {
+   "alive": true,
+   "bloodied": false,
+   "conditions": [],
+   "distance_ft": 35,
+   "hp_band": "scratched",
+   "id": "ghast-2",
+   "name": "Crypt Ghast B",
+   "position": {
+    "x": -25,
+    "y": 15
+   },
+   "size": "Medium",
+   "source_id": "monsters:ghast",
+   "visible_effects": []
+  },
+  {
+   "alive": true,
+   "bloodied": false,
+   "conditions": [],
+   "distance_ft": 25,
+   "hp_band": "unharmed",
+   "id": "ghoul-4",
+   "name": "Crypt Ghoul D",
+   "position": {
+    "x": -35,
+    "y": 15
+   },
+   "size": "Medium",
+   "source_id": "monsters:ghoul",
+   "visible_effects": []
+  },
+  {
+   "alive": true,
+   "bloodied": false,
+   "conditions": [],
+   "distance_ft": 45,
+   "hp_band": "unharmed",
+   "id": "mummy-1",
+   "name": "Crypt Mummy",
+   "position": {
+    "x": -15,
+    "y": 15
+   },
+   "size": "Medium or small",
+   "source_id": "monsters:mummy",
+   "visible_effects": []
+  }
+ ],
+ "legal_actions": {
+  "actions": [
+   "attack",
+   "dodge",
+   "dash",
+   "disengage",
+   "help",
+   "cast_spell"
+  ],
+  "active_actor_id": "pc-lyra",
+  "available_monster_actions": [],
+  "bonus_actions": [
+   "cast_spell",
+   "offhand_attack"
+  ],
+  "can_end_turn": true,
+  "can_reroll": false,
+  "can_stand_up": false,
+  "class_features": [],
+  "downed_allies": [
+   "pc-aldric",
+   "pc-dorian"
+  ],
+  "in_reach_enemies": [],
+  "movement_remaining_ft": 30,
+  "reaction_spells": [
+   "shield"
+  ],
+  "reroll_hint": null,
+  "sneak_attack_available": false,
+  "spells": [
+   "fire-bolt",
+   "ray-of-frost",
+   "acid-splash",
+   "chill-touch",
+   "fireball",
+   "lightning-bolt",
+   "shatter",
+   "misty-step",
+   "scorching-ray",
+   "magic-missile",
+   "mage-armor",
+   "burning-hands",
+   "hold-person"
+  ],
+  "surge_action_available": false,
+  "weapons": [
+   "quarterstaff",
+   "dagger"
+  ]
+ },
+ "party_blackboard": [
+  {
+   "actor_id": "pc-aldric",
+   "actor_name": "Aldric Vance",
+   "message": "Focusing Crypt Ghast with Greatsword (Graze mastery)!",
+   "round": 1
+  },
+  {
+   "actor_id": "pc-dorian",
+   "actor_name": "Dorian Dawnshield",
+   "message": "Blessing Aldric, Lyra, Dorian\u2014strike true and hold your saves!",
+   "round": 1
+  },
+  {
+   "actor_id": "pc-aldric",
+   "actor_name": "Aldric Vance",
+   "message": "Focusing Crypt Ghast with Greatsword (Graze mastery)!",
+   "round": 2
+  },
+  {
+   "actor_id": "pc-lyra",
+   "actor_name": "Lyra Starweave",
+   "message": "Misty Stepping clear of melee range!",
+   "round": 2
+  },
+  {
+   "actor_id": "pc-lyra",
+   "actor_name": "Lyra Starweave",
+   "message": "Focusing ray-of-frost on Crypt Ghast!",
+   "round": 2
+  },
+  {
+   "actor_id": "pc-dorian",
+   "actor_name": "Dorian Dawnshield",
+   "message": "Healing Word on Lyra Starweave\u2014stay upright!",
+   "round": 2
+  },
+  {
+   "actor_id": "pc-dorian",
+   "actor_name": "Dorian Dawnshield",
+   "message": "Focusing sacred-flame on Crypt Ghast B!",
+   "round": 2
+  },
+  {
+   "actor_id": "pc-aldric",
+   "actor_name": "Aldric Vance",
+   "message": "Focusing Crypt Ghoul A with Greatsword (Graze mastery)!",
+   "round": 3
+  },
+  {
+   "actor_id": "pc-lyra",
+   "actor_name": "Lyra Starweave",
+   "message": "Dropping fireball on Crypt Ghoul B, Crypt Ghoul A, Crypt Ghast B\u2014allies are clear!",
+   "round": 3
+  },
+  {
+   "actor_id": "pc-dorian",
+   "actor_name": "Dorian Dawnshield",
+   "message": "Repositioning out of reach for a clean spell line!",
+   "round": 3
+  },
+  {
+   "actor_id": "pc-lyra",
+   "actor_name": "Lyra Starweave",
+   "message": "Misty Stepping clear of melee range!",
+   "round": 4
+  },
+  {
+   "actor_id": "pc-lyra",
+   "actor_name": "Lyra Starweave",
+   "message": "Focusing ray-of-frost on Crypt Ghoul B!",
+   "round": 4
+  }
+ ],
+ "recent_events": [
+  "Crypt Ghast B Dashes, gaining +30 ft of movement.",
+  "Round 4: Crypt Ghoul D's turn begins.",
+  "Crypt Ghoul D moves 30 ft to (-35, 15).",
+  "Crypt Ghoul D Dashes, gaining +30 ft of movement.",
+  "Round 4: Crypt Mummy's turn begins.",
+  "Crypt Mummy moves 20 ft to (-15, 15).",
+  "Crypt Mummy Dashes, gaining +20 ft of movement.",
+  "Round 5: Crypt Archer's turn begins.",
+  "Crypt Archer misses Lyra Starweave with Shortbow.",
+  "Round 5: Aldric Vance's turn begins.",
+  "Aldric Vance succeeds on a Death Save.",
+  "Round 5: Lyra Starweave's turn begins."
+ ],
+ "retry_feedback": null,
+ "round": 5,
+ "scenario": {
+  "description": "Tier 2 5e 2024 (SRD 5.2) undead gauntlet: three Level 5 adventurers (Champion Fighter, Evoker Wizard, Life Cleric) face four Ghouls, two Ghasts, a Mummy, and a Skeleton archer, testing AoE Fireball placement, Paralysis threat management, 0-HP revival via Healing Word, Bless concentration, Extra Attack, and Weapon Masteries.",
+  "id": "crypt-of-ghouls",
+  "name": "Crypt of Ghouls"
+ },
+ "self": {
+  "ability_mods": {
+   "cha": 0,
+   "con": 2,
+   "dex": 1,
+   "int": 4,
+   "str": -1,
+   "wis": 1
+  },
+  "ac": 11,
+  "active_effects": [],
+  "available_monster_actions": [],
+  "class_resources": {
+   "arcane_recovery": {
+    "budget_levels": 3,
+    "max": 1,
+    "max_slot_level": 5,
+    "recharge": "long_rest",
+    "remaining": 1
+   }
+  },
+  "concentration": null,
+  "conditions": [],
+  "damage_immunities": [],
+  "damage_resistances": [],
+  "death_saves": {
+   "failures": 0,
+   "successes": 0
+  },
+  "effective_ac": 11,
+  "features": [
+   "wizard-arcane-recovery",
+   "wizard-ritual-adept",
+   "wizard-spellcasting",
+   "wizard-scholar",
+   "wizard-subclass",
+   "evoker-evocation-savant",
+   "evoker-potent-cantrip",
+   "wizard-ability-score-improvement",
+   "wizard-memorize-spell"
+  ],
+  "heroic_inspiration": false,
+  "hit_dice": {
+   "die": 6,
+   "max": 5,
+   "remaining": 5
+  },
+  "hp": 21,
+  "hp_max": 32,
+  "id": "pc-lyra",
+  "kind": "pc",
+  "level": 5,
+  "monster_actions": [],
+  "movement_remaining_ft": 30,
+  "name": "Lyra Starweave",
+  "position": {
+   "x": -60,
+   "y": 15
+  },
+  "side": "party",
+  "size": "Medium",
+  "slots_max": {
+   "1": 4,
+   "2": 3,
+   "3": 2
+  },
+  "source_id": "classes:wizard",
+  "speed_ft": 30,
+  "spellcasting": {
+   "ability": "int",
+   "cantrips": [
+    "fire-bolt",
+    "ray-of-frost",
+    "acid-splash",
+    "chill-touch"
+   ],
+   "is_pact_magic": false,
+   "prepared_spells": [
+    "fireball",
+    "lightning-bolt",
+    "shatter",
+    "misty-step",
+    "scorching-ray",
+    "magic-missile",
+    "shield",
+    "mage-armor",
+    "burning-hands",
+    "hold-person"
+   ],
+   "slots": {
+    "1": 2,
+    "2": 1,
+    "3": 1
+   },
+   "spell_attack_bonus": 7,
+   "spell_save_dc": 15
+  },
+  "subclass": "subclasses:evoker",
+  "temp_hp": 0,
+  "turn_resources": {
+   "action": true,
+   "action_surge_used_this_turn": false,
+   "attacks_remaining": 0,
+   "bonus_action": true,
+   "cleave_used": false,
+   "disengaged": false,
+   "light_attack_made": false,
+   "nick_used": false,
+   "reaction": true,
+   "sneak_attack_used": false,
+   "surge_action": false
+  },
+  "weapons": [
+   {
+    "attack_ability": "str",
+    "attack_bonus": 2,
+    "damage_bonus": -1,
+    "damage_dice": "1d6",
+    "damage_type": "bludgeoning",
+    "mastery": "topple",
+    "mastery_active": false,
+    "name": "Quarterstaff",
+    "proficient": true,
+    "properties": [
+     "versatile"
+    ],
+    "range_long_ft": null,
+    "range_normal_ft": null,
+    "reach_ft": 5,
+    "slug": "quarterstaff",
+    "throw_range": null,
+    "versatile_dice": "1d8",
+    "weapon_id": "equipment:quarterstaff",
+    "weapon_range": "melee"
+   },
+   {
+    "attack_ability": "dex",
+    "attack_bonus": 4,
+    "damage_bonus": 1,
+    "damage_dice": "1d4",
+    "damage_type": "piercing",
+    "mastery": "nick",
+    "mastery_active": false,
+    "name": "Dagger",
+    "proficient": true,
+    "properties": [
+     "finesse",
+     "light",
+     "thrown"
+    ],
+    "range_long_ft": null,
+    "range_normal_ft": null,
+    "reach_ft": 5,
+    "slug": "dagger",
+    "throw_range": {
+     "long_ft": 60,
+     "normal_ft": 20
+    },
+    "versatile_dice": null,
+    "weapon_id": "equipment:dagger",
+    "weapon_range": "melee"
+   }
+  ],
+  "wearing_armor": false
+ }
+}

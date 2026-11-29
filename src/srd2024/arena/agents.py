@@ -1778,11 +1778,13 @@ class HeuristicTacticalDriver:
         self._nick_used_turn: tuple[int, str] | None = None
         self._light_attack_turn: tuple[int, str] | None = None
         self._moved_turn: tuple[int, str] | None = None
+        self._dashed_turn: tuple[int, str] | None = None  # #130: a monster that Dashed spends the movement
 
     def reset(self, seed: int | None = None) -> None:
         self._nick_used_turn = None
         self._light_attack_turn = None
         self._moved_turn = None
+        self._dashed_turn = None
 
     def _target_priority(
         self,
@@ -2262,6 +2264,7 @@ class HeuristicTacticalDriver:
         if res.get("action") or res.get("surge_action"):
             nearest = min(enemies, key=lambda e: distance_ft(self_pos, e["position"]))
             if distance_ft(self_pos, nearest["position"]) > 5 and speed > 0 and "frightened" not in conds:
+                self._dashed_turn = turn_key  # #130: the Dash's movement is spent below, not wasted
                 return AgentDecision(
                     intent={"type": "dash", "actor_id": actor_id},
                     rationale=f"No target in range; Dashing to close on {nearest['name']}.",
@@ -2272,6 +2275,28 @@ class HeuristicTacticalDriver:
                 rationale="Taking Dodge action to impose Disadvantage on incoming attacks.",
                 table_talk=None,
             )
+
+        # #130: after Dash, spend the extra movement closing on the nearest opponent before ending the turn.
+        if self._dashed_turn == turn_key and enemies and rem_move >= 5 and speed > 0 and "frightened" not in conds:
+            nearest = min(enemies, key=lambda e: distance_ft(self_pos, e["position"]))
+            want = 25 if is_caster else 5
+            if distance_ft(self_pos, nearest["position"]) > want:
+                dest = _step_toward(
+                    self_pos,
+                    nearest["position"],
+                    rem_move,
+                    desired_dist_ft=want,
+                    occupied=_occupied_squares(observation),
+                    bounds=bounds,
+                    terrain=terrain,
+                    is_prone=is_prone,
+                )
+                if dest != self_pos:
+                    return AgentDecision(
+                        intent={"type": "move", "actor_id": actor_id, "to": dest},
+                        rationale=f"Using the Dash movement to close on {nearest['name']}.",
+                        table_talk=None,
+                    )
 
         return AgentDecision(
             intent={"type": "end_turn", "actor_id": actor_id},
@@ -3112,7 +3137,29 @@ class HeuristicTacticalDriver:
         bounds: dict[str, int] | None = None,
         terrain: dict[str, Any] | None = None,
     ) -> AgentDecision:
+        turn_key = (int(observation.get("round") or 0), actor_id)
         if not res.get("action"):
+            # #130: after Dash the action is spent but the doubled movement isn't. Spend it closing on the nearest
+            # opponent instead of ending the turn (it used to end here every time, 32 of 32 in offline sims).
+            if self._dashed_turn == turn_key and enemies and rem_move >= 5 and speed > 0 and "frightened" not in conds:
+                nearest = min(enemies, key=lambda e: distance_ft(self_pos, e["position"]))
+                if distance_ft(self_pos, nearest["position"]) > 5:
+                    dest = _step_toward(
+                        self_pos,
+                        nearest["position"],
+                        rem_move,
+                        desired_dist_ft=5,
+                        occupied=_occupied_squares(observation),
+                        bounds=bounds,
+                        terrain=terrain,
+                        is_prone="prone" in conds,
+                    )
+                    if dest != self_pos:
+                        return AgentDecision(
+                            intent={"type": "move", "actor_id": actor_id, "to": dest},
+                            rationale=f"Using the Dash movement to close on {nearest['name']}.",
+                            table_talk=None,
+                        )
             return AgentDecision(
                 intent={"type": "end_turn", "actor_id": actor_id},
                 rationale="Monster action spent; ending turn.",
@@ -3319,6 +3366,7 @@ class HeuristicTacticalDriver:
 
         # 6. Still out of range and movement spent: Dash to close gap.
         if speed > 0 and "frightened" not in conds:
+            self._dashed_turn = turn_key
             return AgentDecision(
                 intent={"type": "dash", "actor_id": actor_id},
                 rationale="Dashing to close distance to opposing combatants.",
