@@ -52,8 +52,51 @@ class ContractsTests(unittest.TestCase):
             self.assertIn(r, reasons)
 
     def test_v1_light_level_and_narrator_modes(self) -> None:
-        self.assertEqual(set(typing.get_args(C.NarratorMode)), {"off", "template", "gemini"})
+        self.assertEqual(set(typing.get_args(C.NarratorMode)), {"off", "offline", "broker"})
         self.assertEqual(set(typing.get_args(C.TileVisibility)), {"hidden", "remembered", "visible"})
+
+
+class PlayerSafeShapesTests(unittest.TestCase):
+    """MF1: party-scope payloads can't carry DCs, object HP, linked effects or enemy HP numbers."""
+
+    RESULT = {
+        "event_id": 9, "actor_id": "bram", "object_id": "lever-01", "action": "pull", "success": True,
+        "state_before": "stuck", "state_after": "down",
+        "rolls": [{"kind": "check", "skill": "athletics", "dc": 15, "rolls": [14], "modifier": 2, "total": 16, "success": True}],
+        "costs": {"action": 1}, "damage": 0, "object_hp": None,
+        "linked_effects": [{"object_id": "vault-door", "state_before": "barred", "state_after": "locked"}],
+        "secrets_revealed": [], "items_transferred": [], "noise": False, "sight_changed": False, "move_changed": False,
+    }
+
+    def test_player_object_result_drops_dm_fields(self) -> None:
+        out = C.player_object_result(self.RESULT)
+        blob = json.dumps(out)
+        for banned in ("dc", "linked_effects", "vault-door", "barred", "object_hp", "costs", "sight_changed"):
+            self.assertNotIn(banned, blob)
+        self.assertEqual(out["rolls"][0]["total"], 16)
+        self.assertEqual(set(out), set(C.PlayerObjectResult.__required_keys__))
+
+    def test_broke_flag(self) -> None:
+        r = dict(self.RESULT, object_hp=0, state_before="locked", state_after="broken", damage=8, rolls=[])
+        self.assertTrue(C.player_object_result(r)["broke"])
+        self.assertFalse(C.player_object_result(dict(r, object_hp=8, state_after="locked"))["broke"])
+
+    def test_enemy_tokens_have_no_numeric_hp(self) -> None:
+        self.assertNotIn("hp", C.TokenView.__annotations__)
+        self.assertIn("hp_band", C.TokenView.__required_keys__)
+        self.assertTrue({"hp", "hp_max"} <= C.PartyTokenView.__required_keys__)
+        self.assertEqual([C.hp_band(h, 10) for h in (10, 9, 5, 0)], ["unhurt", "hurt", "bloodied", "down"])
+
+    def test_every_hook_has_a_stable_fact_key_set(self) -> None:
+        self.assertEqual(set(C.HOOK_PAYLOADS), set(C.HOOK_TYPES))
+        for hook in C.HOOK_TYPES:
+            self.assertTrue(C.hook_fact_keys(hook))
+        self.assertEqual(C.hook_fact_keys("object_used"), {"result", "result_dm"})
+
+    def test_choice_prompt_is_a_dm_emit(self) -> None:
+        hook_t = typing.get_type_hints(C.DMHookEmit)["hook"]
+        self.assertEqual(set(typing.get_args(hook_t)), {"arc_stage_changed", "choice_prompt"})
+        self.assertIn("The engine never emits `choice_prompt` itself.", open(C.__file__, encoding="utf-8").read())
 
 
 class FixtureModuleTests(unittest.TestCase):
@@ -183,6 +226,68 @@ class ValidatorTests(unittest.TestCase):
     def test_overlapping_rooms(self) -> None:
         self.raw["rooms"][1]["area"].append([5, 25, 10, 30])
         self.assertProblem("overlaps")
+
+    def test_link_chains_reach_a_fixed_point(self) -> None:
+        # MF2: chain lever -> gate -> portcullis; portcullis' action is reachable only via two hops.
+        def obj(oid, x, states, start, actions):
+            return {"id": oid, "name": oid, "kind": "lever", "room": "alcove", "pos": {"x": x, "y": 10},
+                    "states": [{"id": s} for s in states], "start_state": start, "actions": actions}
+        self.raw["objects"] += [
+            obj("pc-a", 35, ["up", "down"], "up", [{"id": "pull", "from_states": ["up"], "on_success": {"set_state": "down",
+                "links": [{"object_id": "pc-b", "from_states": ["off"], "set_state": "on"}]}}]),
+            obj("pc-b", 40, ["off", "on"], "off", [{"id": "spin", "from_states": ["on"], "on_success": {
+                "links": [{"object_id": "pc-c", "from_states": ["shut"], "set_state": "ajar"}]}}]),
+            obj("pc-c", 45, ["shut", "ajar"], "shut", [{"id": "lift", "from_states": ["ajar"]}]),
+        ]
+        self.assertEqual(M.validate_module(self.raw), [])
+        # Break the first hop: pc-a's pull can never run, so neither can the rest.
+        self.raw["objects"][-3]["actions"][0]["from_states"] = ["down"]
+        problems = M.validate_module(self.raw)
+        for name in ("pc-a.actions.pull", "pc-b.actions.spin", "pc-c.actions.lift"):
+            self.assertTrue(any(name in p for p in problems), problems)
+
+    def test_link_from_an_action_that_cannot_run_does_not_count(self) -> None:
+        lever = self._obj("lever-01")
+        lever["start_state"] = "up"  # pull (from stuck) can no longer run; pull_free still links
+        self.assertEqual([p for p in M.validate_module(self.raw) if "vault-door" in p], [])
+        lever["actions"] = [a for a in lever["actions"] if a["id"] != "pull_free"]
+        problems = M.validate_module(self.raw)
+        self.assertTrue(any("vault-door.actions.pick can never run" in p for p in problems), problems)
+
+    def test_critical_secrets_need_two_paths_and_a_fallback(self) -> None:
+        # MF3
+        sec = next(s for s in self.raw["secrets"] if s["id"] == "ledger-debt")
+        self.assertTrue(sec["critical"])
+        del sec["fallback"]
+        self.assertProblem("has no fallback")
+        sec["fallback"] = {"trigger": "choice", "choice": "wren-fate"}
+        next(c for c in self.raw["cast"] if c["id"] == "wren")["talk_reveals"] = ["wren-confession"]
+        self.assertProblem("ledger-debt is critical but has 1 reveal path")
+        sec["fallback"] = {"trigger": "enter_room", "room": "nowhere"}
+        self.assertProblem("fallback.room is not a room")
+
+    def test_every_resolution_is_wired(self) -> None:
+        # MF4
+        self.raw["endings"].pop("on_retreat")
+        problems = M.validate_module(self.raw)
+        self.assertTrue(any("endings.on_retreat must name a resolution" in p for p in problems), problems)
+        self.assertTrue(any("resolutions.retreated is never used" in p for p in problems), problems)
+        self.raw["endings"]["on_retreat"] = "party-fell"
+        self.assertProblem("outcome 'retreat'")
+
+    def test_huge_room_rect_is_refused_before_rasterizing(self) -> None:
+        # MF5: a 10^7-ft rectangle must be rejected without enumerating its cells.
+        import time
+
+        self.raw["rooms"][0]["area"] = [[0, 0, 50_000_000, 50_000_000]]
+        t0 = time.perf_counter()
+        problems = M.validate_module(self.raw)
+        self.assertLess(time.perf_counter() - t0, 1.0)
+        self.assertTrue(any("area[0] is outside map.bounds" in p for p in problems), problems)
+        self.raw["map"]["bounds"] = {"min_x": 0, "min_y": 0, "max_x": 50_000_000, "max_y": 5}
+        t0 = time.perf_counter()
+        self.assertTrue(M.validate_module(self.raw))
+        self.assertLess(time.perf_counter() - t0, 1.0)
 
     def test_fuzzed_modules_never_raise(self) -> None:
         rng = random.Random(222)
