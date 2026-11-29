@@ -1,7 +1,9 @@
 """Gateway configuration: one JSON file plus the provider key, read at runtime (#182).
 
-The key is never in the config file. `provider.api_key_env` names an environment variable, or
-`provider.api_key_file` names a file (mode 0600 recommended) holding only the key. Neither is passed to a child.
+The key is never in the config file. With `provider.auth: "bearer"` (default), `provider.api_key_env` names an
+environment variable, or `provider.api_key_file` names a file (mode 0600 recommended) holding only the key. Neither is
+passed to a child. With `provider.auth: "none"` (the Sprites Custom API Connector, #190) the gateway holds no key at
+all: the platform attaches it upstream, so no key setting is allowed and no Authorization header is sent.
 """
 
 from __future__ import annotations
@@ -51,6 +53,7 @@ class ProviderConfig:
     pricing: Pricing
     api_key_env: str | None = None
     api_key_file: str | None = None
+    auth: str = "bearer"  # "bearer" (gateway holds the key) or "none" (the platform's connector attaches it)
     max_tokens: int = 1024  # clamp on every call
     thinking_level: str = "low"  # sent as reasoning_effort; "none" sends nothing
     max_prompt_chars: int = 200_000
@@ -58,7 +61,9 @@ class ProviderConfig:
     # Extra JSON fields the provider wants (e.g. {"temperature": 0}); never tools.
     extra_body: dict[str, Any] = field(default_factory=dict)
 
-    def read_key(self) -> str:
+    def read_key(self) -> str | None:
+        if self.auth == "none":
+            return None
         key = ""
         if self.api_key_env:
             key = os.environ.get(self.api_key_env, "")
@@ -91,6 +96,7 @@ class Limits:
     tester_rps: float = 20.0  # sustained per tester (token bucket)
     tester_burst: int = 60
     invite_ip_per_hour: int = 10
+    invite_global_per_hour: int = 60  # all clients together, persisted in SQLite (survives restarts, #190)
     run_ttl_s: int = 2 * 3600
     max_trace_bytes: int = 8 * 1024 * 1024
     max_runs_per_tester_day: int = 20
@@ -108,6 +114,30 @@ class Tokens:
 
 
 @dataclass(frozen=True)
+class Retention:
+    """#190: traces and feedback are purged `after_playtest_days` after `playtest_end` (YYYY-MM-DD, UTC); audit lines
+    older than `audit_days` are purged on a rolling basis."""
+
+    playtest_end: str | None = None
+    after_playtest_days: int = 30
+    audit_days: int = 90
+
+    def playtest_purge_after(self) -> int | None:
+        if not self.playtest_end:
+            return None
+        import datetime as _dt
+
+        end = _dt.datetime.strptime(self.playtest_end, "%Y-%m-%d").replace(tzinfo=_dt.timezone.utc)
+        return int(end.timestamp()) + 86400 + self.after_playtest_days * 86400  # end of that day, plus the window
+
+
+# Headers that carry a client-supplied, forgeable chain: never accepted as client_ip_header.
+FORBIDDEN_CLIENT_IP_HEADERS = frozenset({"x-forwarded-for", "forwarded", "x-forwarded", "x-client-ip",
+                                         "x-cluster-client-ip", "true-client-ip"})
+_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+
+
+@dataclass(frozen=True)
 class GatewayConfig:
     public_origin: str
     data_dir: Path
@@ -121,6 +151,10 @@ class GatewayConfig:
     session_ttl_days: int = 30
     kill_file: Path | None = None
     builder: bool = True
+    # #190: the one request header the H1 probe proved the platform's proxy sets (overwriting any client value).
+    # None (default) means the TCP peer is used, and behind a proxy all clients share the per-IP /i/ bucket.
+    client_ip_header: str | None = None
+    retention: Retention = Retention()
 
     @property
     def public_host(self) -> str:
@@ -182,7 +216,12 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
     level = str(p.get("thinking_level") or "low")
     if level not in THINKING_RESERVE_TOKENS:
         raise ConfigError(f"provider.thinking_level must be one of {sorted(THINKING_RESERVE_TOKENS)}.")
-    if bool(p.get("api_key_env")) == bool(p.get("api_key_file")):
+    auth = str(p.get("auth") or "bearer")
+    if auth not in ("bearer", "none"):
+        raise ConfigError("provider.auth must be 'bearer' or 'none'.")
+    if auth == "none" and (p.get("api_key_env") or p.get("api_key_file")):
+        raise ConfigError("provider.auth 'none' holds no key: remove provider.api_key_env / api_key_file.")
+    if auth == "bearer" and bool(p.get("api_key_env")) == bool(p.get("api_key_file")):
         raise ConfigError("Set exactly one of provider.api_key_env or provider.api_key_file.")
     extra = p.get("extra_body") or {}
     if not isinstance(extra, dict) or any(
@@ -195,6 +234,7 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
         pricing=pricing,
         api_key_env=p.get("api_key_env") or None,
         api_key_file=p.get("api_key_file") or None,
+        auth=auth,
         max_tokens=int(_num(p, "max_tokens", 1024, lo=16, hi=8192)),
         thinking_level=level,
         max_prompt_chars=int(_num(p, "max_prompt_chars", 200_000, lo=1000, hi=2_000_000)),
@@ -230,6 +270,28 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
     if not (isinstance(cmd, list) and cmd and all(isinstance(x, str) and x for x in cmd)):
         raise ConfigError("srd_web_cmd must be a non-empty list of strings (e.g. [\"python3\", \"bin/srd-web\"]).")
     kill = raw.get("kill_file")
+    cih = raw.get("client_ip_header")
+    if cih is not None:
+        if not isinstance(cih, str) or not _HEADER_NAME_RE.match(cih):
+            raise ConfigError("client_ip_header must be a single header name.")
+        if cih.lower() in FORBIDDEN_CLIENT_IP_HEADERS or cih.lower().startswith("x-forwarded"):
+            raise ConfigError(f"client_ip_header {cih!r} is a client-forgeable chain and is never trusted.")
+    rr = raw.get("retention") or {}
+    if not isinstance(rr, dict):
+        raise ConfigError("retention must be an object.")
+    end = rr.get("playtest_end")
+    if end is not None:
+        import datetime as _dt
+
+        try:
+            _dt.datetime.strptime(str(end), "%Y-%m-%d")
+        except ValueError as exc:
+            raise ConfigError("retention.playtest_end must be YYYY-MM-DD.") from exc
+    retention = Retention(
+        playtest_end=str(end) if end is not None else None,
+        after_playtest_days=int(_num(rr, "after_playtest_days", 30, lo=0, hi=365)),
+        audit_days=int(_num(rr, "audit_days", 90, lo=1, hi=3650)),
+    )
     return GatewayConfig(
         public_origin=origin,
         data_dir=data_dir,
@@ -243,4 +305,6 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
         session_ttl_days=int(_num(raw, "session_ttl_days", 30, lo=1, hi=90)),
         kill_file=Path(str(kill)) if kill else None,
         builder=bool(raw.get("builder", True)),
+        client_ip_header=cih,
+        retention=retention,
     )

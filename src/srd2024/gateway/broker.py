@@ -62,7 +62,8 @@ class Broker:
         self.killed = killed
         self.self_url = self_url
         self.transport = transport
-        self._api_key = api_key if api_key is not None else config.provider.read_key()
+        self._api_key = (api_key if api_key is not None else config.provider.read_key()) \
+            if config.provider.auth == "bearer" else None
         self.trace_reader = trace_reader or (lambda tester_id, run_id: None)
         self.question_for = question_for or (lambda trace, run_id: None)
         # Lock order: always this lock first, then the store's. Provider calls run outside it.
@@ -295,7 +296,9 @@ class Broker:
             call_id = str(self._inflight_seq)
             self._inflight[call_id] = (run_id, reserve)
         try:
-            headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._api_key}"}
+            headers = {"Content-Type": "application/json"}
+            if p.auth == "bearer":
+                headers["Authorization"] = f"Bearer {self._api_key}"
             try:
                 status, raw = self.transport(f"{p.base_url}/chat/completions", headers,
                                              json.dumps(req).encode("utf-8"), p.timeout_s)

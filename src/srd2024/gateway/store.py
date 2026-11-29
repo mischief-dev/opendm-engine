@@ -89,6 +89,10 @@ CREATE TABLE IF NOT EXISTS feedback (
     norm_text TEXT NOT NULL,
     aborted INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS invite_attempts (
+    ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS invite_attempts_ts ON invite_attempts(ts);
 CREATE INDEX IF NOT EXISTS calls_ts ON calls(ts);
 CREATE INDEX IF NOT EXISTS calls_tester_ts ON calls(tester_id, ts);
 CREATE INDEX IF NOT EXISTS runs_tester ON runs(tester_id, created_at);
@@ -179,6 +183,17 @@ class Store:
             (sha256_hex(code), handle, now, now + ttl_days * DAY),
         )
         return code
+
+    def invite_attempt_allowed(self, per_hour: int) -> bool:
+        """Global /i/ limiter, persisted so a restart doesn't reset it (#190). Stores timestamps only, never IPs."""
+        now = self.now()
+        with self.tx():
+            self.x("DELETE FROM invite_attempts WHERE ts<=?", (now - 3600,))
+            row = self.one("SELECT COUNT(*) AS n FROM invite_attempts")
+            if row is not None and int(row["n"]) >= per_hour:
+                return False
+            self.x("INSERT INTO invite_attempts(ts) VALUES (?)", (now,))
+            return True
 
     def tester_count(self) -> int:
         row = self.one("SELECT COUNT(*) AS n FROM testers WHERE revoked_at IS NULL")
