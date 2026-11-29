@@ -61,7 +61,7 @@ v1 resolves `door` (open, close, pick, force, bash with HP), `lever` (check with
 - Per-viewer tile states are `hidden`, `remembered` and `visible`, and they are monotonic. v1 uses line of sight only: walls, plus objects whose state blocks sight, computed exactly as engine `has_line_of_sight`.
 - Shared map memory is a per-module setting, on by default.
 - Payloads:
-  - `VisibilityDelta` goes to one viewer after each event.
+  - `VisibilityDelta` goes to one viewer after each event. Its `tiles_changed` refreshes known tiles whose flags changed, such as a door that opened.
   - `MapSnapshot` is sent on join or reconnect.
   - `PlayerView` is everything one player's client may receive.
   - `TableView` is the party union.
