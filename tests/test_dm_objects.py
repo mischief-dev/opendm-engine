@@ -56,6 +56,7 @@ class _Base(unittest.TestCase):
         in_combat: bool = False,
         module: dict[str, Any] | None = None,
         intent: Any = None,
+        known: Any = None,
     ):
         actor = actor or self.bram
         if intent is None:
@@ -71,6 +72,7 @@ class _Base(unittest.TestCase):
             rng=DeterministicRNG(seed, roll_overrides=rolls),
             event_id=42,
             in_combat=in_combat,
+            known=known,
         )
 
     def ok(self, res: Any) -> dict[str, Any]:
@@ -219,11 +221,11 @@ class TestFixturePaths(_Base):
         st = self.fresh()
         res, st = self.act(st, "chest-01", "open")
         self.ok(res)
-        self.assertEqual(res["secrets_revealed"], ["ledger-debt"])
+        self.assertEqual(res["secrets_revealed"], ["ledger-debt", "wren-confession"])
         self.assertEqual(res["items_transferred"], [{"item_id": "toll-ledger", "from_id": "chest-01", "to_id": "bram"}])
         self.assertEqual(st["items"]["bram"], ["thieves-tools", "toll-ledger"])
         self.assertEqual(st["items"]["chest-01"], [])
-        self.assertEqual(st["secrets_revealed"], ["ledger-debt"])
+        self.assertEqual(st["secrets_revealed"], ["ledger-debt", "wren-confession"])
         self.assertEqual(st["objects"]["chest-01"]["uses"], {"open": 1})
         res2, st2 = self.act(st, "chest-01", "open")
         self.assertIn(res2["reason"], ("wrong_state", "no_uses_left"))
@@ -235,7 +237,7 @@ class TestFixturePaths(_Base):
         res3, st3 = self.act(st, "chest-01", "open")
         self.assertEqual(self.ok(res3)["secrets_revealed"], [])
         self.assertEqual(res3["items_transferred"], [])
-        self.assertEqual(st3["secrets_revealed"], ["ledger-debt"])
+        self.assertEqual(st3["secrets_revealed"], ["ledger-debt", "wren-confession"])
         self.assertEqual(st3["items"]["bram"], ["thieves-tools", "toll-ledger"])
 
 
@@ -245,7 +247,7 @@ class TestRejections(_Base):
         locked = copy.deepcopy(st)
         locked["objects"]["vault-door"]["state"] = "locked"
         self.rej(self.act(st, "nope", "open")[0], "unknown_object")
-        self.rej(self.act(st, "chest-01", "open", see=False)[0], "not_visible")
+        self.rej(self.act(st, "chest-01", "open", see=False, known=lambda o: True)[0], "not_visible")
         self.rej(self.act(st, "chest-01", "open", pos={"x": 10, "y": 30})[0], "out_of_reach")
         self.rej(self.act(st, "chest-01", "kick")[0], "bad_action")
         self.rej(self.act(st, "vault-door", "pick")[0], "barred")
@@ -272,7 +274,7 @@ class TestRejections(_Base):
     def test_order(self) -> None:
         st = self.fresh()
         # Not visible beats out of reach and bad action; reach beats bad action.
-        self.rej(self.act(st, "chest-01", "kick", see=False, pos={"x": 60, "y": 40})[0], "not_visible")
+        self.rej(self.act(st, "chest-01", "kick", see=False, pos={"x": 60, "y": 40}, known=lambda o: True)[0], "not_visible")
         self.rej(self.act(st, "chest-01", "kick", pos={"x": 60, "y": 40})[0], "out_of_reach")
         self.rej(self.act(st, "vault-door", "kick")[0], "bad_action")
         self.rej(self.act(st, "chest-01", "open", budget={"action": 0}, in_combat=True)[0], "insufficient_actions")
@@ -296,6 +298,29 @@ class TestRejections(_Base):
         self.assertEqual(st2, st)
         self.assertEqual(O.object_views_for(mod, st, ["chest-01", "lever-01"])[0]["id"], "lever-01")
         self.assertEqual(len(O.object_views_for(mod, st, ["chest-01"])), 0)
+
+    def test_unseen_unknown_object_is_unknown(self) -> None:
+        """Out of sight and never seen: same reply as a missing id, so nothing can be probed."""
+        st = self.fresh()
+        missing, _ = self.act(st, "no-such-thing", "open")
+        for known in (None, lambda o: False, lambda o: o == "lever-01", lambda o: "yes"):
+            res, new = self.act(st, "chest-01", "open", see=False, known=known)
+            self.rej(res, "unknown_object")
+            self.assertEqual({k: v for k, v in res.items() if k != "object_id"},
+                             {k: v for k, v in missing.items() if k != "object_id"})
+            self.assertEqual(new, st)
+        res, _ = self.act(st, "chest-01", "open", see=False, known=lambda o: o == "chest-01")
+        self.rej(res, "not_visible")
+
+    def test_player_object_result_projection(self) -> None:
+        from srd2024.dm.contracts import player_object_result
+
+        st = self.fresh()
+        _, st = self.act(st, "lever-01", "pull", rolls=[20])
+        res, _ = self.act(st, "vault-door", "bash", rolls=[8])
+        blob = json.dumps(player_object_result(self.ok(res)))
+        for banned in ("dc", "object_hp", "linked_effects"):
+            self.assertNotIn(banned, blob)
 
     def test_rejection_does_not_draw(self) -> None:
         rng = DeterministicRNG(3)

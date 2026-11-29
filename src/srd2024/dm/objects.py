@@ -486,11 +486,17 @@ def resolve_object(
     rng: DeterministicRNG,
     event_id: int,
     in_combat: bool = False,
+    known: Callable[[str], bool] | None = None,
 ) -> tuple[ObjectResult | ObjectRejection, dict[str, Any]]:
     """Validate and resolve one object intent. Returns `(result_or_rejection, new_state)`.
 
     Pure: inputs are never mutated (only `rng` advances, and only on success of
     validation). A rejection returns a deep copy of `obj_state`, unchanged.
+
+    `known(oid)` says whether the actor's party has already seen the object. An object
+    out of sight that the party doesn't know is answered as `unknown_object`, exactly
+    like a missing id, so a player can't probe for objects; `not_visible` is only for
+    known objects. With `known=None`, every out-of-sight object is `unknown_object`.
     """
     state = copy.deepcopy(obj_state if isinstance(obj_state, dict) else {})
     for key, empty in (("objects", {}), ("secrets_revealed", []), ("items", {})):
@@ -527,7 +533,7 @@ def resolve_object(
         return reject("unknown_object")
     # 2. Visible.
     if not can_see(dict(pos)):
-        return reject("not_visible")
+        return reject("not_visible" if known is not None and known(req_obj) is True else "unknown_object")
     # 3. Within reach (Chebyshev, the engine's distance_ft).
     apos = _pos_dict(actor_pos)
     if apos is None or max(abs(apos["x"] - pos["x"]), abs(apos["y"] - pos["y"])) > REACH_FT:
