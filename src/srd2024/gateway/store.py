@@ -97,6 +97,13 @@ CREATE INDEX IF NOT EXISTS runs_tester ON runs(tester_id, created_at);
 
 DAY = 86400
 
+# Columns added after a release. CREATE TABLE IF NOT EXISTS leaves an existing table alone, so each is added with
+# ALTER TABLE when PRAGMA table_info lacks it (#195 MF2). Without it, record_call would fail AFTER the provider call
+# and the spend would go unledgered.
+MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+    ("calls", "cached_tokens", "INTEGER NOT NULL DEFAULT 0"),
+)
+
 
 def sha256_hex(secret: str) -> str:
     return hashlib.sha256(secret.encode("utf-8")).hexdigest()
@@ -141,10 +148,17 @@ class Store:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(SCHEMA)
+        self._migrate()
         try:
             os.chmod(db_path, 0o600)
         except OSError:  # pragma: no cover
             pass
+
+    def _migrate(self) -> None:
+        for table, column, ddl in MIGRATIONS:
+            cols = {str(r[1]) for r in self._db.execute(f"PRAGMA table_info({table})")}
+            if column not in cols:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
     def now(self) -> int:
         return int(self.clock())
