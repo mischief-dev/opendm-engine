@@ -99,21 +99,38 @@ To repeat it, for example after a Sprites change, use the same probe the same wa
 
 1. `sprite create -o admin-mischief-dev --skip-console --label srd-key=gemini-live srd-playtest-live`
 2. Keep the URL org-only: `sprite config update -o admin-mischief-dev -s srd-playtest-live --url-auth sprite --private-access admins`. Check with `sprite info -o admin-mischief-dev -s srd-playtest-live`, which also prints the exact URL, including the org id.
-3. Set the Sprite's **network policy** so egress allows only `api.sprites.dev`. This is set from outside; the Sprite can't change it.
-4. Install the merged commit with the platform install step into `/opt/srd-playtest/app`. The code is root-owned and read-only to `srdgw`.
-5. Install the launcher and the `srd-gateway` service. Run `SX /usr/local/sbin/srd-playtest-launch --self-test`. It must pass, and it **refuses to start** if any of these hold:
-   - it's still root after the drop, or `sudo -n true` works as `srdgw`;
-   - `/.sprite` is visible;
-   - `/srv/srd-playtest/data` isn't 0700 and owned by `srdgw`;
-   - egress reaches anything other than `api.sprites.dev`;
-   - a provider key is visible in the environment or files.
-6. `/opt/srd-playtest/gateway.json` (baked, no secrets):
+3. **Egress, from outside.** Set the Sprite's network policy to allow only `api.sprites.dev`; the Sprite can't change it from inside. Then read it back through the API and record the read-back in the run log **before setup**. This read-back is the proof of exactness ("only `api.sprites.dev`"). It's required: Sprites 0.0.5 doesn't expose `/.sprite/policy/network.json` inside the Sprite, and a behavioural probe can't prove "only" (#207).
+   ```sh
+   sprite api -o admin-mischief-dev /v1/sprites/srd-playtest-live/policy/network -- -X POST \
+     -H 'Content-Type: application/json' --data-binary @deploy/sprite/network-policy.json
+   sprite api -o admin-mischief-dev /v1/sprites/srd-playtest-live/policy/network | tee -a run.log
+   ```
+   The read-back must show exactly `{"rules": [{"action": "allow", "domain": "api.sprites.dev"}]}`: one rule, no `include: defaults`, no wildcard. Anything else stops the deploy here.
+4. **Gate 1: create the live connector.** Go to Dashboard > Sprites > Connectors > **Google Gemini** and paste section 1's key; it's validated at create. Note its id (`$CONN`). Then PUT [`connector-policy-live.json`](hosting/connector-policy-live.json) with section 2's write and diff it. `gateway.json` names `$CONN`, so this comes before step 5.
+5. **Push the code and `gateway.json`.** Run `git archive --format=tar <reviewed-sha> > app.tar`, then `sprite file push` the `app.tar`, `deploy/sprite/` and the reviewed `gateway.json` (from `docs/gateway.sprite.example.json`). `gateway.json` is baked and holds no secrets:
    - `provider.api: "gemini"` (the native transport, #200) and `provider.auth: "none"`, with `provider.base_url` set to `https://api.sprites.dev/v1/gateway/gemini/$CONN` and `provider.model` set to `gemini-4-neon`. The Sprite never holds a key.
    - `public_origin` set to the URL from `sprite info`;
    - `data_dir` set to `/srv/srd-playtest/data`;
    - **`caps.global_day_usd: 2`** for the first deploy (calibration). Raising it to 25 is a reviewed PR plus a redeploy.
-7. Create the live connector: Dashboard > Sprites > Connectors > **Google Gemini**, and paste section 1's key. It's validated at create. Note its id (`$CONN`). Then PUT [`connector-policy-live.json`](hosting/connector-policy-live.json) with section 2's write and diff.
-8. `SX sprite-env services start srd-gateway`, then `SX curl -s http://127.0.0.1:8080/healthz`. Expect `{"ok": true}`.
+6. **Install:** `SX sudo bash deploy/sprite/setup.sh app.tar gateway.json <reviewed-sha>`. setup **installs only**. It proves egress closed before installing anything and prints which proof it used:
+   - `egress proof: policy file …` when `/.sprite/policy/network.json` exists, which must then match exactly;
+   - `egress proof: behavioural probe …` when the file is absent (ENOENT). The probe is then mandatory: `example.com` and `generativelanguage.googleapis.com` must answer REFUSED/NXDOMAIN, a raw-IP connect to `1.1.1.1:443` must fail, and `api.sprites.dev` must resolve.
+
+   Any other read error refuses. setup installs the code, config, data dir, user `srdgw`, the hash-pinned launcher and `srdgw`, then runs `--self-test`. It stops at the first refusal, and it **never creates or starts the service**.
+7. **Self-test:** run `SX sudo -n /usr/local/sbin/srd-playtest-launch --self-test` (it needs root, so `sudo -n`). It must print `{"ok": true, ..., "egress_proof": "policy-file" | "probe"}`; attach that JSON to the run log. It **refuses to start** if any of these hold:
+   - it's still root after the drop, or `sudo -n true` works as `srdgw`;
+   - `/.sprite` is visible;
+   - `/srv/srd-playtest/data` isn't 0700 and owned by `srdgw`;
+   - egress isn't proven closed (`E_EGRESS_POLICY`, `E_EGRESS_OPEN`, `E_EGRESS_UNPROVEN`) or `api.sprites.dev` doesn't resolve (`E_EGRESS_BLOCKED`);
+   - a provider key is visible in the environment or files.
+8. **Service, as its own step, only once the deploy is ready to serve** (after step 7 passes):
+   ```sh
+   SX sprite-env services create srd-gateway --cmd /usr/bin/sudo \
+     --args "-n,/usr/local/sbin/srd-playtest-launch" --http-port 8080 --no-stream
+   SX sprite-env services start srd-gateway
+   SX curl -s http://127.0.0.1:8080/healthz      # expect {"ok": true}
+   ```
+   The URL stays `url-auth sprite` until section 7.
 
 ## 5. Calibrate, and prove the key is stored (still org-only)
 

@@ -20,7 +20,7 @@ Every check fails closed with a named error and a hint, and nothing starts half-
    - the config is `root:srdgw 0640`, with `provider.auth "none"`, no key fields, `client_ip_header` unset and the expected `data_dir` (`E_CONFIG`);
    - the data dir is `srdgw 0700` (`E_DATA_PERMS`);
    - `srdgw` is uid/gid 10001 and in no sudo-capable group (`E_USER`);
-   - the egress policy is exactly `allow api.sprites.dev`, with no `include: defaults` (`E_EGRESS_POLICY`).
+   - egress is proven closed (#207). If `/.sprite/policy/network.json` exists, it must be exactly `allow api.sprites.dev` with no `include: defaults` (`E_EGRESS_POLICY`; bad JSON too). If it's absent (ENOENT only), a behavioural probe is mandatory: `example.com` and `generativelanguage.googleapis.com` must answer REFUSED/NXDOMAIN, a raw-IP connect to `1.1.1.1:443` must fail, and `api.sprites.dev` must resolve (`E_EGRESS_OPEN` on an answer or connect, `E_EGRESS_UNPROVEN` on a timeout or SERVFAIL, `E_EGRESS_BLOCKED`). Any other read error, such as EACCES, refuses. The launcher prints which proof it used, and `--self-test` reports it as `egress_proof`.
 4. **`/.sprite` hidden** under an empty read-only tmpfs, in the gateway's namespace only (`E_HIDE_FAILED`).
 5. **Drop to `srdgw` and self-test as `srdgw`:** `setpriv` with no groups, `no_new_privs`, and empty inheritable and bounding sets (`E_DROP_FAILED`). The self-test checks:
    - uid/gid (`E_STILL_PRIVILEGED`);
@@ -45,20 +45,23 @@ The Sprites docs don't cover these, and the throwaway probe couldn't establish t
 | **Root and mount namespaces inside a Sprite** | Root can `unshare --mount` and mount a tmpfs over `/.sprite`. | Either is refused: `E_NO_MOUNT_NS` or `E_HIDE_FAILED`. The CTO rules whether to run without the hiding (it would leave `api.sock` reachable to the gateway user). |
 | **Who can reach `/.sprite/api.sock`** | Nobody in the gateway's namespace once the tmpfs covers `/.sprite`. | Still listed or connectable as `srdgw`: `E_API_SOCK`. |
 | **sudo for the gateway user** | `srdgw` has no sudoers entry and no sudo-capable group, so `sudo -n true` fails. The platform user keeps its own sudo (that's R1). | `E_SUDO_WORKS`. |
-| **The egress policy file inside the Sprite** | `/.sprite/policy/network.json` shows the applied policy (docs). | Missing or different: `E_EGRESS_POLICY`. The DNS probe (`E_EGRESS_OPEN`) catches a policy that's present but not enforced. |
+| **The egress policy file inside the Sprite** | Sprites 0.0.5 doesn't expose `/.sprite/policy/network.json`, so the file isn't the primary proof (#207). If present, it must match exactly. If absent (ENOENT), the behavioural probe is mandatory and runs before setup installs anything. Exactness ("only `api.sprites.dev`") is proven from outside by the API read-back in step 3, recorded in the run log, because a probe can't prove "only". | Present but different, or bad JSON: `E_EGRESS_POLICY`. Absent and the probe gets an answer: `E_EGRESS_OPEN`; a timeout or SERVFAIL: `E_EGRESS_UNPROVEN`. Any other read error refuses. The inner DNS probe (`E_EGRESS_OPEN`) also catches a policy that's present but not enforced. |
 | **The client IP behind the Sprite proxy** | Not proven, so `client_ip_header` stays **unset** (CTO). The persisted global `/i/` cap covers it (R4). The launcher refuses a config that sets it. | It's proven later on the live Sprite during the exposure drill. |
 
 ## Operator steps (Infra Ops, after sign-off and approval)
 
-The order matters (#203 MF4). The egress policy goes on **before** setup, because setup checks it first and the self-test that ends setup needs it. Setup itself needs no network: everything is pushed with `sprite file push`.
+The order matters (#203 MF4, #207 F2). Egress and the connector (Gate 1) come **before** the `gateway.json` push and setup. Setup proves egress closed before it installs anything, the self-test that ends setup needs that proof, and `gateway.json` names the connector. Setup itself needs no network: everything is pushed with `sprite file push`. The full commands are in `docs/hosting.md` section 4.
 
 1. **Create the Sprite** `srd-playtest-live` with the label `srd-key=gemini-live`. Keep `url-auth sprite`.
-2. **Push the code:** `git archive --format=tar <reviewed-sha> > app.tar`, then push `app.tar`, `deploy/sprite/` and the reviewed `gateway.json` (from `docs/gateway.sprite.example.json`: the connector `base_url`, `api: gemini`) with `sprite file push`.
-3. **Egress, from outside:** `sprite api -o <org> /v1/sprites/srd-playtest-live/policy/network -- -X POST -H 'Content-Type: application/json' --data-binary @deploy/sprite/network-policy.json`. Read it back, and check that `/.sprite/policy/network.json` inside the Sprite shows exactly `allow api.sprites.dev`.
-4. **Install:** `sprite exec -s srd-playtest-live -- sudo bash deploy/sprite/setup.sh app.tar gateway.json <reviewed-sha>`. It checks the egress policy first and stops at the first refusal. Its last steps run `--self-test` and, only if that passes, register the `srd-gateway` service.
-5. **Connector policy:** a full PUT of the reviewed live policy (the native `generateContent` + `streamGenerateContent` allowlist), then read it back and diff.
-6. **Live proof** (the deploy checklist): see below.
-7. **First paid call:** `srdgw calibrate --runs 1` returns 200 with usage, and a non-matching Sprite gets 403 (CTO's final proof). That's real spend, so it needs Patrick's OK.
+2. **Egress, then Gate 1, from outside.**
+   - Egress: `sprite api -o <org> /v1/sprites/srd-playtest-live/policy/network -- -X POST -H 'Content-Type: application/json' --data-binary @deploy/sprite/network-policy.json`. Then GET it back (`sprite api -o <org> /v1/sprites/srd-playtest-live/policy/network`) and **record the read-back in the run log before setup**. It must be exactly `allow api.sprites.dev`. This read-back is the proof of exactness, because the file inside the Sprite may be absent (Sprites 0.0.5) and a probe can't prove "only".
+   - Gate 1: create the live Gemini connector (`$CONN`), then a full PUT of the reviewed live policy (the native `generateContent` + `streamGenerateContent` allowlist), then read it back and diff.
+3. **Push the code:** `git archive --format=tar <reviewed-sha> > app.tar`, then push `app.tar`, `deploy/sprite/` and the reviewed `gateway.json` with `sprite file push`. `gateway.json` comes from `docs/gateway.sprite.example.json`: the connector `base_url` with `$CONN`, and `api: gemini`.
+4. **Install:** `sprite exec -s srd-playtest-live -- sudo bash deploy/sprite/setup.sh app.tar gateway.json <reviewed-sha>`. It proves egress closed first and prints which proof it used. It stops at the first refusal and ends with `--self-test`. It **installs only**: it doesn't create or start the service.
+5. **Self-test:** `sprite exec -s srd-playtest-live -- sudo -n /usr/local/sbin/srd-playtest-launch --self-test` prints `{"ok": true, ..., "egress_proof": ...}`. Record it.
+6. **Service, as its own step, only once the deploy is ready to serve:** `sprite-env services create srd-gateway --cmd /usr/bin/sudo --args "-n,/usr/local/sbin/srd-playtest-launch" --http-port 8080 --no-stream`, then `services start` and `/healthz` (`docs/hosting.md` 4.8).
+7. **Live proof** (the deploy checklist): see below.
+8. **First paid call:** `srdgw calibrate --runs 1` returns 200 with usage, and a non-matching Sprite gets 403 (CTO's final proof). That's real spend, so it needs Patrick's OK.
 
 ### Deploy checklist: live proof
 
@@ -80,5 +83,5 @@ How to run each one. Run the shell lines through `srdgw`'s environment: `sprite 
 - [ ] **E_NO_MOUNT_NS / E_HIDE_FAILED:** before the hide, `sudo ls -la /.sprite` lists `api.sock`. After it, `--self-test` passes, which means `/.sprite` was listable first, then covered, then empty and unlistable as `srdgw`.
 - [ ] **E_API_SOCK:** `--self-test` passes (api.sock unreachable, and no `E_FOREIGN_NS`). The service runs with `unshare --pid --fork --mount-proc`, so `ps` inside the gateway shows only the namespace's processes.
 - [ ] **E_SUDO_WORKS:** `--self-test` passes; it runs `sudo -n true` as `srdgw` and requires it to fail.
-- [ ] **E_EGRESS_POLICY:** `--self-test` passes. That needs the policy file to show exactly `allow api.sprites.dev`, `example.com` to answer REFUSED/NXDOMAIN (a timeout or SERVFAIL is `E_EGRESS_UNPROVEN`), a raw-IP connect to `1.1.1.1:443` to fail, and `api.sprites.dev` to resolve.
+- [ ] **E_EGRESS_POLICY:** the API read-back from step 2 is in the run log and shows exactly `allow api.sprites.dev`. Then `--self-test` passes and reports `egress_proof`. With the policy file present, that needs it to show exactly `allow api.sprites.dev`; with it absent, the probe also needs `generativelanguage.googleapis.com` REFUSED/NXDOMAIN. In both cases it needs `example.com` to answer REFUSED/NXDOMAIN (a timeout or SERVFAIL is `E_EGRESS_UNPROVEN`), a raw-IP connect to `1.1.1.1:443` to fail, and `api.sprites.dev` to resolve.
 - [ ] **Client IP:** in the exposure drill (`docs/hosting.md` section 6). `gateway.json` has no `client_ip_header`; the launcher and setup refuse a config that sets one.

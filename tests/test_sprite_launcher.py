@@ -65,6 +65,8 @@ class FakeHost(L.Host):
         self.sprite_unlistable = kw.pop("sprite_unlistable", False)
         self.rcode = kw.pop("rcode", getattr(L, "DNS_REFUSED", 5))
         self.raw_ip_ok = kw.pop("raw_ip_ok", False)
+        self.rcodes: dict[str, int | None] = kw.pop("rcodes", {})
+        self.dns_queries: list[str] = []
         self.procs = kw.pop("procs", [(1, 10001, "mnt:[42]"), (7, 10001, "mnt:[42]")])
         self.mntns = kw.pop("mntns", "mnt:[42]")
 
@@ -90,7 +92,8 @@ class FakeHost(L.Host):
         return os.listdir(path)
 
     def dns_rcode(self, name: str, timeout: float = 3.0) -> int | None:
-        return self.rcode
+        self.dns_queries.append(name)
+        return self.rcodes.get(name, self.rcode)
 
     def tcp_connect(self, ip: str, port: int, timeout: float = 3.0) -> bool:
         return self.raw_ip_ok
@@ -266,7 +269,63 @@ class TestRootSide(Base):
             with self.subTest(rules=rules):
                 p.write_text(json.dumps({"rules": rules}))
                 self.expect("E_EGRESS_POLICY", L.check_egress_policy, h, p)
-        self.expect("E_EGRESS_POLICY", L.check_egress_policy, h, self.tmp / "absent.json")
+        p.write_text("{not json")
+        self.expect("E_EGRESS_POLICY", L.check_egress_policy, h, p)
+
+    # #207 B1: Sprites 0.0.5 doesn't expose /.sprite/policy/network.json. Each test below fails on 56b4d9a.
+
+    def test_present_policy_file_is_the_proof_and_a_mismatch_refuses_even_if_the_probe_would_pass(self) -> None:
+        h = FakeHost(self.tmp)
+        p = self.tmp / "network.json"
+        p.write_text((SPRITE_DIR / "network-policy.json").read_text())
+        self.assertEqual(L.check_egress_policy(h, p), "policy-file")
+        p.write_text(json.dumps({"rules": [{"include": "defaults"}]}))
+        self.expect("E_EGRESS_POLICY", L.check_egress_policy, h, p)
+        self.assertEqual(h.dns_queries, [], "a present file never falls back to the probe")
+
+    def test_absent_policy_file_with_a_passing_probe_passes(self) -> None:
+        h = FakeHost(self.tmp, rcodes={L.EGRESS_CANARY: L.DNS_NXDOMAIN})
+        self.assertEqual(L.check_egress_policy(h, self.tmp / "absent.json"), "probe")
+        self.assertEqual(h.dns_queries, ["example.com", "generativelanguage.googleapis.com"])
+
+    def test_absent_policy_file_with_a_resolving_domain_refuses(self) -> None:
+        for name in ("example.com", "generativelanguage.googleapis.com"):
+            with self.subTest(resolves=name):
+                err = self.expect("E_EGRESS_OPEN", L.check_egress_policy, FakeHost(self.tmp, rcodes={name: 0}),
+                                  self.tmp / "absent.json")
+                self.assertIn("absent", err.message)
+        self.expect("E_EGRESS_OPEN", L.check_egress_policy, FakeHost(self.tmp, raw_ip_ok=True), self.tmp / "absent.json")
+        for rcode in (None, 2):  # timeout, SERVFAIL
+            with self.subTest(rcode=rcode):
+                self.expect("E_EGRESS_UNPROVEN", L.check_egress_policy,
+                            FakeHost(self.tmp, rcodes={"generativelanguage.googleapis.com": rcode}),
+                            self.tmp / "absent.json")
+        self.expect("E_EGRESS_BLOCKED", L.check_egress_policy, FakeHost(self.tmp, dns={}), self.tmp / "absent.json")
+
+    def test_policy_file_read_errors_other_than_enoent_refuse_without_probing(self) -> None:
+        h = FakeHost(self.tmp)
+        p = self.tmp / "network.json"
+        p.write_text((SPRITE_DIR / "network-policy.json").read_text())
+        with mock.patch.object(h, "read_bytes", side_effect=PermissionError(13, "Permission denied")):
+            err = self.expect("E_EGRESS_POLICY", L.check_egress_policy, h, p)
+        self.assertIn("EACCES", err.message)
+        dangling = self.tmp / "dangling.json"
+        dangling.symlink_to(self.tmp / "nowhere.json")  # ENOENT on open, but the path exists: not "absent"
+        self.expect("E_EGRESS_POLICY", L.check_egress_policy, h, dangling)
+        self.assertEqual(h.dns_queries, [])
+
+    def test_check_egress_policy_cli_prints_the_proof_path(self) -> None:
+        h = FakeHost(self.tmp)
+        with mock.patch.object(L, "NETWORK_POLICY", self.tmp / "absent.json"), \
+                mock.patch.object(L.check_egress_policy, "__defaults__", (self.tmp / "absent.json",)), \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(L.main(["--check-egress-policy"], h), 0)
+        self.assertIn("egress proof: behavioural probe", out.getvalue())
+        bad = FakeHost(self.tmp, rcodes={"example.com": 0})
+        with mock.patch.object(L.check_egress_policy, "__defaults__", (self.tmp / "absent.json",)), \
+                redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(L.main(["--check-egress-policy"], bad), L.EX_CONFIG)
+        self.assertIn("[E_EGRESS_OPEN]", err.getvalue())
 
     def test_hiding_sprite_dir(self) -> None:
         h = FakeHost(self.tmp)
@@ -361,7 +420,7 @@ class TestOrchestration(Base):
     def _patch_checks(self, **over: Any):
         kw = dict(check_manifest=lambda h: None, check_code_perms=lambda h, **k: None,
                   check_config=lambda h: None, check_data_dir=lambda h: None,
-                  check_user=lambda h: None, check_egress_policy=lambda h: None)
+                  check_user=lambda h: None, check_egress_policy=lambda h: "probe")
         kw.update(over)
         return mock.patch.multiple(L, **kw)
 
@@ -376,6 +435,7 @@ class TestOrchestration(Base):
             self.assertIn(flag, drop)
         self.assertIn("--inner-check", drop)
         self.assertIn('"ok": true', out.getvalue())
+        self.assertEqual(json.loads(out.getvalue().strip().splitlines()[-1])["egress_proof"], "probe")  # #207
 
     def test_serve_mode_runs_the_gateway_as_srdgw_under_a_pid1_init(self) -> None:
         h = self._host_for_ns((0, json.dumps({"failed": []})))
@@ -533,17 +593,36 @@ class TestPinsAndSetup(unittest.TestCase):
         out = p.stdout
         order = ["--check-egress-policy", "useradd --system --uid 10001", "chown -R root:root", "--write-manifest",
                  "install -o root -g srdgw -m 0640", "install -d -o srdgw -g srdgw -m 0700",
-                 "install -o root -g root -m 0755", "--self-test", "services create srd-gateway"]
+                 "install -o root -g root -m 0755", "--self-test"]
         idx = [out.index(s) for s in order]
         self.assertEqual(idx, sorted(idx), out)
         self.assertIn("--shell /usr/sbin/nologin", out)
-        self.assertIn("--cmd /usr/bin/sudo --args -n,/usr/local/sbin/srd-playtest-launch --http-port 8080", out)
+        # #207 F4: setup installs only; the service is its own step after --self-test (docs/hosting.md 4.8).
+        self.assertNotIn("sprite-env", out)
+        self.assertNotIn("sprite-env services", (SPRITE_DIR / "setup.sh").read_text())
 
     def test_readme_applies_egress_before_setup(self) -> None:
         """#203 MF4: setup checks the egress policy and its final self-test needs it, so egress goes first."""
         text = (SPRITE_DIR / "README.md").read_text()
         steps = text[text.index("## Operator steps"):]
         self.assertLess(steps.index("network-policy.json"), steps.index("setup.sh app.tar"))
+        # #207 F2: egress read-back, then Gate 1 (connector, $CONN), then the gateway.json push, then setup;
+        # F4/F5: then the sudo -n self-test, then the service as its own step.
+        order = ["network-policy.json", "record the read-back", "Gate 1: create", "`$CONN`", "gateway.json` with `sprite file push",
+                 "setup.sh app.tar", "sudo -n /usr/local/sbin/srd-playtest-launch --self-test", "services create"]
+        idx = [steps.index(s) for s in order]
+        self.assertEqual(idx, sorted(idx), order)
+
+    def test_hosting_runbook_orders_gate1_before_push_and_setup(self) -> None:
+        """#207 F2/F4/F5 in docs/hosting.md section 4."""
+        text = (REPO_ROOT / "docs" / "hosting.md").read_text()
+        sec = text[text.index("## 4. Provision the live Sprite"):text.index("## 5. ")]
+        order = ["network-policy.json", "run.log", "Gate 1", "$CONN", "Push the code and `gateway.json`",
+                 "setup.sh app.tar", "SX sudo -n /usr/local/sbin/srd-playtest-launch --self-test",
+                 "services create srd-gateway", "services start srd-gateway", "/healthz"]
+        idx = [sec.index(s) for s in order]
+        self.assertEqual(idx, sorted(idx), order)
+        self.assertNotIn("SX /usr/local/sbin/srd-playtest-launch --self-test", sec, "the self-test needs sudo -n")
 
     def test_setup_refuses_tampered_launcher_bad_config_and_bad_sha(self) -> None:
         self.assertIn("doesn't match the pinned", self._setup(self.GOOD, tamper=True).stderr)
