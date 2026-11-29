@@ -183,6 +183,37 @@ class TestFixtureScenarios(unittest.TestCase):
         for t in seen_guard:
             self.assertEqual(snap["visibility"][t], "remembered")
 
+    def test_tiles_changed_visible_door_toggle(self):
+        svc = VisibilityService(self.m, ["pc-a"])
+        svc.update(event_id=1, turn=1, tokens=[pc("pc-a", 15, 30)], object_states={})
+        d = svc.update(event_id=2, turn=1, tokens=[pc("pc-a", 15, 30)], object_states={"door-guard": "open"})["pc-a"]
+        self.assertEqual([(t["id"], t["terrain"], t["blocks_sight"], t["blocks_move"]) for t in d["tiles_changed"]], [("25,30", "door", False, False)])
+        d = svc.update(event_id=3, turn=2, tokens=[pc("pc-a", 15, 30)], object_states={"door-guard": "closed"})["pc-a"]
+        self.assertEqual([(t["id"], t["blocks_sight"]) for t in d["tiles_changed"]], [("25,30", True)])
+        # A pure move with no flag change gives an empty list, and no delta when nothing else changed.
+        self.assertEqual(svc.update(event_id=4, turn=3, tokens=[pc("pc-a", 15, 30)], object_states={}), {})
+
+    def test_tiles_changed_out_of_view_waits_until_seen(self):
+        svc = VisibilityService(self.m, ["pc-a"])
+        svc.update(event_id=1, turn=1, tokens=[pc("pc-a", 15, 30)], object_states={"vault-door": "open"})
+        svc.update(event_id=2, turn=2, tokens=[pc("pc-a", 10, 10)], object_states={})
+        self.assertFalse(svc.can_see("pc-a", {"x": 25, "y": 30}))
+        d = svc.update(event_id=3, turn=3, tokens=[pc("pc-a", 10, 10)], object_states={"door-guard": "open"})
+        self.assertNotIn("25,30", json.dumps(d.get("pc-a", {}).get("tiles_changed", [])))
+        tile = next(t for t in svc.snapshot("pc-a")["tiles"] if t["id"] == "25,30")
+        self.assertTrue(tile["blocks_sight"])  # last-known: closed
+        self.assertEqual(next(o for o in svc.snapshot("pc-a")["objects"] if o["id"] == "door-guard")["state"], "closed")
+        d = svc.update(event_id=4, turn=4, tokens=[pc("pc-a", 15, 30)], object_states={})["pc-a"]
+        self.assertEqual([(t["id"], t["blocks_sight"]) for t in d["tiles_changed"]], [("25,30", False)])
+
+    def test_tiles_changed_shape_every_delta(self):
+        svc = VisibilityService(self.m, PARTY)
+        d = svc.update(event_id=1, turn=1, tokens=[pc("pc-a", 10, 30), *GOBLINS], object_states={})
+        for delta in d.values():
+            self.assertIsInstance(delta["tiles_changed"], list)
+        for delta in svc.reveal(["pc-a"], ["10,10"], event_id=2).values():
+            self.assertEqual(delta["tiles_changed"], [])
+
     def test_monotonic(self):
         svc = VisibilityService(self.m, PARTY)
         prev = {v: set() for v in [*PARTY, TABLE_VIEWER]}
@@ -295,6 +326,32 @@ class TestLeaks(unittest.TestCase):
         dm = json.dumps(svc.dm_snapshot())
         self.assertIn("goblin-a", dm)
         self.assertIn("secret-panel-zz", dm)
+
+    def test_tiles_changed_only_known_tiles_no_hidden_object(self):
+        m = copy.deepcopy(load_fixture())
+        m["objects"].append({
+            "id": "secret-gate-zz", "name": "gate", "kind": "door", "hidden": True, "pos": {"x": 40, "y": 35},
+            "states": [{"id": "up"}, {"id": "down", "blocks_move": True, "blocks_sight": True}], "start_state": "up",
+            "actions": [{"id": "drop", "from_states": ["up"]}], "story": {"up": "ZZ-GATE-STORY"},
+        })
+        svc = VisibilityService(m, ["pc-a", "pc-b"])
+        rng = random.Random(11)
+        changed = 0
+        for i in range(1, 40):
+            before = {v: {t for t, st in svc.snapshot(v)["visibility"].items()} for v in ["pc-a", "pc-b", TABLE_VIEWER]}
+            states = {"door-guard": rng.choice(["open", "closed"]), "vault-door": rng.choice(["barred", "open"]), "secret-gate-zz": rng.choice(["up", "down"])}
+            toks = [pc("pc-a", rng.choice([15, 20]), 30), pc("pc-b", rng.choice([10, 40, 50]), rng.choice([10, 30])), *GOBLINS]
+            d = svc.update(event_id=i, turn=i, tokens=toks, object_states=states)
+            blob = json.dumps(d)
+            self.assertNotIn("secret-gate-zz", blob)
+            self.assertNotIn("ZZ-GATE", blob)
+            for v, dl in d.items():
+                for t in dl["tiles_changed"]:
+                    self.assertTrue(t["id"] in before[v] or t["id"] in {n["id"] for n in dl["newly_visible"]}, (v, t["id"]))
+                    self.assertEqual(set(t), {"id", "pos", "terrain", "blocks_sight", "blocks_move", "cover", "light", "room_id"})
+                    self.assertNotEqual((t["id"], t["terrain"]), ("40,35", "door"))  # hidden door reads as floor
+                    changed += 1
+        self.assertGreater(changed, 0)
 
     def test_hidden_object_never_shown_even_when_visible(self):
         m = copy.deepcopy(load_fixture())

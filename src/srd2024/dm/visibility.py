@@ -21,6 +21,9 @@ Rules (docs: skills/srd-2024/SKILL.md, "AI DM visibility"):
   viewer keeps its own.
 - Tokens are shown only on tiles the viewer sees now. Party tokens carry hp/hp_max;
   enemy and neutral tokens carry an `hp_band` only.
+- `tiles_changed` lists already-known tiles whose terrain/blocks flags changed (a door
+  seen opening or closing). Flags follow the memory group's last-known object state, so a
+  remembered door keeps its last-known flags until the group sees it again.
 - Objects are listed once their tile has been seen (by the viewer's memory group), never
   when `hidden: true`, and keep their last-known state until the tile is seen again.
 - `"table"` is a player-safe viewer: the union of what the party sees now plus everything
@@ -389,7 +392,14 @@ class VisibilityService:
         objects: dict[str, ObjectView] = {}
         for oid in sorted(group["known"]):
             objects[oid] = self._object_view(oid, group["known"][oid])
-        return {"visible": visible, "remembered": remembered, "tokens": tokens, "objects": objects}
+        # Signatures of known object tiles (the only tiles whose flags can change), at the
+        # memory group's last-known object states.
+        tiles: dict[Cell, tuple[Any, ...]] = {}
+        for c in self._obj_at:
+            if c in visible or c in remembered:
+                t = self._tile(c, group["known"])
+                tiles[c] = (t["terrain"], t["blocks_sight"], t["blocks_move"])
+        return {"visible": visible, "remembered": remembered, "tokens": tokens, "objects": objects, "tiles": tiles}
 
     def _absorb(self) -> None:
         """Fold every viewer's current sight into the memory groups (monotonic)."""
@@ -423,7 +433,11 @@ class VisibilityService:
             gone = [t for t in prev["tokens"] if t not in cur["tokens"]]
             o_app = [cur["objects"][o] for o in cur["objects"] if o not in prev["objects"]]
             o_chg = [cur["objects"][o] for o in cur["objects"] if o in prev["objects"] and prev["objects"][o] != cur["objects"][o]]
-            if not (nv or nr or appeared or moved or gone or o_app or o_chg):
+            tc = sorted(
+                (c for c in cur["tiles"] if c in prev["tiles"] and prev["tiles"][c] != cur["tiles"][c]),
+                key=_cell_sort,
+            )
+            if not (nv or nr or tc or appeared or moved or gone or o_app or o_chg):
                 continue
             out[v] = {
                 "viewer_id": v,
@@ -431,6 +445,7 @@ class VisibilityService:
                 "turn": int(turn),
                 "newly_visible": [self._tile(c, group["known"]) for c in nv],
                 "newly_remembered": [_tid(c) for c in nr],
+                "tiles_changed": [self._tile(c, group["known"]) for c in tc],
                 "tokens_appeared": appeared,
                 "tokens_moved": moved,
                 "tokens_disappeared": gone,
