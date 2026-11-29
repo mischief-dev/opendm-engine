@@ -104,8 +104,10 @@ HOOK_TYPES: tuple[str, ...] = (
     "party_status",
 )
 """The frozen hook vocabulary. The engine emits all of these except `arc_stage_changed`
-and `choice_prompt`. The DM layer's arc logic emits those two, through `DMHookEmit`, so
-they get event ids and land in the trace like everything else."""
+and `choice_prompt`. The DM layer emits those two, and only those two, through
+`DMHookEmit`, so they get event ids and land in the trace like everything else. A
+`choice_prompt` must name a module choice; the engine then opens it (PlayerView.open_choice)
+and accepts `choose` intents for it. The engine never emits `choice_prompt` itself."""
 
 HookScope = Literal["party", "viewer", "dm"]
 """Who may see a hook: `party` (every player), `viewer` (only the listed viewer ids),
@@ -163,8 +165,47 @@ class SecretRevealedPayload(TypedDict):
     # Story text stays in the module. The DM layer looks it up by secret_id (DM scope).
 
 
+class PlayerDiceRoll(TypedDict):
+    """A resolved roll as a player may see it: the die, the modifier, the total and the
+    outcome. Never the DC, which stays DM scope even after resolution."""
+
+    kind: Literal["check", "attack", "damage"]
+    skill: NotRequired[str | None]
+    rolls: list[int]
+    modifier: int
+    total: int
+    success: NotRequired[bool | None]
+
+
+class PlayerObjectResult(TypedDict):
+    """The player-safe projection of an `ObjectResult`, built by `player_object_result`.
+
+    It has no DC, no object HP, no linked effects (a linked object may be out of sight;
+    its change reaches each viewer only through that viewer's own VisibilityDelta) and no
+    hidden ids. `secrets_revealed` holds ids only, and only ones just revealed to this audience.
+    """
+
+    event_id: int
+    actor_id: str
+    object_id: str
+    action: str
+    success: bool
+    state_before: str
+    state_after: str
+    rolls: list[PlayerDiceRoll]
+    damage: int
+    broke: bool  # the action took the object to its break state
+    secrets_revealed: list[str]
+    items_transferred: list["ItemTransfer"]
+    noise: bool
+
+
 class ObjectUsedPayload(TypedDict):
-    result: "ObjectResult"
+    """Party scope carries `PlayerObjectResult`. A DM-scope `object_used` hook for the same
+    event carries the full `ObjectResult` under `result_dm`, and never reaches a player."""
+
+    result: PlayerObjectResult
+    result_dm: NotRequired["ObjectResult"]  # only on the DM-scope copy of the hook
 
 
 class ArcStageChangedPayload(TypedDict):
@@ -215,6 +256,26 @@ class PartyStatusPayload(TypedDict):
     members: list[PartyMember]
     mode: Mode
     room_id: str | None
+
+
+HOOK_PAYLOADS: dict[str, type] = {
+    "scene_enter": SceneEnterPayload,
+    "encounter_start": EncounterStartPayload,
+    "secret_revealed": SecretRevealedPayload,
+    "object_used": ObjectUsedPayload,
+    "arc_stage_changed": ArcStageChangedPayload,
+    "choice_prompt": ChoicePromptPayload,
+    "resolution": ResolutionPayload,
+    "retreat": RetreatPayload,
+    "party_status": PartyStatusPayload,
+}
+
+
+def hook_fact_keys(hook: str) -> frozenset[str]:
+    """The stable set of payload keys for `hook`: what narration templates and the DM layer
+    may rely on. A payload has exactly its required keys plus any of its optional ones."""
+    t = HOOK_PAYLOADS[hook]
+    return frozenset(t.__required_keys__ | t.__optional_keys__)  # type: ignore[attr-defined]
 
 
 class DMHookEmit(TypedDict):
@@ -379,16 +440,42 @@ TokenDetail = Literal["full", "marker"]
 (reserved for partial cover; v1 always sends `full` for tokens in view)."""
 
 
+HpBand = Literal["unhurt", "hurt", "bloodied", "down"]
+
+
 class TokenView(TypedDict):
+    """A creature token as a player may see it. Enemy and neutral tokens carry `hp_band`
+    only, never numbers. Only `side == "party"` tokens are `PartyTokenView` with numeric HP."""
+
     id: str
     pos: Pos
     detail: TokenDetail
     side: Literal["party", "enemy", "neutral"]
     name: NotRequired[str]
-    hp_band: NotRequired[Literal["unhurt", "hurt", "bloodied", "down"]]  # enemies show a band, not numbers
-    hp: NotRequired[int]  # party members only
-    hp_max: NotRequired[int]  # party members only
+    hp_band: HpBand
     conditions: NotRequired[list[str]]
+
+
+class PartyTokenView(TokenView):
+    """A party member's token: adds exact HP. Never used for enemy or neutral tokens."""
+
+    hp: int
+    hp_max: int
+
+
+TOKEN_NUMERIC_FIELDS = ("hp", "hp_max", "temp_hp", "ac")
+"""Fields that may appear on a token only when `side == "party"`."""
+
+
+def hp_band(hp: int, hp_max: int) -> str:
+    """unhurt (full), hurt, bloodied (at or below half), down (0)."""
+    if hp <= 0:
+        return "down"
+    if hp_max > 0 and hp * 2 <= hp_max:
+        return "bloodied"
+    if hp < hp_max:
+        return "hurt"
+    return "unhurt"
 
 
 class ObjectView(TypedDict):
@@ -412,7 +499,13 @@ class SightQuery(TypedDict):
 
 
 class VisibilityDelta(TypedDict):
-    """Visibility service -> one viewer's client, after a committed engine event."""
+    """Visibility service -> one viewer's client, after a committed engine event.
+
+    Ordering (deterministic, so deltas diff and replay byte-for-byte): tile lists
+    (`newly_visible`, `newly_remembered`, `tiles_changed`) are in row-major order, by y
+    and then x; token lists and object lists are sorted by id; `tokens_disappeared` is
+    sorted by id. A viewer whose view didn't change gets no delta at all, never an empty one.
+    """
 
     viewer_id: str
     event_id: int  # the engine event that caused it
@@ -420,8 +513,8 @@ class VisibilityDelta(TypedDict):
     newly_visible: list[Tile]
     newly_remembered: list[str]  # tile ids that left view (their layout stays known)
     tiles_changed: list[Tile]  # already-known tiles whose blocks_sight/blocks_move/terrain changed (a door opened)
-    tokens_appeared: list[TokenView]
-    tokens_moved: list[TokenView]
+    tokens_appeared: list[TokenView | PartyTokenView]
+    tokens_moved: list[TokenView | PartyTokenView]
     tokens_disappeared: list[str]
     objects_appeared: list[ObjectView]
     objects_changed: list[ObjectView]
@@ -436,7 +529,7 @@ class MapSnapshot(TypedDict):
     bounds: dict[str, int]  # {min_x, min_y, max_x, max_y}, feet; the outline is not a secret
     tiles: list[Tile]  # every tile that isn't hidden
     visibility: dict[str, TileVisibility]  # tile id -> state, for every tile that isn't hidden
-    tokens: list[TokenView]  # only tokens currently visible
+    tokens: list[TokenView | PartyTokenView]  # only tokens currently visible
     objects: list[ObjectView]  # only objects that have been seen and aren't hidden
 
 
@@ -505,7 +598,9 @@ class EventSnapshot(TypedDict):
 # Narration (PROVISIONAL: the DM swarm drafts it by 4 PM ET, CTO fixes it at I1)
 # ---------------------------------------------------------------------------
 
-NarratorMode = Literal["off", "template", "gemini"]
+NarratorMode = Literal["off", "offline", "broker"]
+"""Matches the shipping `--narrator` modes: `offline` is the template narrator, `broker` is
+the LLM (Gemini) through the gateway's model broker. Game state is identical in all three."""
 NARRATION_TEXT_MAX = 1200
 
 
@@ -531,6 +626,39 @@ class NarrationLine(TypedDict):
     source: NarratorMode
     audience: HookScope
     viewer_ids: list[str]
+
+
+def player_object_result(result: ObjectResult) -> PlayerObjectResult:
+    """Project an engine `ObjectResult` to its player-safe form (see `PlayerObjectResult`)."""
+    rolls: list[PlayerDiceRoll] = []
+    for r in result.get("rolls") or []:
+        pr: PlayerDiceRoll = {
+            "kind": r["kind"],
+            "rolls": list(r.get("rolls") or []),
+            "modifier": int(r.get("modifier", 0)),
+            "total": int(r.get("total", 0)),
+        }
+        if r.get("skill") is not None:
+            pr["skill"] = r["skill"]
+        if r.get("success") is not None:
+            pr["success"] = bool(r["success"])
+        rolls.append(pr)
+    hp = result.get("object_hp")
+    return {
+        "event_id": int(result["event_id"]),
+        "actor_id": result["actor_id"],
+        "object_id": result["object_id"],
+        "action": result["action"],
+        "success": bool(result["success"]),
+        "state_before": result["state_before"],
+        "state_after": result["state_after"],
+        "rolls": rolls,
+        "damage": int(result.get("damage") or 0),
+        "broke": hp is not None and int(hp) <= 0 and result["state_after"] != result["state_before"],
+        "secrets_revealed": list(result.get("secrets_revealed") or []),
+        "items_transferred": [dict(t) for t in result.get("items_transferred") or []],
+        "noise": bool(result.get("noise")),
+    }
 
 
 __all__ = [name for name in dir() if not name.startswith("_")]
