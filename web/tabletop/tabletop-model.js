@@ -875,3 +875,138 @@ export function cancelsNumberBuffer(kind, ctx = {}) {
   if (kind === "focusin") return !!ctx.editable || TYPING_TAGS.has(String(ctx.targetTag || "").toUpperCase());
   return false;
 }
+
+// ---- "Since your last turn" compact activity feed (#168) --------------------
+
+export const RECENT_FEED_DEFAULT_LIMIT = 4;
+const TURN_HEAD_RE = /^---\s*Round\s+(\d+)\s*\|\s*(.+?)\s*\(([^)]+)\)\s*---$/;
+const ROOM_BANNER_RE = /^===\s*(?:5e 2024|Resumed 5e 2024|Starting Dungeon|Room\s+(?:\d+|Cleared))/i;
+
+/** True when the player controls one specific combatant seat (not `"party"` or `"dm"`). */
+export function isSingleSeat(seat) {
+  return isStr(seat) && seat.trim() !== "" && seat !== "party" && seat !== "dm";
+}
+
+/**
+ * Extract the other seats' actions since the human player's previous turn (#168).
+ *
+ * Pure: consumes accumulated `{ seq, text }` log lines (and optional `view.recent_events`
+ * fallback when no turn headers have arrived yet) and returns items newest-first so
+ * single-seat players can see what allies and enemies did without scrolling the page.
+ *
+ * @param {Array<{ seq?: number, text: string }>} logEntries
+ * @param {{
+ *   seat?: string | null,
+ *   activeActorName?: string | null,
+ *   fallbackEvents?: string[] | null,
+ *   expanded?: boolean,
+ *   limit?: number,
+ * }} [opts]
+ */
+export function recentActionsSinceLastTurn(logEntries, opts = {}) {
+  const limit = Math.max(1, Number(opts.limit) || RECENT_FEED_DEFAULT_LIMIT);
+  const expanded = Boolean(opts.expanded);
+  const singleSeat = isSingleSeat(opts.seat);
+  const activeName = isStr(opts.activeActorName) && opts.activeActorName.trim() ? opts.activeActorName.trim() : null;
+
+  const blocks = [];
+  let curBlock = null;
+  const rows = Array.isArray(logEntries) ? logEntries : [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const entry = rows[i];
+    const raw = isObj(entry) && isStr(entry.text) ? entry.text : isStr(entry) ? entry : "";
+    const text = raw.trim();
+    if (!text) continue;
+    const seq = isObj(entry) && isInt(entry.seq) ? entry.seq : i + 1;
+
+    if (ROOM_BANNER_RE.test(text)) {
+      blocks.length = 0;
+      curBlock = null;
+      continue;
+    }
+    const hm = TURN_HEAD_RE.exec(text);
+    if (hm) {
+      curBlock = {
+        round: Number(hm[1]),
+        actorName: hm[2].trim(),
+        driver: hm[3].trim(),
+        isHuman: hm[3].trim().toLowerCase() === "human",
+        events: [],
+      };
+      blocks.push(curBlock);
+      continue;
+    }
+    if (!curBlock) continue;
+    const kind = logKind(text);
+    if (kind === "hook") {
+      const clean = text.slice(2).trim();
+      if (clean) {
+        curBlock.events.push({
+          seq,
+          round: curBlock.round,
+          actorName: curBlock.actorName,
+          kind: "hook",
+          text: clean,
+        });
+      }
+    } else if (kind === "talk") {
+      curBlock.events.push({
+        seq,
+        round: curBlock.round,
+        actorName: curBlock.actorName,
+        kind: "talk",
+        text,
+      });
+    }
+  }
+
+  const isOwnTurn = (b) => {
+    if (!b.isHuman) return false;
+    if (singleSeat && activeName) return b.actorName === activeName;
+    return true;
+  };
+
+  let items = [];
+  if (blocks.length) {
+    let endIdx = blocks.length;
+    if (isOwnTurn(blocks[blocks.length - 1])) {
+      endIdx = blocks.length - 1;
+    }
+    let startIdx = 0;
+    for (let i = endIdx - 1; i >= 0; i -= 1) {
+      if (isOwnTurn(blocks[i])) {
+        startIdx = i + 1;
+        break;
+      }
+    }
+    const collected = [];
+    for (let i = startIdx; i < endIdx; i += 1) {
+      const b = blocks[i];
+      if (isOwnTurn(b)) continue;
+      for (const ev of b.events) collected.push(ev);
+    }
+    items = collected.reverse();
+  } else if (Array.isArray(opts.fallbackEvents) && opts.fallbackEvents.length) {
+    items = opts.fallbackEvents
+      .filter((s) => isStr(s) && s.trim())
+      .map((s, idx) => ({
+        seq: idx + 1,
+        round: null,
+        actorName: null,
+        kind: "hook",
+        text: s.trim(),
+      }))
+      .reverse();
+  }
+
+  const visible = expanded ? items : items.slice(0, limit);
+  const hiddenCount = Math.max(0, items.length - visible.length);
+  return {
+    singleSeat,
+    items,
+    visible,
+    total: items.length,
+    hiddenCount,
+    expanded,
+  };
+}
