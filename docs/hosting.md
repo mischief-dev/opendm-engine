@@ -41,7 +41,7 @@ Patrick creates the paid key himself.
 3. Create an API key and **restrict it to the Generative Language API**. If the console offers application restrictions, leave them unset; the connector is the only client.
 4. Set a **quota** on the project's Generative Language requests (per minute and per day) low enough that the per-day cost can't pass the budget.
 5. Set a **budget with an alert** on the project, for example alerts at 50%, 90% and 100% of the monthly figure Patrick picks.
-   - The gateway's own caps ($0.50 per run, $2 per tester per day, $25 per day overall) apply to normal play.
+   - The gateway's own caps ($1.00 per run, $2 per tester per day, $25 per day overall) apply to normal play.
    - **If the Sprite is compromised, they don't apply:** root in the Sprite can call the connector directly (ADR 0003, R1). Then the quota, the budget alert and kill layer 3 are the only limits, so set the quota as the real ceiling.
 6. Put the key in 1Password, with a note: playtest only, the connector is its only client.
 
@@ -139,7 +139,7 @@ To repeat it, for example after a Sprites change, use the same probe the same wa
 1. **Key proof (both checks required; a green connector test button isn't enough):**
    - `SX srdgw calibrate --runs 1` gets a **200 with usage** (tokens and USD in its JSON);
    - the same `generateContent` POST from a Sprite that doesn't match the policy (outside the prefix, without the label) gets a **403** from the connector. The drill's prefix-denial check (section 9) does exactly this.
-2. `SX srdgw calibrate --runs 3 --scenario goblin-ambush`. Check the cost per run against the $0.50 per-run cap and the configured pricing, and compare with the Google console.
+2. `SX srdgw calibrate --runs 3 --scenario goblin-ambush`. Check the cost per run against the $1.00 per-run cap and the configured pricing, and compare with the Google console.
 3. If the numbers are off, fix the pricing or caps by PR; don't edit the config in place. When they hold, raise `global_day_usd` from 2 to 25 by PR and redeploy (section 11).
 
 ## 6. Exposure drill (still org-only)
