@@ -3481,7 +3481,7 @@ def step(
             # when given, so other states keep their shape.
             if "reaction_policy" in entry:
                 pol = entry.get("reaction_policy")
-                if pol not in REACTION_POLICIES:
+                if not isinstance(pol, str) or pol not in REACTION_POLICIES:  # a list/dict isn't hashable
                     return _invalid(
                         {}, f"Combatant '{cid}' reaction_policy must be one of {sorted(REACTION_POLICIES)}, got {pol!r}.", rules
                     )
