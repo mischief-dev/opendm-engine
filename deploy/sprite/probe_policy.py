@@ -7,14 +7,16 @@ machine (it uses the `sprite` CLI and its login), after Patrick OKs the probe sp
         [--other-sprite srdprobe-other] [--put-form plain|custom_api] [--out probe-report.json]
 
 Guarantees (CTO MF3):
-- It refuses to touch any connector whose name isn't `gemini-srd-probe`, checked with a GET before anything else.
-  The live connector can't be modified by mistake.
+- It refuses to touch any connector that isn't the probe connector, checked with a GET before anything else: the id
+  passed on the command line, provider `gemini`, and a current policy already scoped to `srdtest-dryrun` (or
+  deny-all). Provider connectors have no name. The live connector (prefix `srd-playtest-live`) can't pass.
 - Every PUT is the FULL access_policy object: `allow_all: false`, `name_prefix: srdtest-dryrun`, and both endpoint
   lists. A partial PUT would replace the policy and could open the key to every Sprite.
 - After each PUT it GETs the policy back and diffs it BEFORE any traffic. Any difference (e.g. endpoint lists
   dropped on a provider connector) stops the probe.
 - Phases: native allowlist, compat-only allowlist, then the same path on both lists (block must win). The
   non-matching Sprite runs --expect-denied during the native phase.
+- Responses may come wrapped as {"connection": {...}} or bare; both are read the same way.
 - `finally`, whatever happened: PUT the deny-all policy, DELETE only this probe connector, destroy only the two named
   throwaway Sprites, then GET the connector and FAIL unless it's 404.
 """
@@ -35,7 +37,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from probe_connector import PROBE_PREFIX, phases  # noqa: E402
 
-PROBE_CONNECTOR_NAME = "gemini-srd-probe"
+# Provider connectors have no name (#189 r4): the probe connector is identified by the connection id the operator
+# passes, its provider, and a current policy that already scopes it to the probe prefix (or the deny-all policy).
+PROBE_PROVIDER = "gemini"
 DENY_ALL = {"allow_all": False, "name_prefix": "srd-killed-nomatch", "sprite_labels": ["srd-killed=nomatch"],
             "blocked_endpoints": ["/*"]}
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -146,11 +150,20 @@ class Probe:
                 out[k] = sorted(out[k])
         return out
 
+    @staticmethod
+    def unwrap(data: Any) -> Any:
+        """GET /v1/oauth/connections/<id> answers {"connection": {...}} (Infra Ops, #189 run 1). Accept the wrapped
+        and the bare shape alike, for GET and PUT responses."""
+        if isinstance(data, dict) and isinstance(data.get("connection"), dict):
+            return data["connection"]
+        return data
+
     def put_and_verify(self, policy: dict[str, Any]) -> None:
         status, _ = self.api("PUT", self.put_path, {"access_policy": policy})
         if not 200 <= status < 300:
             raise ProbeError(f"policy PUT returned {status}")
-        status, conn = self.api("GET", self.get_path)
+        status, data = self.api("GET", self.get_path)
+        conn = self.unwrap(data)
         got = conn.get("access_policy") if isinstance(conn, dict) else None
         if status != 200 or self._norm(got) != self._norm(policy):
             raise ProbeError(f"policy read-back differs from what was PUT: sent {self._norm(policy)}, "
@@ -159,11 +172,26 @@ class Probe:
     # ---- the run
 
     def check_connector(self) -> None:
-        status, conn = self.api("GET", self.get_path)
-        name = conn.get("name") if isinstance(conn, dict) else None
-        if status != 200 or name != PROBE_CONNECTOR_NAME:
-            raise ProbeError(f"refusing: connector {self.cid} is {name!r} (HTTP {status}), "
-                             f"not {PROBE_CONNECTOR_NAME!r}; nothing was changed")
+        """Refuse unless this is the probe connector: the id the operator named, provider gemini, and a current policy
+        already scoped to the probe prefix (or deny-all). The live connector (prefix srd-playtest-live) never passes."""
+        status, data = self.api("GET", self.get_path)
+        conn = self.unwrap(data)
+        if status != 200 or not isinstance(conn, dict):
+            raise ProbeError(f"refusing: GET connector {self.cid} answered HTTP {status}; nothing was changed")
+        cid, provider = conn.get("id"), conn.get("provider")
+        pol = conn.get("access_policy") if isinstance(conn.get("access_policy"), dict) else {}
+        prefix = pol.get("name_prefix")
+        problems = []
+        if cid != self.cid:
+            problems.append(f"id is {cid!r}")
+        if provider != PROBE_PROVIDER:
+            problems.append(f"provider is {provider!r}")
+        if prefix not in (PROBE_PREFIX, DENY_ALL["name_prefix"]) or pol.get("allow_all"):
+            problems.append(f"its current policy isn't probe-scoped (name_prefix {prefix!r}, "
+                            f"allow_all {pol.get('allow_all')!r})")
+        if problems:
+            raise ProbeError(f"refusing: connector {self.cid} doesn't look like the probe connector ("
+                             + "; ".join(problems) + "); nothing was changed")
 
     def phases_run(self) -> None:
         for phase in ("native", "compat", "blockwins"):

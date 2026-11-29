@@ -19,7 +19,8 @@ from typing import Any
 from tests.helpers import REPO_ROOT
 
 SPRITE_DIR = REPO_ROOT / "deploy" / "sprite"
-GW = "https://api.sprites.dev/v1/gateway/google_gemini/conn_probe1"
+CID = "DeaSns9CUT6lucCL8NRz1w"  # the real probe connector id (Infra Ops, read-only)
+GW = f"https://api.sprites.dev/v1/gateway/gemini/{CID}"
 
 
 def _load(name: str):
@@ -160,11 +161,16 @@ class TestConnectorProbe(unittest.TestCase):
 class FakeSprite:
     """Answers `sprite api|exec|destroy` like the platform, recording every call."""
 
-    def __init__(self, name: str = "gemini-srd-probe", drop_lists: bool = False, delete_works: bool = True,
-                 probe_out: dict[str, Any] | None = None, exec_result: tuple[int, str] | None = None) -> None:
+    def __init__(self, cid: str = CID, provider: str = "gemini", drop_lists: bool = False,
+                 delete_works: bool = True, probe_out: dict[str, Any] | None = None,
+                 exec_result: tuple[int, str] | None = None, initial_policy: dict[str, Any] | None = None,
+                 wrapped: bool = True) -> None:
         self.exec_result = exec_result
-        self.name, self.drop_lists, self.delete_works = name, drop_lists, delete_works
-        self.policy: dict[str, Any] | None = None
+        self.cid, self.provider, self.wrapped = cid, provider, wrapped
+        self.drop_lists, self.delete_works = drop_lists, delete_works
+        # The real current policy on the probe connector (Infra Ops): just the prefix.
+        self.policy: dict[str, Any] | None = initial_policy if initial_policy is not None else {
+            "name_prefix": "srdtest-dryrun"}
         self.deleted = False
         self.calls: list[tuple[list[str], str | None]] = []
         self.probe_out = probe_out or {"failures": []}
@@ -176,14 +182,17 @@ class FakeSprite:
             method = argv[argv.index("-X") + 1]
             if method == "GET":
                 if self.deleted:
-                    return 0, "\n404"
-                return 0, json.dumps({"name": self.name, "access_policy": self.policy}) + "\n200"
+                    return 0, json.dumps({"error": "not found"}) + "\n404"
+                conn = {"id": self.cid, "provider": self.provider, "type": "api_key", "sprites": 0,
+                        "access_policy": self.policy}  # the real GET shape: wrapped in "connection"
+                return 0, json.dumps({"connection": conn} if self.wrapped else conn) + "\n200"
             if method == "PUT":
                 pol = json.loads(stdin)["access_policy"]
                 if self.drop_lists:
                     pol = {k: v for k, v in pol.items() if not k.endswith("_endpoints")}
                 self.policy = pol
-                return 0, "{}\n200"
+                conn = {"id": self.cid, "provider": self.provider, "access_policy": pol}
+                return 0, json.dumps({"connection": conn} if self.wrapped else conn) + "\n200"
             if method == "DELETE":
                 self.deleted = self.delete_works
                 return 0, "\n204"
@@ -200,16 +209,34 @@ class TestProbePolicy(unittest.TestCase):
         self.mod = _load("probe_policy")
 
     def _probe(self, fake: FakeSprite, **kw: Any):
-        args = {"org": "o", "connection_id": "conn_probe1", "gateway": GW, "sprite": "srdtest-dryrun",
+        args = {"org": "o", "connection_id": CID, "gateway": GW, "sprite": "srdtest-dryrun",
                 "other_sprite": "srdprobe-other", "runner": fake, **kw}
         return self.mod.Probe(**args)
 
     def test_refuses_any_connector_but_the_probe_one_and_touches_nothing(self) -> None:
-        fake = FakeSprite(name="gemini-srd-live")
-        with self.assertRaises(self.mod.ProbeError):
-            self._probe(fake).go()
-        self.assertEqual(fake.puts(), [])
-        self.assertFalse(any("DELETE" in a or a[1] == "destroy" for a, _ in fake.calls))
+        """#189 r4: identified by id + provider + a probe-scoped current policy (provider connectors have no name)."""
+        for label, fake in (
+            ("other id", FakeSprite(cid="SomeOtherConnId0000000")),
+            ("other provider", FakeSprite(provider="openai")),
+            ("live policy", FakeSprite(initial_policy={"allow_all": False, "name_prefix": "srd-playtest-live",
+                                                        "sprite_labels": ["srd-key=gemini-live"]})),
+            ("allow_all", FakeSprite(initial_policy={"allow_all": True, "name_prefix": "srdtest-dryrun"})),
+            ("no policy", FakeSprite(initial_policy={})),
+        ):
+            with self.subTest(label), self.assertRaises(self.mod.ProbeError) as cm:
+                self._probe(fake).go()
+            self.assertIn("nothing was changed", str(cm.exception))
+            self.assertEqual(fake.puts(), [], label)
+            self.assertFalse(any("DELETE" in a or a[1] in ("destroy", "exec") for a, _ in fake.calls), label)
+
+    def test_the_real_wrapped_shape_and_the_bare_shape_both_work(self) -> None:
+        for wrapped in (True, False):
+            with self.subTest(wrapped=wrapped):
+                rep = self._probe(FakeSprite(wrapped=wrapped)).go()
+                self.assertIsNone(rep["failure"], rep["failure"])
+                self.assertEqual(rep["case_failures"], [])
+        rep = self._probe(FakeSprite(initial_policy=dict(self.mod.DENY_ALL))).go()
+        self.assertIsNone(rep["failure"], "a probe connector left in deny-all is still recognised")
 
     def test_every_put_is_the_full_object_and_teardown_deletes_and_verifies_404(self) -> None:
         fake = FakeSprite()
@@ -257,14 +284,14 @@ class TestProbePolicy(unittest.TestCase):
         from unittest import mock
 
         with mock.patch.object(self.mod, "run_cmd", FakeSprite(exec_result=(0, ""))):
-            rc = self.mod.main(["--org", "o", "--connection-id", "conn_probe1", "--gateway", GW,
+            rc = self.mod.main(["--org", "o", "--connection-id", CID, "--gateway", GW,
                                 "--out", str(Path(tmp) / "r.json")])
         self.assertEqual(rc, 1, "exit 1")
 
     def test_argument_guards(self) -> None:
         for kw in ({"other_sprite": "srdtest-dryrun-2"}, {"other_sprite": "srd-playtest-live"},
                    {"sprite": "srd-playtest-live"}, {"gateway": "https://evil.example/v1/gateway/x/conn_probe1"},
-                   {"gateway": GW.replace("conn_probe1", "other")}):
+                   {"gateway": GW.replace(CID, "other")}):
             with self.subTest(kw=kw), self.assertRaises(self.mod.ProbeError):
                 self._probe(FakeSprite(), **kw)
 
