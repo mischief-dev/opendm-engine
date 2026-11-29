@@ -2672,6 +2672,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("scenario", nargs="?", default=None, help="Built-in scenario ID or path to scenario JSON (omit to open the Custom Builder lobby).")
     p.add_argument("--builder", action="store_true", default=False, help="Open the Custom Party & Encounter Builder lobby.")
     p.add_argument("--dungeon", default=None, help="Built-in dungeon ID or path to dungeon JSON for multi-room play.")
+    p.add_argument(
+        "--dm-module",
+        default=None,
+        help="AI DM one-shot: 'fixture' or a path to a module JSON (srd2024.dm.module/1). Serves the DM lobby and fog-of-war table (#224).",
+    )
     p.add_argument("--rules", default=None, help="Path to rules.json (overrides SRD2024_RULES and dist/rules.json).")
     p.add_argument("--as", dest="play_as", default=None, help="Seat to play: a combatant ID (e.g. pc-bram), 'party', or 'dm'.")
     p.add_argument(
@@ -2954,6 +2959,10 @@ def main(argv: list[str] | None = None) -> int:
     from srd2024.runtime.rules_bridge import load_rules_store
 
     args = build_parser().parse_args(argv)
+    if args.dm_module is not None:  # AI DM mode (#224): its own handler, same security helpers
+        from srd2024.dm.web import main_dm
+
+        return main_dm(args)
     try:
         config = config_from_args(args)
         rules = load_rules_store(args.rules)
