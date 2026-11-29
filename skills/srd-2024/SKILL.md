@@ -284,6 +284,15 @@ Stage 4 extends the 5e 2024 (SRD 5.2) pack with interactive human-in-the-loop ta
 - **Payloads:** `update(event_id=, turn=, tokens=[every creature], object_states=)` returns `{viewer_id: VisibilityDelta}` only for viewers whose view changed, plus `"table"` (union of party sight and memory, player-safe). `tiles_changed` lists known tiles whose terrain or blocks flags changed (a door seen opening or closing); a remembered door keeps its last-known flags until seen again. Tokens show only on visible tiles. Every token carries `hp_band` (unhurt, hurt, bloodied, down); only party tokens add `hp`/`hp_max`. Objects carry id, kind, pos, state, name and actions, never story, contents, links, DCs, tools or `hidden: true` objects.
 - **Snapshots and state:** `snapshot(viewer_id)`, `table_snapshot()`, `dm_snapshot()` (DM scope only, never to a player), `to_state()` / `VisibilityService.from_state(module, state)` (deterministic JSON). Queries: `visible_tile_ids`, `can_see`, `party_can_see`, `seen_by_anyone`, `tile_state`.
 
+## AI DM: Interactive Objects (#223)
+
+`srd2024.dm.objects` resolves module objects of kind `door`, `lever` and `container` in exploration (traps, mechanisms and improvised actions are deferred). It is pure and deterministic: `resolve_object(module, obj_state, intent, *, actor, actor_pos, can_see, budget, rng, event_id, in_combat=False, known=None)` returns `(ObjectResult | ObjectRejection, new_obj_state)` and never mutates its inputs; a rejection draws no dice and leaves the state unchanged. Helpers: `initial_object_state`, `give_starting_items`, `actor_from_combatant`, `object_views_for` (player-safe `ObjectView`s; hidden objects are skipped), `blocking_states` (input for `module.engine_terrain`), `is_rejection`.
+
+- **Rejection reasons, checked in this order:** `not_your_turn` (intent `actor_id` isn't the acting actor), `unknown_object` (missing or hidden: same reply, so a hidden object is never confirmed), `not_visible` (only for an object the party already knows, via the optional `known(oid)` callback; an unseen, unknown object gets `unknown_object`), `out_of_reach` (more than 5 ft, Chebyshev), `bad_action`, `barred` / `locked` (the object is in that state and the action isn't allowed from it), `wrong_state`, `missing_tool` (the tool item must be in `obj_state.items[actor_id]`), `no_uses_left`, `insufficient_actions`, `in_combat` (object actions are exploration-only in v1). `detail` is a fixed player-safe line. A malformed object definition or object state (bad check, dc, dice, hp, threshold, links, items and so on) is `bad_action`, checked before any roll; dice are never substituted. Every cost key above 0 (`action`, `movement_ft`) needs a budget key at least that large, or the intent is `insufficient_actions`.
+- **Checks:** d20 + ability modifier, + proficiency bonus when proficient in the skill or the action's tool. The engine records no tool proficiencies, so `actor_from_combatant` makes only rogues proficient with Thieves' Tools. No natural-20 auto-success.
+- **Damage (bash):** the action's dice + ability modifier, minimum 1, no attack roll against AC in v1. Damage below `damage_threshold` does nothing (`on_failure`); any damage takes `on_success` (noise). At 0 HP the object takes its `on_break` state.
+- **Effects:** links fire only on success and only from their `from_states`; a link to a hidden object still applies but is left out of `linked_effects`. `secrets_revealed` lists only first-time reveals, and given items leave the object, so one-time payloads never repeat. Every attempt uses one of a limited (`once` / N) action's uses. `sight_changed` / `move_changed` report a flip in `blocks_sight` / `blocks_move` on the object or a linked one.
+
 ---
 
 ## AI DM: contracts and module format (I1, in progress)
@@ -314,6 +323,49 @@ The AI DM work (#219) adds a non-combat layer around the combat engine in `src/s
   - Hook payloads carry ids, never story or secret text.
   - The only exception is a choice's `prompt` and option `label`s, which are player-facing.
   - Never put any of these into a player-facing payload: a module's `story`, `secrets[].text` or `hook`; object `contents`, links or DCs; enemy HP numbers; or any hidden object, tile or token.
+
+## AI DM: Exploration Turn Loop (#220)
+
+`srd2024.dm.exploration` runs a module (`srd2024.dm.module`) outside initiative and hands fights to `combat.step`. It's a library only, with no CLI yet.
+
+- **API:** `new_session(module, party, seed, rules)` (party: `[{seat_id, prefab_id, seat: "human"|"ai", policy?}]`), `step_exploration(state, intent, rules)` (pure; returns `status`, `error`, `state`, `events`, `hooks`, `deltas`, `mode`), `emit_dm_hook(state, DMHookEmit)`, `player_view` / `table_view` / `dm_view`, `build_trace`, `replay_exploration(trace, module, rules)`, `play_fixture_script(rules)`.
+- **Turns:** round-robin over the conscious party in seat order. Each intent ends the actor's turn:
+  - `move`: up to 30 ft with engine pathing. Closed doors are walls.
+  - `talk`: to a cast member in view and in the same room. Text is at most 500 chars, recorded verbatim and never interpreted.
+  - `interact`: an ObjectIntent, with a budget of one action.
+  - `scout`: `toward` an exit or room id. It reports only what line of sight shows.
+  - `choose`: answer the open choice. Refused when no choice is open.
+  - `retreat`: through a `leaves_module` exit. The actor walks there first if it's within 30 ft.
+  - `wait`.
+- **Refusals:** a malformed intent, the wrong actor, or an object rejection returns `status: "invalid_intent"`. The state is unchanged and the turn isn't used. Object rejections also carry `rejection`, whose `reason` is an ObjectRejectionReason such as `out_of_reach`, `barred` or `missing_tool`. An object the party has never seen answers `unknown_object`. `error` never names another creature or object (a wrong turn is "It isn't your turn."); DM-only detail goes in `dm_error`.
+- **Encounters:** an `enter_room` encounter starts when a party member's move ends inside its room. Line of sight doesn't trigger it.
+  - In combat, send normal combat intents (`attack`, `move`, `cast_spell`, `end_turn`, ...). Combatants who can't act are auto-ended.
+  - A party win returns to exploration. HP, conditions and resources carry over, and dead enemies are removed.
+  - The fight ends only when the engine reports the encounter `ended` (its `winner_side`). PCs all at 0 HP keep rolling death saves on their turns until then.
+  - A wipe or a `max_rounds` timeout ends the session with `endings.on_defeat`; a full retreat uses `endings.on_retreat`. An encounter's `on_victory`, when set, ends the session with that resolution.
+  - `retreat` in combat is refused in v1.
+- **Events and hooks:** one monotonic `event_id` counter covers exploration, combat (wrapped as `mode: "combat"`) and DM hook emits.
+  - Exploration event types: `session_started`, `moved`, `talked`, `object_result`, `scouted`, `choice_made`, `retreated`, `waited`, `mode_changed`, `dm_hook`.
+  - Hooks carry ids only. Story, secret and resolution text stay in the module.
+  - `object_used` at party scope carries `contracts.player_object_result` (no DC, object HP or linked effects). A DM-scope copy adds `result_dm`. A linked object's change reaches a player only through that viewer's own VisibilityDelta.
+  - `emit_dm_hook` accepts only `contracts.hook_fact_keys(hook)` with typed values. `arc_stage_changed` needs the module `arc_id`, module stage ids (`from_stage` may be absent or null) and a slug `reason` (`[a-z0-9_-]`, at most 64). Payloads carrying module secret, story or hook text are refused. A refusal says "The DM hook was refused." with the reason in `dm_error`.
+  - The engine never emits `choice_prompt`. The DM layer sends it with `emit_dm_hook`; it must name a module choice with exactly its prompt and options (`choice_prompt_emit(module, choice_id)` builds one). That opens the choice and fires `fallback: {trigger: "choice"}` secrets.
+  - Secret fallbacks reveal a not-yet-revealed secret to the party with `source: "scene"`: `enter_room` when a party member is in that room, `choice` when its prompt is accepted. They never fire twice.
+- **AI seats:** in `srd2024.dm.ai_players`. Only `policy: "heuristic"` runs; `"llm"` is refused.
+  - Exploration choices read only the seat's PlayerView. Combat uses the arena heuristic driver.
+  - `run_ai_turns(state, rules, max_steps)` steps until a human seat is up or the session ends.
+- **Replay:** the trace stores the module sha256, the seed, the party, and every accepted intent and DM emit. The digest is the sha256 of the final state, without `log`. The golden trace is `examples/sessions/dm/lamplighters-vault.golden.dm-trace.json`, which sits outside the arena replay index.
+
+## AI DM: Web table (#224)
+
+`bin/srd-web --dm-module fixture` (or a module JSON path; `--seed`, `--rules`, `--port` apply) serves the AI DM lobby and fog-of-war table on 127.0.0.1 and prints a `#token=` URL. Same security model as the tabletop (loopback only, bearer token, Host/Origin/Sec-Fetch-Site checks, JSON-only bodies of at most 4 KB, strict field allowlists, static allowlist); no gateway mode. Code: `srd2024.dm.web` (`DMGame`, `DMServer`, `ExplorationEngine` over `dm.exploration`), client `web/dm/` (not on the Pages allowlist).
+- `GET /api/dm/lobby`: module id and title, `settings.min_party`/`max_party`, prefabs (id, name), `started`, human seats.
+- `POST /api/dm/start {seats: [{seat_id, prefab_id, seat: human|ai}]}`: once; prefab characters only (custom characters deferred); at least one human seat; seat ids are lowercase slugs that don't clash with cast ids. AI seats run right away.
+- `GET /api/dm/view?viewer=<human seat>`: `{view: PlayerView, controls: {your_turn, mode, round?, movement_remaining_ft?, weapons?}, viewers}`. AI seats and `table` are refused (403).
+- `POST /api/dm/intent {viewer, intent}`: `intent.actor_id` (and `object.actor_id`) must be `viewer` (403 otherwise). Exploration: `move {to}`, `interact {object: {object_id, action, tool?}}`, `wait`, `talk`, `scout`, `choose`, `retreat`. Combat: `move`, `attack {target_id, weapon?}`, `end_turn`, `dodge`, `dash`, `disengage`. Steps the engine, runs AI seats until a human is up, and returns only this viewer's `deltas` (list, event order), party/viewer `hooks` (never `dm`), reduced `events` (unseen actors and targets blanked; no enemy HP or AC), `party`, `mode`, `active_actor_id`, `controls`. An engine refusal is 422 `{ok: false, error, rejection?}`; error text naming any module cast, object, item or secret id/name becomes "The engine refused that intent.", and a rejection for an object the viewer has never seen always reads `unknown_object` (no existence oracle).
+- `GET /api/dm/table`: `{table: TableView}`. There is no DM view over HTTP. `dm_error` (DM-scope engine detail) and DM-scope hooks (`result_dm`) are never forwarded.
+- DM STUB (`srd2024.dm.dm_stub`, `DMGame(..., dm_stub=True)`; the DM swarm's layer replaces it at I2): after each step, in exploration with no choice open, the first unanswered module choice whose room holds a conscious party member is opened through `exploration.emit_dm_hook(choice_prompt_emit(...))`, addressed to the human seats. The client shows `open_choice` (prompt and option labels, the one allowed module text) as buttons that send `choose`.
+- Client: drag your token (preview over known tiles only) or type `move 15 30` / `move to 15,30`; click a visible object for its action card; results show "Mechanics" from the party hook's `PlayerObjectResult` (roll totals, skill, success, damage, `broke`; never a DC, object HP or linked effects) plus a template line and the raw JSON. Enemy tokens show their `hp_band` only. DM swarm seam: mount into `<section id="dm-chronicle" data-owner="dm-swarm">` and listen for `document` CustomEvent `dm:event` with `detail {viewer, event_id, mode, events, hooks}`.
 
 ## Attribution (CC-BY-4.0)
 

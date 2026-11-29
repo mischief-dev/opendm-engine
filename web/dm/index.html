@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; upgrade-insecure-requests">
+  <meta name="referrer" content="no-referrer">
+  <title>AI DM table · 5e 2024 SRD Agent Pack</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/dm/dm.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="in">
+      <span class="brand">
+        <svg class="mark" width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+          <rect class="mark-back" x="7" y="2" width="22" height="22" rx="5"></rect>
+          <rect class="mark-front" x="2" y="8" width="22" height="22" rx="5"></rect>
+          <path class="mark-lines" d="M8 15h10M8 19h7M8 23h9"></path>
+        </svg>
+        <span class="name">5e 2024 SRD Agent Pack</span>
+        <span class="badge-5e">5E compatible</span>
+      </span>
+      <nav class="nav" aria-label="Main">
+        <span aria-current="page">AI DM table</span>
+      </nav>
+    </div>
+  </header>
+  <main id="main" class="wrap dm" tabindex="-1">
+    <div id="dm-status" aria-live="polite"></div>
+    <div id="dm-app"><p class="hero">Connecting to the local AI DM table…</p></div>
+    <!--
+      Mount point for the DM swarm's Chronicle panel (narration, crisis, epilogue).
+      This page never writes into it. Subscribe with:
+        document.addEventListener("dm:event", (e) => { const { viewer, event_id, mode, events, hooks } = e.detail; });
+      `hooks` and `events` are exactly what this viewer received (player-safe).
+    -->
+    <section id="dm-chronicle" data-owner="dm-swarm" aria-label="Chronicle"></section>
+    <noscript><p class="hard-copy">JavaScript from this origin is required to play. Nothing was loaded.</p></noscript>
+  </main>
+  <footer class="footer">
+    <div class="in">
+      <div class="legal">
+        <span>5E compatible. Independent project, not an official product.</span>
+        <span>Local only: served by bin/srd-web on 127.0.0.1. No accounts, cookies, analytics or third-party requests.</span>
+      </div>
+    </div>
+  </footer>
+  <script type="module" src="/dm/dm.js"></script>
+</body>
+</html>
