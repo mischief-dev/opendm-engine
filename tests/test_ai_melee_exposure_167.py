@@ -4,7 +4,8 @@ when a safer option exists.
 From Patrick's playtest (Deadly Undead room 1, seed 42): the rogue ran 20 ft into the gap in the enemy line on round 1,
 ended its turn next to three enemies, and was dog-piled. Now the approach square is checked against
 `MELEE_EXPOSURE_LIMIT`. If it's exposed, the rogue takes a reachable melee square fewer enemies can reach; failing that,
-with a ranged attack available, it stays put and shoots. Front-liners keep closing (the bench showed the fighter
+with a ranged attack available, it stays put and shoots. It still joins a fight an ally is already in (Patrick's
+option (b)), which keeps the joint charge drawing fire off the casters. Front-liners keep closing (the bench showed the fighter
 losing crypt-of-ghouls fights when it avoided exposure).
 """
 
@@ -13,11 +14,13 @@ from __future__ import annotations
 import copy
 import unittest
 from typing import Any
+from unittest import mock
 
-from srd2024.arena import HeuristicTacticalDriver, run_match
-from srd2024.arena.agents import MELEE_EXPOSURE_LIMIT, _melee_threats, _safer_melee_square
+from srd2024.arena import HeuristicTacticalDriver, build_observation, run_match
+from srd2024.arena import agents
+from srd2024.arena.agents import MELEE_EXPOSURE_LIMIT, _ally_engaged, _melee_threats, _safer_melee_square
 from srd2024.arena.dungeon import build_room_scenario, init_party_carryover, load_dungeon
-from srd2024.engine.combat import distance_ft
+from srd2024.engine.combat import distance_ft, step
 from srd2024.engine.store import RulesStore
 from tests.helpers import REPO_ROOT
 
@@ -55,6 +58,48 @@ class TestMeleeExposure167(unittest.TestCase):
         pos, acts, _ = self._rogue_first_turn(42)
         self.assertEqual(pos, {"x": 5, "y": 5}, "every melee square in reach is exposed: it doesn't advance")
         self.assertEqual([a["intent"].get("weapon") for a in acts if a["intent"]["type"] == "attack"], ["shortbow"])
+
+    def _rogue_obs(self, mutate=None) -> dict[str, Any]:
+        st = step(None, {"type": "start_encounter", "seed": 42, "combatants": copy.deepcopy(self.scenario["combatants"])},
+                  self.rules)["state"]
+        st["active_index"] = st["turn_order"].index(ROGUE)
+        if mutate:
+            mutate(st)
+        return build_observation(st, ROGUE, self.scenario, {}, [], {}, self.rules)
+
+    def test_rogue_joins_a_fight_an_ally_is_already_in(self) -> None:
+        """Patrick's option (b): exposed or not, the rogue joins melee with an enemy an ally is already next to."""
+        tgt = {"id": "g", "position": {"x": 30, "y": 15}}
+        self.assertTrue(_ally_engaged(tgt, [{"id": "a", "position": {"x": 25, "y": 10}}]))
+        self.assertFalse(_ally_engaged(tgt, [{"id": "a", "position": {"x": 10, "y": 10}}]))
+
+        obs = self._rogue_obs()
+        alone = HeuristicTacticalDriver(self.rules).decide(obs)
+        if alone.intent["type"] == "move":
+            self.assertLess(len(_melee_threats(alone.intent["to"], obs["enemies"], obs.get("terrain"))),
+                            MELEE_EXPOSURE_LIMIT, "alone, it avoids an exposed square")
+
+        # Which square and target would it charge, ignoring exposure?
+        with mock.patch.object(agents, "MELEE_EXPOSURE_LIMIT", 99):
+            charge = HeuristicTacticalDriver(self.rules).decide(self._rogue_obs())
+        self.assertEqual(charge.intent["type"], "move")
+        dest = charge.intent["to"]
+        name = charge.rationale.removeprefix("Closing to melee reach of ").rstrip(".")
+
+        def fighter_engages(st: dict[str, Any]) -> None:
+            target = next(c for c in st["combatants"].values() if c["name"] == name)
+            taken = {(c["position"]["x"], c["position"]["y"]) for c in st["combatants"].values()}
+            tx, ty = target["position"]["x"], target["position"]["y"]
+            spot = next((tx + dx, ty + dy) for dx in (-5, 0, 5) for dy in (-5, 0, 5)
+                        if (tx + dx, ty + dy) not in taken and (tx + dx, ty + dy) != (dest["x"], dest["y"])
+                        and (dx, dy) != (0, 0))
+            st["combatants"]["pc-fighter"]["position"] = {"x": spot[0], "y": spot[1]}
+
+        engaged_obs = self._rogue_obs(fighter_engages)
+        self.assertGreaterEqual(len(_melee_threats(dest, engaged_obs["enemies"], None)), MELEE_EXPOSURE_LIMIT,
+                                "the charge square is exposed")
+        joined = HeuristicTacticalDriver(self.rules).decide(engaged_obs)
+        self.assertEqual(joined.intent, charge.intent, "with the fighter engaged, it takes the charge square anyway")
 
     def test_front_liners_keep_closing(self) -> None:
         """The fighter still steps up to its priority target, exposed or not (the bench showed it loses fights)."""

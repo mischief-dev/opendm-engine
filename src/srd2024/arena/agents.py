@@ -329,7 +329,8 @@ def _alive_enemies(observation: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 # #167: a melee square next to this many able enemies is "exposed". A skirmisher PC (one with Sneak Attack) doesn't
-# end its approach there when a safer melee square or a ranged attack is available. Front-liners are meant to draw
+# end its approach there alone, when no ally is engaged with its target and a safer melee square or a ranged attack
+# is available. Front-liners are meant to draw
 # attacks and keep closing on their priority target: applying the check to them lost crypt-of-ghouls fights in the
 # bench (the fighter left the Ghast for a quieter square).
 MELEE_EXPOSURE_LIMIT = 3
@@ -347,6 +348,11 @@ def _melee_threats(
         and has_line_of_sight(pos, e["position"], terrain)
         and not (_condition_set(e) & _CANNOT_THREATEN)
     ]
+
+
+def _ally_engaged(target: dict[str, Any], allies: list[dict[str, Any]]) -> bool:
+    """An ally is already in melee with `target` (within 5 ft), so a skirmisher joining isn't charging alone (#167)."""
+    return any(distance_ft(a["position"], target["position"]) <= 5 for a in allies)
 
 
 def _safer_melee_square(
@@ -3044,13 +3050,15 @@ class HeuristicTacticalDriver:
                 is_prone=is_prone,
             )
             rationale = f"Closing to melee reach of {move_target['name']}."
-            # #167: a skirmisher doesn't walk into a square where MELEE_EXPOSURE_LIMIT+ enemies can swing at it. It
-            # takes a safer melee square if one is reachable; otherwise, with a ranged attack available, it stays put
-            # and shoots.
+            # #167: a skirmisher doesn't walk alone into a square where MELEE_EXPOSURE_LIMIT+ enemies can swing at it.
+            # It takes a safer melee square if one is reachable; otherwise, with a ranged attack available, it stays
+            # put and shoots. Joining a fight is fine (Patrick, Nov 28): when an ally is already next to the target, the
+            # rogue goes in anyway, splitting the enemies' attacks and getting Sneak Attack from the ally.
             if (
                 dest != self_pos
                 and is_party
                 and _has_sneak_attack(self_data)
+                and not _ally_engaged(move_target, allies)
                 and len(_melee_threats(dest, enemies, terrain)) >= MELEE_EXPOSURE_LIMIT
             ):
                 safer = _safer_melee_square(
