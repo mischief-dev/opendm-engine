@@ -288,11 +288,29 @@ Stage 4 extends the 5e 2024 (SRD 5.2) pack with interactive human-in-the-loop ta
 
 ## AI DM: contracts and module format (I1, in progress)
 
-The AI DM work (#219) adds a non-combat layer around the combat engine in `src/srd2024/dm/`. It is engine-only today, with no CLI or web entry point yet.
+The AI DM work (#219) adds a non-combat layer around the combat engine in `src/srd2024/dm/`. The long form of everything here is `docs/dm/CONTRACTS.md`.
 
-- **Contracts:** `srd2024.dm.contracts` holds the frozen shapes. They include the hook vocabulary (`scene_enter`, `encounter_start`, `secret_revealed`, `object_used`, `arc_stage_changed`, `choice_prompt`, `resolution`, `retreat`, `party_status`), exploration intents (`move`, `talk`, `interact`, `scout`, `choose`, `retreat`, `wait`), `ObjectIntent`, `ObjectResult` and `ObjectRejection` (reason codes), `VisibilityDelta`, `MapSnapshot`, `PlayerView`, `TableView`, `DMView`, and `NarrationRequest` and `NarrationLine`. The long form is `docs/dm/CONTRACTS.md`.
-- **Modules:** `srd2024.dm.module.load_module(path|dict)` validates a `srd2024.dm.module/1` document and raises `ModuleError` listing every problem. `validate_module` returns the list and never raises. The original test module is `load_fixture()` ("The Lamplighter's Vault").
-- **Rules for agents:** the engine resolves everything, and the DM layer only narrates. Hook payloads carry ids, never story or secret text. Never put a module's `story`, `secrets[].text`, `hook`, object `contents` or links, or any hidden object, tile or token into a player-facing payload.
+- **Contracts:** `srd2024.dm.contracts` holds the frozen shapes.
+  - The hook vocabulary is `scene_enter`, `encounter_start`, `secret_revealed`, `object_used`, `arc_stage_changed`, `choice_prompt`, `resolution`, `retreat` and `party_status`. Each hook's payload has a fixed set of keys, given by `hook_fact_keys(hook)`.
+  - The DM layer emits only `arc_stage_changed` and `choice_prompt`, through `DMHookEmit` (`hook`, `scope`, optional `viewer_ids`, `payload`). A `choice_prompt` must name a module choice. The engine never emits `choice_prompt` itself.
+  - Exploration intents are `move`, `talk`, `interact`, `scout`, `choose`, `retreat` and `wait`.
+  - `PlayerView` also carries `active_actor_id`, whose turn it is.
+- **Object results:** an `ObjectResult` is DM scope. Players get `PlayerObjectResult`, from `player_object_result()`, which has no DC, no object HP and no linked effects.
+  - Flags on an `ObjectResult`: `noise` (may alert creatures), `sight_changed` and `move_changed` (an object's `blocks_sight` or `blocks_move` changed, so fog was recomputed), and, on the player form, `broke`.
+  - Each object state declares `blocks_move` and `blocks_sight`. A state that blocks either acts as an engine wall.
+- **Object rejection codes:** `unknown_object`, `not_visible`, `out_of_reach`, `bad_action`, `wrong_state`, `locked`, `barred`, `missing_tool`, `no_uses_left`, `insufficient_actions`, `not_your_turn` and `in_combat`.
+  - On a rejection, state doesn't change.
+  - The detail text is player-safe and never names a hidden object or secret. A hidden object is reported as `unknown_object`.
+- **Tokens:** enemy and neutral tokens carry `hp_band` only. Only party tokens (`PartyTokenView`) carry `hp` and `hp_max`.
+- **Narrator modes:** `off`, `offline` (template) or `broker` (an LLM through the gateway). Game state is identical in all three.
+- **Modules:** `srd2024.dm.module.load_module(path|dict)` validates a `srd2024.dm.module/1` document and raises `ModuleError` listing every problem. `validate_module` returns the list and never raises.
+  - Critical secrets need two reveal paths plus a `fallback`.
+  - `endings` (`on_retreat`, `on_defeat`) must be wired, and every resolution must be used.
+  - The original test module is `load_fixture()` ("The Lamplighter's Vault").
+- **Rules for agents:** the engine resolves everything, and the DM layer only narrates.
+  - Hook payloads carry ids, never story or secret text.
+  - The only exception is a choice's `prompt` and option `label`s, which are player-facing.
+  - Never put any of these into a player-facing payload: a module's `story`, `secrets[].text` or `hook`; object `contents`, links or DCs; enemy HP numbers; or any hidden object, tile or token.
 
 ## Attribution (CC-BY-4.0)
 

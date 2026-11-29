@@ -31,14 +31,16 @@ intent ──► engine.step_exploration ──► EngineEvent(s) ──► Hook
 | `scene_enter` | engine | `SceneEnterPayload` | party |
 | `encounter_start` | engine | `EncounterStartPayload` | party |
 | `secret_revealed` | engine | `SecretRevealedPayload` (id only) | party, or the listed viewers |
-| `object_used` | engine | `ObjectUsedPayload` (`ObjectResult`) | party |
+| `object_used` | engine | `ObjectUsedPayload`: party scope carries `PlayerObjectResult` (no DC, object HP or linked effects); a DM-scope copy adds `result_dm` (the full `ObjectResult`) | party, plus a dm copy |
 | `arc_stage_changed` | DM layer via `DMHookEmit` | `ArcStageChangedPayload` | party or dm |
-| `choice_prompt` | engine (module choices) or DM layer via `DMHookEmit` | `ChoicePromptPayload` | party |
+| `choice_prompt` | **DM layer only**, via `DMHookEmit`. It must name a module choice. The engine then opens the choice (`PlayerView.open_choice`) and accepts `choose`, and never emits `choice_prompt` itself. | `ChoicePromptPayload` | party |
 | `resolution` | engine | `ResolutionPayload` | party |
 | `retreat` | engine | `RetreatPayload` | party |
 | `party_status` | engine | `PartyStatusPayload` | party |
 
-Hook payloads carry **ids, never story text or secret text**. The DM layer looks text up in the module, which is DM scope, and puts into a `NarrationRequest.facts` only what the audience may know.
+Hook payloads carry **ids, never story text or secret text**. There is one exception: a choice's `prompt` and option `label`s are player-facing module text, written to be shown, so they may appear in `choice_prompt` payloads and in `PlayerView.open_choice`.
+
+Each hook's payload has a stable set of fact keys, `contracts.hook_fact_keys(hook)`: its TypedDict's required keys plus any of its optional keys. Narration templates may rely on exactly those keys. The DM layer looks text up in the module, which is DM scope, and puts into a `NarrationRequest.facts` only what the audience may know.
 
 `DMHookEmit` is the only way the DM layer writes into the event stream. The engine validates the hook, assigns the next `event_id`, records it in the trace, and changes no game state.
 
@@ -66,11 +68,15 @@ v1 resolves `door` (open, close, pick, force, bash with HP), `lever` (check with
   - `PlayerView` is everything one player's client may receive.
   - `TableView` is the party union.
   - `DMView` is DM and admin only, and is never serialized to a player.
+- Tokens: enemy and neutral tokens carry `hp_band` (unhurt, hurt, bloodied, down) and never numbers. Only party tokens are `PartyTokenView`, with `hp` and `hp_max`.
+- Delta ordering: tile lists are row-major (y, then x), and token and object lists are sorted by id. A viewer whose view didn't change gets no delta.
 - Leak rule: no player payload contains a hidden tile, a token on a tile that viewer can't see, a hidden object, an unrevealed secret id, or any story or secret text. Leak tests run on the serialized payloads.
 
 ## 7. Narration (provisional until CTO fixes it at I1)
 
-`NarrationRequest {request_id, event_id, hook, audience, viewer_ids, facts, style?, max_chars}` goes to the narrator, which sends back `NarrationLine {request_id, event_id, text, source, audience, viewer_ids}`. `source` is `off`, `template` or `gemini`. The template narrator is the default, and Gemini runs only through the existing gateway routing.
+`NarratorMode` is `off`, `offline` (the template narrator) or `broker` (an LLM through the gateway's model broker). These match the shipping `--narrator` modes.
+
+`NarrationRequest {request_id, event_id, hook, audience, viewer_ids, facts, style?, max_chars}` goes to the narrator, which sends back `NarrationLine {request_id, event_id, text, source, audience, viewer_ids}`. `source` is a `NarratorMode`. The template narrator (`offline`) is the default, and Gemini runs only through the existing gateway routing (`broker`).
 
 ## 8. Module format v1
 
@@ -87,14 +93,21 @@ The schema is `srd2024.dm.module/1`. One JSON document has these top-level keys:
   - `tool`, `reuse`, `cost`
   - `on_success` / `on_failure`: `{set_state, links[], reveal_secrets[], give_items[], noise}`
 - `items[]`: `id`, `name`, `story` (DM).
-- `secrets[]`: `id`, `text` (DM).
+- `secrets[]`: `id`, `text` (DM), `critical`, and `fallback`.
+  - `fallback` is `{trigger: "enter_room", room}` or `{trigger: "choice", choice}`. When the trigger fires, the engine reveals the secret to the party if nothing else has.
+  - A **critical** secret needs at least two reveal paths: runnable object actions that list it in `reveal_secrets`, or cast members' `talk_reveals`. It also needs a fallback.
 - `cast[]`: `id`, `name`, `monster` (SRD slug), `side`, `room`, `pos`, `story` (DM), `talk_reveals[]`.
 - `encounters[]`: `id`, `room`, `trigger {type: enter_room|object|talk|manual, ...}`, `cast_ids[]`, `max_rounds`, `on_victory`.
 - `hook` (DM), `arc {id, start_stage, stages[]}`, `choices[]` (`id`, `room`, `prompt`, `options[] {id, label, resolution}`), `resolutions[]` (`id`, `outcome`, `text`). These are **provisional** until the DM swarm's fields land through CTO.
+- `endings`: `{on_retreat, on_defeat}`, each naming a resolution with that outcome. The engine ends the session with `on_retreat` when the whole party leaves through an exit, and with `on_defeat` on a party wipe or a combat round timeout. Every resolution must be referenced by a choice option, an encounter's `on_victory`, or `endings`.
 - `prefabs[]`: `id`, `name`, `spec` (a `compile_character` spec), `items[]`.
 - `start`: `room`, `positions[]` (one per seat).
 
-`validate_module` checks the shape, every cross-reference, object state reachability (including states reached through links), and that positions are in bounds and off walls. It never raises on malformed input.
+`validate_module` checks:
+- the shape, and every cross-reference;
+- object state reachability, as a fixed point across objects that follows links only from actions that can actually run;
+- critical-secret reveal paths, and that every resolution is wired to something;
+- that room rectangles are inside the bounds (checked before any cells are enumerated) and that positions are in bounds and off walls. It never raises on malformed input.
 
 The fixture module `src/srd2024/dm/fixtures/lamplighters-vault.module.json` ("The Lamplighter's Vault") is original. It has a gatehouse, a goblin guardroom, a lever alcove, and a barred vault holding a chest and a prisoner, plus one choice and a retreat exit. It is the I2 module.
 
