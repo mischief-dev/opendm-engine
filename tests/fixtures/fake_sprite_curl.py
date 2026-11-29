@@ -11,6 +11,8 @@ is appended to $FAKE_LOG. Knobs (env):
   GET /v1beta/models then answers FAKE_MODEL like any allowed call.
 - FAKE_SLEEP: seconds each call takes (so a test can signal the drill mid-run).
 - FAKE_TERM_AFTER_KILL_PUT=1: right after the kill PUT, send SIGTERM to the calling drill script.
+- FAKE_READBACK_ALLOW_ALL: by default the read-back GET omits allow_all when it's false, like the real Sprites API
+  (#209). "true" reports allow_all true; "string-false" reports the string "false".
 """
 
 import json
@@ -105,7 +107,16 @@ def curl(argv: list[str]) -> int:
         if st.pop("fail_next_get", False):
             save(st)
             return 22
-        print(json.dumps({"connection": {"id": "DeaSns9CUT6lucCL8NRz1w", "provider": "gemini", "access_policy": st["policy"] or {}}}))
+        readback = dict(st["policy"] or {})
+        # The real Sprites API omits allow_all from the read-back when it's false (#209).
+        knob = os.environ.get("FAKE_READBACK_ALLOW_ALL", "")
+        if knob == "true":
+            readback["allow_all"] = True
+        elif knob == "string-false":
+            readback["allow_all"] = "false"
+        elif readback.get("allow_all") is False:
+            del readback["allow_all"]
+        print(json.dumps({"connection": {"id": "DeaSns9CUT6lucCL8NRz1w", "provider": "gemini", "access_policy": readback}}))
         return 0
     if url and ".sprites.app" in url:
         print(os.environ.get("FAKE_ANON", "401"), end="")

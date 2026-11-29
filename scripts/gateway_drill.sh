@@ -353,7 +353,15 @@ except Exception:
     print("POLICY MISMATCH: the read-back is not JSON")
     sys.exit(1)
 extra = {k: v for k, v in got.items() if k not in want and v not in (None, False, [], "")}
-bad = {k: (want[k], got.get(k)) for k in want if got.get(k) != want[k]}
+# The Sprites API leaves allow_all out of the read-back when it's false (#209), so a missing allow_all counts as
+# false. Only that key, and only when absent: a present value must be exactly JSON false (not "false", not 0).
+if "allow_all" not in got:
+    got = {**got, "allow_all": False}
+def differs(k):
+    if k == "allow_all":
+        return got[k] is not want[k]
+    return got.get(k) != want[k]
+bad = {k: (want[k], got.get(k)) for k in want if differs(k)}
 print("POLICY MATCHES" if not bad and not extra else f"POLICY MISMATCH: differs={bad} unexpected={extra}")
 sys.exit(1 if bad or extra else 0)
 PY
