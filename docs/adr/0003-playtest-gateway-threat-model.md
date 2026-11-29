@@ -70,3 +70,32 @@ Residual risks, accepted for 5 invited testers:
 - Children must speak contract v1 (#181). The tests use a fake child for the broker flow, plus the real `bin/srd-web --gateway` for proxying (`tests/test_gateway_real_child.py`).
 - **Dependency:** hosted LLM play needs Track B (#180). Until then the builder offers only offline drivers, so testers can play but can't start AI-seat runs (#72 P2). The gateway doesn't work around this.
 - **Data kept:** tester handle, hashed secrets, run counts and cost, feedback, and traces (including table talk and NL text; testers are told). No email. IPs exist only in memory for rate limits. The policy is 90-day retention and deletion on request.
+
+## Addendum: hosting on a Sprite (CTO hosting plan rev 2, #187)
+
+- Date: 2026-11-28 (decisions), recorded 2026-11-29
+- Runbook: [docs/hosting.md](../hosting.md). Kill drill: [scripts/gateway_drill.sh](../../scripts/gateway_drill.sh) (#188)
+- Status: hosting design accepted. Exposure still needs CTO sign-off and Patrick's approval (#72 gates).
+
+### Decision
+
+| Piece | Decision |
+|---|---|
+| Platform | One Sprite, `srd-playtest-live` (label `srd-key=gemini-live`), in org `admin-mischief-dev`. A throwaway `srdtest-dryrun`, with its own dummy connector, is used for the test run. It replaces the Fly Machines plan (rev 1). |
+| Provider key | The paid Gemini key lives **only** in a Sprites Custom API connector. The Sprite never holds it: no env var, no file, and nothing in the gateway config. The connector's access policy is deny-by-default. It admits only a Sprite matching **both** `name_prefix: srd-playtest-live` **and** the label `srd-key=gemini-live`, and it has the endpoint allowlist `/v1beta/openai/chat/completions`. Every policy write is a full PUT of a reviewed file (`docs/hosting/connector-policy-*.json`), then read back and diffed. The connector is deleted only at teardown, because deleting it destroys the key. Patrick creates the key himself, in a dedicated Google project with a quota and a budget alert. |
+| Process isolation | A root-owned launcher hides `/.sprite` in a mount namespace, drops to uid `srdgw` (10001) with no sudo, and execs the gateway. A self-test runs before the gateway starts and refuses to start (fails closed) if any of these hold: it's still root, sudo works, `/.sprite` is visible, the data dir isn't 0700 and owned by `srdgw`, or egress reaches anything but `api.sprites.dev`. |
+| Egress | Only `api.sprites.dev`, the connector gateway. Everything else is denied by the Sprite's network policy, which the Sprite can't change from inside. |
+| URL | `https://srd-playtest-live-<org-id>.sprites.app` stays `url-auth sprite` (org members only) through calibration and the kill drill. It switches to `public` only after CTO sign-off and Patrick's approval. |
+| Retention | Traces and feedback are purged 30 days after the playtest ends, and the audit log after 90. No manual checkpoints after go-live. The Sprite is destroyed at the end. |
+| Kill switch | Four layers, mildest first (drilled by #188): (1) `srd-gateway kill on`; (2) `sprite config update --url-auth sprite`; (3) a full PUT of the connector deny policy (`connector-policy-kill.json`: no matching prefix or label, `blocked_endpoints: ["/*"]`; not `{}`, which may mean unrestricted); (4) `sprite destroy` as the last resort. **Stopping the service is not a kill**, because any request to the URL wakes it again. |
+
+### Residual risks: ACCEPTED by Patrick, Nov 28 2026
+
+| # | Risk | Bound |
+|---|---|---|
+| R1 | The platform's `sprite` user keeps passwordless sudo, so escaping the mount namespace and uid drop means root inside the Sprite. | The key never leaves the connector. But the connector gateway authenticates the **Sprite**, not the process, so root can call it directly and bypass the gateway's per-run, per-tester and global caps; **those caps don't apply to a root attacker**. Model spend is then limited only by the Google project quota and budget alert, and by kill layer 3 (removing the Sprite from the connector policy). Tester data on the Sprite is readable. |
+| R2 | Automatic Sprite checkpoints may keep tester data after the 30-day purge, until Fly prunes them. | No manual checkpoints after go-live; the Sprite is destroyed at the end. |
+| R3 | Members of the Fly org `admin-mischief-dev` can read tester data (handles, traces, feedback). | Small org; testers are told what's kept; no email is stored. |
+| R4 | If the Sprite's proxy provides no trustworthy client-IP header, the `/i/` invite limiter is global rather than per IP. | Invites are 128-bit, single use and expire in 7 days; there are only 5 testers; the same 404 is returned for every failure. |
+
+This addendum supersedes the earlier "Host compromise" mitigation, which had the key as a platform secret from 1Password: with the connector, the host never holds the key. It also supersedes the residual risk "Client IPs are the TCP peer", which R4 now covers.
