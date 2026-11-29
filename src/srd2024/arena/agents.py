@@ -35,6 +35,7 @@ from typing import Any, Callable, Protocol
 
 from srd2024.engine.combat import (
     ON_HIT_SMITES,
+    _has_sneak_attack,
     compute_cover,
     distance_ft,
     grid_square,
@@ -325,6 +326,63 @@ def _alive_enemies(observation: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         out.append(e)
     return out
+
+
+# #167: a melee square next to this many able enemies is "exposed". A skirmisher PC (one with Sneak Attack) doesn't
+# end its approach there when a safer melee square or a ranged attack is available. Front-liners are meant to draw
+# attacks and keep closing on their priority target: applying the check to them lost crypt-of-ghouls fights in the
+# bench (the fighter left the Ghast for a quieter square).
+MELEE_EXPOSURE_LIMIT = 3
+_CANNOT_THREATEN = frozenset({"incapacitated", "paralyzed", "petrified", "stunned", "unconscious"})
+
+
+def _melee_threats(
+    pos: dict[str, int], enemies: list[dict[str, Any]], terrain: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """Enemies that could attack `pos` in melee: within 5 ft, with line of sight, and able to act (#167)."""
+    return [
+        e
+        for e in enemies
+        if distance_ft(pos, e["position"]) <= 5
+        and has_line_of_sight(pos, e["position"], terrain)
+        and not (_condition_set(e) & _CANNOT_THREATEN)
+    ]
+
+
+def _safer_melee_square(
+    origin: dict[str, int],
+    max_move_ft: int,
+    ranked_enemies: list[dict[str, Any]],
+    allies: list[dict[str, Any]],
+    priority: Callable[[dict[str, Any]], float],
+    *,
+    occupied: set[tuple[int, int]] | None,
+    bounds: dict[str, int] | None,
+    terrain: dict[str, Any] | None,
+    is_prone: bool,
+) -> tuple[dict[str, int], dict[str, Any]] | None:
+    """The best reachable square within 5 ft of an enemy that is next to fewer than `MELEE_EXPOSURE_LIMIT` able
+    enemies, with the enemy to strike from it, or None (#167).
+
+    Ranked deterministically: fewest threats, then a flank (an ally already next to the target), then allies
+    adjacent to the square, then target priority, then the movement it costs, then coordinates.
+    """
+    best: tuple[tuple[Any, ...], dict[str, int], dict[str, Any]] | None = None
+    reach_map = reachable_grid_costs(origin, max_move_ft, bounds, terrain, is_prone=is_prone)
+    for (cx, cy), cost in reach_map.items():
+        cpos = {"x": cx, "y": cy}
+        if (cx, cy) == (int(origin["x"]), int(origin["y"])) or not _is_free(cpos, occupied):
+            continue
+        threats = _melee_threats(cpos, ranked_enemies, terrain)
+        if not threats or len(threats) >= MELEE_EXPOSURE_LIMIT:
+            continue
+        target = max(threats, key=priority)
+        flank = any(distance_ft(a["position"], target["position"]) <= 5 for a in allies)
+        ally_adj = sum(1 for a in allies if distance_ft(a["position"], cpos) <= 5)
+        key = (len(threats), 0 if flank else 1, -ally_adj, -priority(target), cost, cx * 10000 + cy)
+        if best is None or key < best[0]:
+            best = (key, cpos, target)
+    return None if best is None else (best[1], best[2])
 
 
 def _conscious_allies(observation: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2985,10 +3043,43 @@ class HeuristicTacticalDriver:
                 terrain=terrain,
                 is_prone=is_prone,
             )
+            rationale = f"Closing to melee reach of {move_target['name']}."
+            # #167: a skirmisher doesn't walk into a square where MELEE_EXPOSURE_LIMIT+ enemies can swing at it. It
+            # takes a safer melee square if one is reachable; otherwise, with a ranged attack available, it stays put
+            # and shoots.
+            if (
+                dest != self_pos
+                and is_party
+                and _has_sneak_attack(self_data)
+                and len(_melee_threats(dest, enemies, terrain)) >= MELEE_EXPOSURE_LIMIT
+            ):
+                safer = _safer_melee_square(
+                    self_pos,
+                    rem_move,
+                    ranked_enemies,
+                    allies,
+                    lambda e: self._target_priority(e, self_pos),
+                    occupied=occupied,
+                    bounds=bounds,
+                    terrain=terrain,
+                    is_prone=is_prone,
+                )
+                can_shoot = any(
+                    self._non_immune_weapon_targets(wp, enemies, self_pos, _weapon_max_range(wp)[1], terrain=terrain)
+                    for wp in ranged_wps
+                )
+                if safer is not None:
+                    dest, move_target = safer
+                    rationale = (
+                        f"Closing to melee reach of {move_target['name']} from a square fewer than "
+                        f"{MELEE_EXPOSURE_LIMIT} enemies can reach."
+                    )
+                elif can_shoot:
+                    dest = self_pos  # fall through to the ranged attack below
             if dest != self_pos:
                 return AgentDecision(
                     intent={"type": "move", "actor_id": actor_id, "to": dest},
-                    rationale=f"Closing to melee reach of {move_target['name']}.",
+                    rationale=rationale,
                     table_talk=None,
                 )
 
