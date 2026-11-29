@@ -319,6 +319,7 @@ function paint() {
       el("span", { class: `pill tt-st-${s.status}`, text: statusText(s) }),
       s.view ? el("span", { class: "pill", text: `Round ${s.view.round}` }) : null,
       el("span", { class: "pill", text: `Seat: ${s.seat || "default"}` }),
+      s.status !== "builder" && s.human_reactions ? el("span", { class: "pill", text: `Reactions: ${s.human_reactions}` }) : null,
     ),
   );
   if (s.result) {
@@ -454,6 +455,7 @@ function paintMe(view) {
   if (r.surge_action) tags.append(badge("Action Surge Ready", "on"));
   if (r.attacks_remaining > 0) tags.append(badge(`Attacks left: ${r.attacks_remaining}`, "on"));
   if (me.heroic_inspiration) tags.append(badge("Heroic Inspiration", "on"));
+  if (me.reaction_policy) tags.append(badge(`Reactions: ${me.reaction_policy}`, me.reaction_policy === "none" ? "bad" : "fx"));
   const classRes = me.class_resources && typeof me.class_resources === "object" ? me.class_resources : {};
   const RES_LABELS = {
     second_wind: "Second Wind",

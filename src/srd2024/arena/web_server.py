@@ -60,7 +60,7 @@ from .builder import (
 )
 from .human import HumanDriver, _sanitize_hook_for_hud, build_human_action_menu
 from .scenarios import load_scenario
-from .session import load_session_checkpoint, run_interactive_session, save_session_checkpoint
+from .session import REACTION_POLICIES, load_session_checkpoint, run_interactive_session, save_session_checkpoint
 
 BIND_HOST = "127.0.0.1"
 MAX_BODY_BYTES = 8 * 1024
@@ -165,6 +165,7 @@ class TabletopConfig:
     builder_mode: bool = False
     dungeon: str | dict[str, Any] | None = None
     allow_short_rest: bool = True
+    human_reactions: str = "manual"
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -245,6 +246,11 @@ def client_view(observation: dict[str, Any]) -> dict[str, Any]:
                 "successes": int((me.get("death_saves") or {}).get("successes", 0)),
                 "failures": int((me.get("death_saves") or {}).get("failures", 0)),
             },
+            **(
+                {"reaction_policy": str(me["reaction_policy"])}
+                if isinstance(me.get("reaction_policy"), str) and me.get("reaction_policy")
+                else {}
+            ),
         },
         "allies": [
             {
@@ -498,6 +504,10 @@ class TabletopSession:
         rules: RulesStore,
         nl_driver: BaseLLMDriver | None = None,
     ) -> None:
+        if not isinstance(config.human_reactions, str) or config.human_reactions not in REACTION_POLICIES:
+            raise ValueError(
+                f"human_reactions must be one of {', '.join(REACTION_POLICIES)}, got {config.human_reactions!r}."
+            )
         self.config = config
         self.rules = rules
         self.nl_driver = nl_driver
@@ -680,6 +690,7 @@ class TabletopSession:
                     max_rounds=cfg.max_rounds,
                     max_actions_per_turn=cfg.max_actions_per_turn,
                     max_retries_per_action=cfg.max_retries_per_action,
+                    human_reactions=cfg.human_reactions,
                     resume_path=resume,
                     api_base=cfg.api_base,
                     api_key_env=cfg.api_key_env,
@@ -786,6 +797,7 @@ class TabletopSession:
                     max_rounds=cfg.max_rounds,
                     max_actions_per_turn=cfg.max_actions_per_turn,
                     max_retries_per_action=cfg.max_retries_per_action,
+                    human_reactions=cfg.human_reactions,
                     api_base=cfg.api_base,
                     api_key_env=cfg.api_key_env,
                     temperature=cfg.temperature,
@@ -880,6 +892,7 @@ class TabletopSession:
                     "enemy_driver": enemy_driver_cfg,
                     "seats": seats_cfg,
                     "allow_short_rest": effective_allow_rest,
+                    "human_reactions": str(cfg.human_reactions),
                     "max_actions_per_turn": int(cfg.max_actions_per_turn),
                     "max_retries_per_action": int(cfg.max_retries_per_action),
                 },
@@ -1119,6 +1132,7 @@ class TabletopSession:
             self.config.enemy_agent = launch_spec["enemy_agent"]
             self.config.seed = int(launch_spec["seed"])
             self.config.allow_short_rest = bool(launch_spec.get("allow_short_rest", True))
+            self.config.human_reactions = str(launch_spec.get("human_reactions", "manual"))
             if mode == "dungeon":
                 compiled_spec = copy.deepcopy(launch_spec["dungeon"])
                 self.config.dungeon = launch_spec["dungeon"]
@@ -1270,6 +1284,7 @@ class TabletopSession:
                 "status": self.status,
                 "scenario": {"id": self._scenario_id, "name": self._scenario_name},
                 "seat": self.config.play_as,
+                "human_reactions": self.config.human_reactions,
                 "features": {
                     "nl": self.nl_driver is not None,
                     "save": self.config.save_path is not None,
@@ -1847,6 +1862,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dungeon", default=None, help="Built-in dungeon ID or path to dungeon JSON for multi-room play.")
     p.add_argument("--rules", default=None, help="Path to rules.json (overrides SRD2024_RULES and dist/rules.json).")
     p.add_argument("--as", dest="play_as", default=None, help="Seat to play: a combatant ID (e.g. pc-bram), 'party', or 'dm'.")
+    p.add_argument(
+        "--human-reactions",
+        dest="human_reactions",
+        choices=list(REACTION_POLICIES),
+        default="manual",
+        help="Reactions the engine takes for your seats: manual (default: never casts Shield for you; Opportunity "
+        "Attacks and Parry still happen), conserve (Shield only on big hits, keeps the last slot), auto (Shield on "
+        "every hit it would turn), none (no reactions at all). AI seats use conserve.",
+    )
     p.add_argument("--seat", dest="seats", action="append", default=None, help="Per-seat driver override '<combatant_id>=<driver_spec>' (repeatable).")
     p.add_argument("--party-agent", default="heuristic-tactical", help="AI driver for non-human party seats.")
     p.add_argument("--enemy-agent", default="heuristic-tactical", help="AI driver for non-human enemy seats.")
@@ -1928,6 +1952,7 @@ def config_from_args(args: argparse.Namespace) -> TabletopConfig:
         force=bool(args.force),
         builder_mode=builder_mode,
         dungeon=getattr(args, "dungeon", None) if not builder_mode else None,
+        human_reactions=getattr(args, "human_reactions", "manual"),
     )
 
 
