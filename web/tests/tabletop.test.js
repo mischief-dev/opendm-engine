@@ -431,3 +431,16 @@ test("unified finish-screen actions model works for single encounters and multi-
   assert.equal(builderDone.actions.find((a) => a.id === "edit_builder").label, "Edit & Rerun");
   assert.equal(downloadName(null, "custom.dungeon.json"), "custom.dungeon.json");
 });
+
+test("validateState accepts and fail-closes on human_reactions and view.self.reaction_policy (#159)", () => {
+  for (const pol of ["manual", "conserve", "auto", "none"]) {
+    const s = state({ human_reactions: pol });
+    s.view.self.reaction_policy = pol;
+    assert.equal(validateState(s).ok, true, pol);
+  }
+  assert.equal(validateState(state({ human_reactions: "sometimes" })).ok, false);
+  assert.equal(validateState(state({ human_reactions: 42 })).ok, false);
+  const badSelf = state({ human_reactions: "manual" });
+  badSelf.view.self.reaction_policy = "sometimes";
+  assert.equal(validateState(badSelf).ok, false);
+});

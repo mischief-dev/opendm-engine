@@ -470,6 +470,7 @@ def execute_arena_dungeon_play(
     force: bool = False,
     input_fn: Any = input,
     output_fn: Any = print,
+    human_reactions: str = "manual",
 ) -> dict[str, Any]:
     """Run an interactive human-in-the-loop 5e 2024 (SRD 5.2) multi-room dungeon."""
     from srd2024.arena import create_driver
@@ -511,6 +512,7 @@ def execute_arena_dungeon_play(
         allow_short_rest=allow_short_rest,
         max_actions_per_turn=max_actions_per_turn,
         max_retries_per_action=max_retries_per_action,
+        human_reactions=human_reactions,
         out_trace=out_trace,
         force=force,
         api_base=api_base,
@@ -988,6 +990,15 @@ def add_arena_subcommands(
         help="Seat role to play: a combatant ID (e.g. pc-aldric), 'party', or 'dm'.",
     )
     p_dplay.add_argument(
+        "--human-reactions",
+        dest="human_reactions",
+        choices=["manual", "conserve", "auto", "none"],
+        default="manual",
+        help="Reactions the engine takes for your seats: manual (default: never casts Shield for you; Opportunity "
+        "Attacks and Parry still happen), conserve (Shield only on big hits, keeps the last slot), auto (Shield on "
+        "every hit it would turn), none (no reactions at all). AI seats use conserve.",
+    )
+    p_dplay.add_argument(
         "--seat",
         dest="seats",
         action="append",
@@ -1306,6 +1317,7 @@ def run_arena_cli_command(
             force=bool(getattr(args, "force", False)),
             input_fn=dplay_in,
             output_fn=dplay_out,
+            human_reactions=getattr(args, "human_reactions", "manual"),
         )
         if result.get("status") == "paused":
             return "arena_play_paused", result, 0

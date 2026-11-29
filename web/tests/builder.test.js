@@ -6,6 +6,8 @@ import {
   DEFAULT_LIMITS,
   MAX_IMPORT_BYTES,
   POINT_BUY_BUDGET,
+  REACTION_POLICIES,
+  REACTION_POLICY_LABELS,
   STANDARD_ARRAY,
   XP_TABLE_2024,
   addPartyMember,
@@ -438,6 +440,45 @@ test("PC Customize drawer model handles armor/weapons, masteries, species/backgr
   assert.deepEqual(spAddOk.spec.cantrips, ["fire-bolt", "ray-of-frost"]);
   const spRem = togglePcSpell(spAddOk.spec, "fire-bolt", true, 3);
   assert.deepEqual(spRem.spec.cantrips, ["ray-of-frost"]);
+});
+
+test("builder human_reactions defaults to manual, validates, emits in launch payload, and hydrates (#159)", () => {
+  assert.deepEqual(REACTION_POLICIES, ["manual", "conserve", "auto", "none"]);
+  for (const pol of REACTION_POLICIES) {
+    assert.equal(typeof REACTION_POLICY_LABELS[pol], "string");
+    assert.ok(REACTION_POLICY_LABELS[pol].length > 0);
+  }
+  const cat = sampleCatalog();
+  let st = createBuilderState(cat);
+  assert.equal(st.human_reactions, "manual");
+  st = adjustRoomMonster(st, { slug: "goblin-warrior", name: "Goblin Warrior", cr: 0.25, xp: 50, coverage: "full" }, 1).state;
+
+  // Valid policies emit cleanly in launch payload.
+  for (const pol of REACTION_POLICIES) {
+    st.human_reactions = pol;
+    const built = buildLaunchPayload(st);
+    assert.equal(built.ok, true, pol);
+    assert.equal(built.payload.human_reactions, pol);
+  }
+
+  // Invalid policy fails closed locally.
+  st.human_reactions = "sometimes";
+  const bad = buildLaunchPayload(st);
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors.join(" "), /reaction policy/i);
+
+  // Draft hydration keeps valid human_reactions and falls back to manual on missing/invalid values.
+  st.human_reactions = "conserve";
+  const validPayload = buildLaunchPayload(st).payload;
+  const hydrated = builderStateFromDraft(validPayload, cat);
+  assert.equal(hydrated.ok, true);
+  assert.equal(hydrated.state.human_reactions, "conserve");
+
+  const fallbackDraft = { ...validPayload, human_reactions: "bogus" };
+  assert.equal(builderStateFromDraft(fallbackDraft, cat).state.human_reactions, "manual");
+  const missingDraft = { ...validPayload };
+  delete missingDraft.human_reactions;
+  assert.equal(builderStateFromDraft(missingDraft, cat).state.human_reactions, "manual");
 });
 
 test("builder modules obey strict ADR 0001 CSP and stay off the Pages allowlist", () => {

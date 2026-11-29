@@ -39,7 +39,7 @@ from .scenarios import (
     _summarize_enemy_entry,
     _summarize_party_entry,
 )
-from .session import run_interactive_session
+from .session import REACTION_POLICIES, run_interactive_session
 
 BUILTIN_DUNGEON_IDS: tuple[str, ...] = ("ashfall-keep",)
 
@@ -1935,6 +1935,7 @@ def run_interactive_dungeon(
     allow_short_rest: bool = True,
     max_actions_per_turn: int = 6,
     max_retries_per_action: int = 2,
+    human_reactions: str = "manual",
     out_trace: str | Path | None = None,
     force: bool = False,
     api_base: str | None = None,
@@ -1942,6 +1943,10 @@ def run_interactive_dungeon(
     temperature: float = 0.0,
 ) -> dict[str, Any]:
     """Run an interactive multi-room CLI dungeon with Short Rest prompts between rooms."""
+    if not isinstance(human_reactions, str) or human_reactions not in REACTION_POLICIES:
+        raise ValueError(
+            f"human_reactions must be one of {', '.join(REACTION_POLICIES)}, got {human_reactions!r}."
+        )
     compiled = load_dungeon(dungeon, rules)
     party_carryover = init_party_carryover(compiled["party"], rules)
     total_rooms = len(compiled["rooms"])
@@ -1976,6 +1981,7 @@ def run_interactive_dungeon(
             seed=room_seed,
             max_actions_per_turn=max_actions_per_turn,
             max_retries_per_action=max_retries_per_action,
+            human_reactions=human_reactions,
             api_base=api_base,
             api_key_env=api_key_env,
             temperature=temperature,
@@ -2079,6 +2085,7 @@ def run_interactive_dungeon(
             "enemy_driver": enemy_driver_cfg,
             "seats": seats_cfg,
             "allow_short_rest": effective_allow_rest,
+            "human_reactions": str(human_reactions),
             "max_actions_per_turn": int(max_actions_per_turn),
             "max_retries_per_action": int(max_retries_per_action),
         },
