@@ -178,8 +178,14 @@ class Gateway:
             self._threads.append(t)
 
     def _housekeeping(self) -> None:
+        last_purge = 0.0
         while not self._stop.wait(1.0):
             try:
+                if time.monotonic() - last_purge >= 3600:
+                    last_purge = time.monotonic()
+                    from .retention import purge
+
+                    purge(self.config, self.store, self.audit)
                 self.killed()
                 self.children.reap_idle()
                 for tid in self.children.live_testers():  # a revoke from the CLI process
@@ -344,8 +350,20 @@ class _PublicHandler(_Base):
     do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_TRACE = do_CONNECT = _not_allowed  # noqa: N815
 
     def _client_ip(self) -> str:
+        """The TCP peer, or, when `client_ip_header` is configured, that one header (the H1 probe's proven header,
+        which the platform's proxy overwrites). Exactly one well-formed IP value or the shared "unknown" bucket; never
+        a chain such as X-Forwarded-For (#190)."""
+        name = self.server.gw.config.client_ip_header
+        raw: str | None
+        if name is None:
+            raw = self.client_address[0]
+        else:
+            values = self.headers.get_all(name) or []
+            if len(values) != 1:
+                return "unknown"
+            raw = values[0].strip()
         try:
-            return str(ipaddress.ip_address(self.client_address[0]))
+            return str(ipaddress.ip_address(raw))
         except ValueError:
             return "unknown"
 
@@ -383,7 +401,8 @@ class _PublicHandler(_Base):
         gw = self.server.gw
         if self.command != "GET":
             raise BadRequest(405, "Method not allowed.")
-        if not gw.invite_rate.allow(self._client_ip()):
+        if not gw.invite_rate.allow(self._client_ip()) or not gw.store.invite_attempt_allowed(
+                gw.config.limits.invite_global_per_hour):
             self._json(429, {"error": "Too many attempts."}, {"Retry-After": "3600"})
             return
         cfg = gw.config
@@ -525,12 +544,18 @@ def build_parser() -> argparse.ArgumentParser:
     k = sub.add_parser("kill", help="Kill switch: 'on' makes every route 503 and stops all children.")
     k.add_argument("state", choices=["on", "off"])
     sub.add_parser("status", help="Testers, tokens and today's spend.")
+    pg = sub.add_parser("purge", help="Apply the retention policy now (traces/feedback after the playtest window, "
+                                      "old audit lines).")
+    pg.add_argument("--dry-run", action="store_true", help="Report what would be purged; change nothing.")
     c = sub.add_parser("calibrate", help="Run real LLM-seat matches through the broker; report tokens and USD per run. "
                                          "Spends real budget (counts toward the global daily cap).")
     c.add_argument("--runs", type=int, default=3, help="Number of runs, 1-10 (default 3).")
     c.add_argument("--scenario", default="goblin-ambush", help="Built-in scenario the LLM party plays.")
     c.add_argument("--seed", type=int, default=1)
     c.add_argument("--max-tokens", type=int, default=None, help="Per-call output cap (<= provider.max_tokens).")
+    c.add_argument("--provider-api", choices=["openai", "gemini"], default=None,
+                   help="Override provider.api for this calibration (e.g. the native Gemini path, #190).")
+    c.add_argument("--stream", action="store_true", help="With --provider-api gemini: use streamGenerateContent.")
     return p
 
 
@@ -556,6 +581,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.max_tokens is not None and not 16 <= args.max_tokens <= config.provider.max_tokens:
             print(f"--max-tokens must be 16..{config.provider.max_tokens}", file=sys.stderr)
             return 2
+        if args.provider_api is not None or args.stream:
+            import dataclasses
+
+            api = args.provider_api or config.provider.api
+            if args.stream and api != "gemini":
+                print("--stream needs the gemini API", file=sys.stderr)
+                return 2
+            config = dataclasses.replace(config, provider=dataclasses.replace(
+                config.provider, api=api, gemini_stream=bool(args.stream)))
         gw = Gateway(config, bind="127.0.0.1", port=0)
         gw.start()
         try:
@@ -596,6 +630,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"kill switch {args.state} ({kf}); a running gateway "
               + ("returns 503 and stops every child within about a second" if args.state == "on"
                  else "resumes within about a second (children respawn on the next visit)"))
+        return 0
+    if args.cmd == "purge":
+        from .retention import purge
+
+        print(json.dumps(purge(config, store, audit, dry_run=args.dry_run), indent=2))
         return 0
     if args.cmd == "status":
         rows = store.q("SELECT id, handle, revoked_at FROM testers ORDER BY created_at")

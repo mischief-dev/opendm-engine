@@ -78,6 +78,29 @@ class TestCalibrate(unittest.TestCase):
         self.assertIsNotNone(rows[0]["revoked_at"], "revoked despite the failure")
         self.assertEqual(gw.store.tester_count(), 0)
 
+    def test_native_gemini_path(self) -> None:
+        """#190: calibrate through the native Gemini transport (generateContent and the stream)."""
+        from tests.test_gateway_h2 import NATIVE, FakeGemini
+
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                fake = FakeGemini(stream=stream)
+                gw = Gateway(make_config(Path(tmp.name) / "gw", provider={**NATIVE, "gemini_stream": stream},
+                                         caps={"per_run_usd": 5.0, "per_tester_day_usd": 10.0, "global_day_usd": 25.0}),
+                             transport=fake, clock=Clock())
+                gw.start()
+                self.addCleanup(gw.shutdown)
+                report = calibrate(gw, runs=1, scenario="goblin-ambush")
+                self.assertEqual(report["summary"]["completed_runs"], 1)
+                run = report["runs"][0]
+                self.assertGreater(run["calls"], 0)
+                self.assertEqual(run["output_tokens"], 200 * run["calls"], "thoughts billed as output")
+                self.assertEqual(run["cached_tokens"], 600 * run["calls"])
+                self.assertIn(":streamGenerateContent" if stream else ":generateContent", fake.calls[0][0])
+                self.assertIn("gemini", report["provider_api"])
+
     def test_runs_are_bounded(self) -> None:
         gw = self._gateway()
         for bad in (0, 11):

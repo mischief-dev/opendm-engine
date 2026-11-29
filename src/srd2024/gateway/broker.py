@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import math
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -28,6 +29,9 @@ from .httputil import RUN_ID_RE, BadRequest
 from .store import AuditLog, Store, sha256_hex
 
 Transport = Callable[[str, dict[str, str], bytes, float], tuple[int, bytes]]
+# Transport outcomes that aren't HTTP answers (#200 MF1): the request may or may not have reached the provider.
+NOT_SENT = 598  # connect/DNS failure: nothing was sent, nothing billed
+LOST_AFTER_SEND = 599  # timeout, short read, any read error: the provider may have billed; charge the reservation
 _ROLES = frozenset({"system", "user", "assistant"})
 MAX_MESSAGES = 200
 CHARS_PER_TOKEN_FLOOR = 2.0  # conservative prompt-token estimate for the reservation
@@ -37,10 +41,32 @@ def urllib_transport(url: str, headers: dict[str, str], body: bytes, timeout: fl
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     opener = urllib.request.build_opener(_NoRedirect)
     try:
-        with opener.open(req, timeout=timeout) as resp:
-            return int(resp.status), resp.read(4 * 1024 * 1024)
+        resp = opener.open(req, timeout=timeout)
     except urllib.error.HTTPError as exc:
-        return int(exc.code), exc.read(64 * 1024)
+        try:
+            return int(exc.code), exc.read(64 * 1024)
+        except Exception:  # noqa: BLE001 - a broken error body still came from the provider
+            return int(exc.code), b""
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, (ConnectionRefusedError, socket.gaierror)):
+            return NOT_SENT, b""
+        return LOST_AFTER_SEND, b""
+    except (ConnectionRefusedError, socket.gaierror):
+        return NOT_SENT, b""
+    except Exception:  # noqa: BLE001 - timeout or anything else once the request may be out
+        return LOST_AFTER_SEND, b""
+    cap = 4 * 1024 * 1024
+    try:
+        with resp:
+            data = resp.read(cap)
+            # read(amt) returns a short body silently when the peer closes early: anything still owed by
+            # Content-Length (or more than the cap) means the response was lost after send.
+            if (resp.length or 0) > 0 or (len(data) == cap and resp.read(1)):
+                return LOST_AFTER_SEND, b""
+            return int(resp.status), data
+    except Exception:  # noqa: BLE001 - IncompleteRead, timeout mid-body, reset: the call happened
+        return LOST_AFTER_SEND, b""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -62,7 +88,8 @@ class Broker:
         self.killed = killed
         self.self_url = self_url
         self.transport = transport
-        self._api_key = api_key if api_key is not None else config.provider.read_key()
+        self._api_key = (api_key if api_key is not None else config.provider.read_key()) \
+            if config.provider.auth == "bearer" else None
         self.trace_reader = trace_reader or (lambda tester_id, run_id: None)
         self.question_for = question_for or (lambda trace, run_id: None)
         # Lock order: always this lock first, then the store's. Provider calls run outside it.
@@ -260,6 +287,113 @@ class Broker:
         cost = self.config.provider.pricing.cost(prompt, output, cached)
         return prompt, output, cached, cost
 
+    # ---- upstream wire formats (#190)
+
+    def _upstream_request(self, req: dict[str, Any]) -> tuple[str, bytes]:
+        p = self.config.provider
+        if p.api == "openai":
+            return f"{p.base_url}/chat/completions", json.dumps(req).encode("utf-8")
+        system = [m["content"] for m in req["messages"] if m["role"] == "system"]
+        turns = [m for m in req["messages"] if m["role"] != "system"]
+        if not turns:  # system-only prompt: Gemini needs at least one content turn
+            turns, system = [{"role": "user", "content": "\n\n".join(system)}], []
+        gen: dict[str, Any] = dict(p.extra_body)
+        gen.update({"maxOutputTokens": req["max_tokens"], "candidateCount": 1})
+        if p.thinking_level != "none":
+            gen["thinkingConfig"] = {"thinkingLevel": p.thinking_level}
+        body: dict[str, Any] = {
+            "contents": [{"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
+                         for m in turns],
+            "generationConfig": gen,
+        }
+        if system:
+            body["systemInstruction"] = {"parts": [{"text": "\n\n".join(system)}]}
+        method = "streamGenerateContent?alt=sse" if p.gemini_stream else "generateContent"
+        return f"{p.base_url}/v1beta/models/{p.model}:{method}", json.dumps(body).encode("utf-8")
+
+    def _parse_upstream(self, raw: bytes) -> tuple[dict[str, Any] | None, tuple[int, int, int, float] | None]:
+        """(an OpenAI-shaped completion or None, (prompt, output, cached, usd) or None)."""
+        try:
+            text = raw.decode("utf-8") if raw else ""
+        except UnicodeDecodeError:
+            return None, None
+        if self.config.provider.api == "openai":
+            try:
+                payload = json.loads(text) if text else None
+            except ValueError:
+                return None, None
+            if not isinstance(payload, dict):
+                return None, None
+            return payload, self._usage_cost(payload.get("usage"))
+        chunks: list[Any] = []
+        if self.config.provider.gemini_stream:
+            for line in text.splitlines():
+                if line.startswith("data:"):
+                    try:
+                        chunks.append(json.loads(line[5:].strip()))
+                    except ValueError:
+                        continue
+        else:
+            try:
+                chunks = [json.loads(text)] if text else []
+            except ValueError:
+                chunks = []
+        parts_text: list[str] = []
+        finish: str | None = None
+        meta: dict[str, int] = {}
+        final_meta: dict[str, int] | None = None
+        for ch in chunks:
+            if not isinstance(ch, dict):
+                continue
+            um = ch.get("usageMetadata")
+            cands = ch.get("candidates")
+            if isinstance(cands, list) and cands and isinstance(cands[0], dict):
+                c0 = cands[0]
+                content = c0.get("content") if isinstance(c0.get("content"), dict) else {}
+                for part in content.get("parts") or []:
+                    if isinstance(part, dict) and isinstance(part.get("text"), str) and not part.get("thought"):
+                        parts_text.append(part["text"])
+                if isinstance(c0.get("finishReason"), str):
+                    finish = c0["finishReason"]
+                    # Bill ONLY the final event's usage (#200 MF1): earlier chunks carry partial running totals.
+                    final_meta = {k: v for k, v in (um or {}).items()
+                                  if isinstance(v, int) and not isinstance(v, bool) and v >= 0} \
+                        if isinstance(um, dict) else {}
+        if not chunks:
+            return None, None
+        if self.config.provider.gemini_stream:
+            if final_meta is None or not final_meta:
+                return None, None  # truncated or no final usage: the caller charges the reservation and 502s
+            meta = final_meta
+        else:
+            um = chunks[-1].get("usageMetadata") if isinstance(chunks[-1], dict) else None
+            meta = {k: v for k, v in (um or {}).items() if isinstance(v, int) and not isinstance(v, bool) and v >= 0} \
+                if isinstance(um, dict) else {}
+        usage = self._gemini_usage(meta)
+        reason = {"STOP": "stop", "MAX_TOKENS": "length"}.get(finish or "", (finish or "").lower() or None)
+        completion = {
+            "id": "", "choices": [{"message": {"role": "assistant", "content": "".join(parts_text)},
+                                    "finish_reason": reason}],
+            "usage": ({"prompt_tokens": usage[0], "completion_tokens": usage[1], "total_tokens": usage[0] + usage[1]}
+                      if usage else {}),
+        }
+        return completion, usage
+
+    def _gemini_usage(self, meta: dict[str, int]) -> tuple[int, int, int, float] | None:
+        """usageMetadata -> the ledger: thoughts are billed as output, cachedContentTokenCount at the cached price,
+        and anything else the total counts (e.g. tool-use prompt tokens) is charged as output so it's never lost."""
+        if not meta:
+            return None
+        prompt = meta.get("promptTokenCount", 0)
+        output = meta.get("candidatesTokenCount", 0) + meta.get("thoughtsTokenCount", 0)
+        total = meta.get("totalTokenCount", 0)
+        if total > prompt + output:
+            output = total - prompt
+        cached = meta.get("cachedContentTokenCount", 0)
+        if prompt == 0 and output == 0:
+            return None
+        return prompt, output, cached, self.config.provider.pricing.cost(prompt, output, cached)
+
     def chat(self, run_bearer: str | None, body: Any) -> tuple[int, dict[str, Any]]:
         if self.killed():
             return 503, {"error": "Paused."}
@@ -295,19 +429,18 @@ class Broker:
             call_id = str(self._inflight_seq)
             self._inflight[call_id] = (run_id, reserve)
         try:
-            headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._api_key}"}
+            headers = {"Content-Type": "application/json"}
+            if p.auth == "bearer":
+                headers["Authorization"] = f"Bearer {self._api_key}"
+            url, wire = self._upstream_request(req)
             try:
-                status, raw = self.transport(f"{p.base_url}/chat/completions", headers,
-                                             json.dumps(req).encode("utf-8"), p.timeout_s)
-            except OSError:
-                status, raw = 599, b""
-            try:
-                payload = json.loads(raw.decode("utf-8")) if raw else None
-            except (UnicodeDecodeError, ValueError):
-                payload = None
-            usage = self._usage_cost(payload.get("usage")) if isinstance(payload, dict) else None
-            if usage is None and 200 <= status < 300:
-                prompt, output, cached, cost = 0, 0, 0, reserve  # no usage reported: charge the reservation
+                status, raw = self.transport(url, headers, wire, p.timeout_s)
+            except Exception:  # noqa: BLE001 - a transport that raises after send: treat the call as made
+                status, raw = LOST_AFTER_SEND, b""
+            payload, usage = self._parse_upstream(raw) if status != LOST_AFTER_SEND else (None, None)
+            if usage is None and (200 <= status < 300 or status == LOST_AFTER_SEND):
+                # No settled usage for a call that went out (or may have): charge the worst-case reservation.
+                prompt, output, cached, cost = 0, 0, 0, reserve
             elif usage is None:
                 prompt, output, cached, cost = 0, 0, 0, 0.0
             else:

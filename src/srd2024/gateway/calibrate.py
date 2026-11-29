@@ -110,6 +110,7 @@ def calibrate(gw: Any, *, runs: int = 3, scenario: str = DEFAULT_SCENARIO, seed:
     p = cfg.provider
     return {
         "model": p.model,
+        "provider_api": p.api + (" (streamGenerateContent)" if p.api == "gemini" and p.gemini_stream else ""),
         "thinking_level": p.thinking_level,
         "max_tokens": max_tokens or p.max_tokens,
         "pricing_per_mtok": {"input": p.pricing.input_per_mtok, "output": p.pricing.output_per_mtok,
