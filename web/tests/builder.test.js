@@ -4,12 +4,16 @@ import test from "node:test";
 
 import {
   DEFAULT_LIMITS,
+  DEFAULT_MAX_ROUNDS,
   MAX_IMPORT_BYTES,
+  MAX_MAX_ROUNDS,
+  MIN_MAX_ROUNDS,
   POINT_BUY_BUDGET,
   REACTION_POLICIES,
   REACTION_POLICY_LABELS,
   STANDARD_ARRAY,
   XP_TABLE_2024,
+  abilityScoreDisplay,
   addPartyMember,
   addPcWeapon,
   adjustPointBuyScore,
@@ -24,18 +28,23 @@ import {
   builderStateFromDraft,
   computeLocalBudget,
   createBuilderState,
+  effectiveRoomMaxRounds,
   exportFilename,
   isClassProficientWithArmor,
   isClassProficientWithShield,
   isClassProficientWithWeapon,
+  isValidMaxRounds,
   monsterQueryString,
   pcClassOptions,
+  pointBuyBudgetLabel,
   pointBuySpent,
   removePartyMember,
   removePcWeapon,
   roomCombatantCount,
   setBuilderMode,
+  setDefaultMaxRounds,
   setPcAbilityMethod,
+  setRoomMaxRounds,
   togglePcMastery,
   togglePcSpell,
   validateImportedJsonText,
@@ -479,6 +488,148 @@ test("builder human_reactions defaults to manual, validates, emits in launch pay
   const missingDraft = { ...validPayload };
   delete missingDraft.human_reactions;
   assert.equal(builderStateFromDraft(missingDraft, cat).state.human_reactions, "manual");
+});
+
+test("builder dungeon-default and per-room max_rounds validate, emit, and hydrate cleanly (#164)", () => {
+  assert.equal(MIN_MAX_ROUNDS, 1);
+  assert.equal(MAX_MAX_ROUNDS, 50);
+  assert.equal(DEFAULT_MAX_ROUNDS, 12);
+  assert.equal(isValidMaxRounds(1), true);
+  assert.equal(isValidMaxRounds(50), true);
+  assert.equal(isValidMaxRounds(0), false);
+  assert.equal(isValidMaxRounds(51), false);
+  assert.equal(isValidMaxRounds(12.5), false);
+  assert.equal(isValidMaxRounds("12"), false);
+  assert.equal(isValidMaxRounds(true), false);
+
+  const cat = sampleCatalog();
+  const goblin = { slug: "goblin-warrior", name: "Goblin Warrior", cr: 0.25, xp: 50, coverage: "full" };
+  let st = setBuilderMode(createBuilderState(cat), "dungeon");
+  assert.equal(st.max_rounds, 12);
+  for (let i = 0; i < 3; i++) {
+    st.activeRoom = i;
+    st = adjustRoomMonster(st, goblin, 1).state;
+    assert.equal(st.rooms[i].max_rounds, null);
+    assert.equal(effectiveRoomMaxRounds(st, st.rooms[i]), 12);
+  }
+
+  // Setting dungeon-level default updates effective cap for all un-overridden rooms.
+  const defRes = setDefaultMaxRounds(st, "20");
+  assert.equal(defRes.ok, true);
+  st = defRes.state;
+  assert.equal(st.max_rounds, 20);
+  assert.equal(effectiveRoomMaxRounds(st, st.rooms[0]), 20);
+  assert.equal(effectiveRoomMaxRounds(st, st.rooms[1]), 20);
+  assert.equal(effectiveRoomMaxRounds(st, st.rooms[2]), 20);
+
+  // Per-room override wins for room 1; blank clears back to default.
+  const r0 = setRoomMaxRounds(st, 0, "30");
+  assert.equal(r0.ok, true);
+  st = r0.state;
+  assert.equal(st.rooms[0].max_rounds, 30);
+  assert.equal(effectiveRoomMaxRounds(st, st.rooms[0]), 30);
+  assert.equal(effectiveRoomMaxRounds(st, st.rooms[1]), 20);
+
+  const built = buildLaunchPayload(st);
+  assert.equal(built.ok, true);
+  assert.equal(built.payload.max_rounds, 20);
+  assert.equal(built.payload.rooms[0].max_rounds, 30);
+  assert.equal("max_rounds" in built.payload.rooms[1], false);
+  assert.equal("max_rounds" in built.payload.rooms[2], false);
+
+  // Clearing room 1 override returns it to inheriting dungeon default.
+  const cleared = setRoomMaxRounds(st, 0, "");
+  assert.equal(cleared.ok, true);
+  assert.equal(cleared.state.rooms[0].max_rounds, null);
+  assert.equal(effectiveRoomMaxRounds(cleared.state, cleared.state.rooms[0]), 20);
+
+  // Invalid values refused (0, 51, non-integer, negative).
+  for (const bad of ["0", "51", "-5", "12.5", "abc", ""]) {
+    assert.equal(setDefaultMaxRounds(st, bad).ok, false, `default=${bad}`);
+  }
+  for (const bad of ["0", "51", "-1", "3.5", "abc"]) {
+    assert.equal(setRoomMaxRounds(st, 1, bad).ok, false, `room=${bad}`);
+  }
+
+  // buildLaunchPayload also refuses out-of-range mutated state.
+  const badDefState = { ...st, max_rounds: 0 };
+  assert.equal(buildLaunchPayload(badDefState).ok, false);
+  const badRoomState = { ...st, rooms: st.rooms.map((r, i) => (i === 1 ? { ...r, max_rounds: 99 } : r)) };
+  assert.equal(buildLaunchPayload(badRoomState).ok, false);
+
+  // Round-trip hydration from server-normalized draft (rooms filled with resolved caps) keeps overrides distinct from default.
+  const serverDraft = {
+    ...built.payload,
+    rooms: [
+      { ...built.payload.rooms[0], max_rounds: 30 },
+      { ...built.payload.rooms[1], max_rounds: 20 },
+      { ...built.payload.rooms[2], max_rounds: 20 },
+    ],
+  };
+  const hydrated = builderStateFromDraft(serverDraft, cat);
+  assert.equal(hydrated.ok, true);
+  assert.equal(hydrated.state.max_rounds, 20);
+  assert.equal(hydrated.state.rooms[0].max_rounds, 30);
+  assert.equal(hydrated.state.rooms[1].max_rounds, null);
+  assert.equal(hydrated.state.rooms[2].max_rounds, null);
+});
+
+test("PC drawer ability score display distinguishes base vs final, labels point budget clearly, and disables + at 0 left (#157)", () => {
+  // 27/27 spent (0 left): STR 15 (+2 bg, +2 L4 ASI -> 19), CON 14 (+1 bg -> 15), DEX 14 (no bonus -> 14), INT 8.
+  const spec = {
+    level: 5,
+    ability_method: "point_buy",
+    base_abilities: { str: 15, dex: 14, con: 14, int: 8, wis: 12, cha: 8 },
+    background_asi: { str: 2, con: 1 },
+    asi_choices: [{ level: 4, type: "asi", increases: { str: 2 } }],
+  };
+  const pbFull = pointBuySpent(spec.base_abilities);
+  assert.equal(pbFull.spent, 27);
+  assert.equal(pbFull.remaining, 0);
+  assert.equal(pointBuyBudgetLabel(pbFull), "27/27 spent · 0 left");
+
+  const strCell = abilityScoreDisplay(spec, "str", pbFull);
+  assert.equal(strCell.base, 15);
+  assert.equal(strCell.bgBonus, 2);
+  assert.equal(strCell.asiBonus, 2);
+  assert.equal(strCell.finalScore, 19);
+  assert.equal(strCell.headerText, "STR (+4)");
+  assert.equal(strCell.summaryText, "Base 15 → 19");
+  assert.equal(strCell.canIncrease, false);
+  assert.equal(strCell.canDecrease, true);
+
+  // At L1, L4 ASI is not yet active -> Base 15 -> 17 (background +2 only).
+  const strL1 = abilityScoreDisplay({ ...spec, level: 1 }, "str", pbFull);
+  assert.equal(strL1.finalScore, 17);
+  assert.equal(strL1.headerText, "STR (+2)");
+  assert.equal(strL1.summaryText, "Base 15 → 17");
+
+  // No bonus -> clearly labeled as Base without arrow.
+  const dexCell = abilityScoreDisplay(spec, "dex", pbFull);
+  assert.equal(dexCell.headerText, "DEX");
+  assert.equal(dexCell.summaryText, "Base 14");
+  assert.equal(dexCell.canIncrease, false);
+
+  // At 0 points left, + is disabled for EVERY ability (even base 8).
+  for (const ab of ["str", "dex", "con", "int", "wis", "cha"]) {
+    assert.equal(abilityScoreDisplay(spec, ab, pbFull).canIncrease, false, `${ab} + must be disabled at 0 left`);
+  }
+  assert.equal(abilityScoreDisplay(spec, "int", pbFull).canDecrease, false, "base 8 - must be disabled");
+
+  // With 1 point left (26/27 spent): 12->13 (costs 1) is enabled, while 14->15 (costs 2) stays disabled.
+  const oneLeftSpec = { ...spec, base_abilities: { ...spec.base_abilities, wis: 11 } };
+  const pbOne = pointBuySpent(oneLeftSpec.base_abilities);
+  assert.equal(pbOne.remaining, 1);
+  assert.equal(pointBuyBudgetLabel(pbOne), "26/27 spent · 1 left");
+  assert.equal(abilityScoreDisplay(oneLeftSpec, "wis", pbOne).canIncrease, true);
+  assert.equal(abilityScoreDisplay(oneLeftSpec, "int", pbOne).canIncrease, true);
+  assert.equal(abilityScoreDisplay(oneLeftSpec, "dex", pbOne).canIncrease, false);
+
+  // Layout CSS guards: single-row non-wrapping stepper and bounded select width so Shield never overlaps Armor.
+  const css = readFileSync(new URL("../tabletop/tabletop.css", import.meta.url), "utf8");
+  assert.match(css, /\.bld-ab-step\{[^}]*flex-wrap:nowrap/);
+  assert.match(css, /\.bld-armor-row\{[^}]*flex-wrap:wrap/);
+  assert.match(css, /\.bld-field \.bld-select[^{]*\{[^}]*width:100%/);
 });
 
 test("builder modules obey strict ADR 0001 CSP and stay off the Pages allowlist", () => {

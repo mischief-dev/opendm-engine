@@ -18,6 +18,7 @@ import {
   finishActions,
   groupMenu,
   isReplayHash,
+  isSingleSeat,
   itemTargetsId,
   itemsTargeting,
   logKind,
@@ -29,8 +30,10 @@ import {
   numberKeyHint,
   numberKeyStep,
   KEY_BUFFER_MS,
+  RECENT_FEED_DEFAULT_LIMIT,
   reachableSquares,
   readToken,
+  recentActionsSinceLastTurn,
   reconcilePickedTarget,
   resolveClickNote,
   sheetAt,
@@ -50,6 +53,8 @@ fillAttribution();
 
 let state = null;
 let lastSeq = 0;
+let logHistory = [];
+let recentExpanded = false;
 let busy = false;
 let pollTimer = 0;
 let picked = null;
@@ -239,12 +244,15 @@ function buildShell() {
   const left = el("div", { class: "rp-left" }, [boardBox, legend, clickNote, targets, reroll, el("h2", { class: "sec-h", text: "Legal actions" }), keyHint, menuBox, moveRow, sayRow, nlRow]);
 
   const me = el("div", { class: "panel pad tt-me" });
+  const recentBox = el("section", { class: "panel pad tt-recent", "aria-label": "Since your last turn", "aria-live": "polite" });
+  recentBox.hidden = true;
   const roster = el("div", { class: "rp-roster" });
   const talk = el("ul", { class: "tt-talk" });
   const log = el("ol", { class: "rp-log panel tt-log", "aria-label": "Combat log" });
   const right = el("div", { class: "rp-right" }, [
     el("h2", { class: "sec-h", text: "Status" }),
     me,
+    recentBox,
     roster,
     el("h2", { class: "sec-h", text: "Table talk" }),
     talk,
@@ -311,7 +319,7 @@ function buildShell() {
     if (sheetOpener && document.contains(sheetOpener)) sheetOpener.focus();
     sheetOpener = null;
   });
-  return { title, pills, saveBtn, quitBtn, resumeBtn, editBuilderBtn, exportBtn, status, stage, finishBox, replayBox, builderBox, restBox, combatStage, boardBox, legend, clickNote, targets, reroll, menuBox, moveRow, moveBtn, moveX, moveY, sayRow, sayBtn, sayInput, nlRow, nlBtn, nlInput, me, roster, talk, log, sheet, keyHint };
+  return { title, pills, saveBtn, quitBtn, resumeBtn, editBuilderBtn, exportBtn, status, stage, finishBox, replayBox, builderBox, restBox, combatStage, boardBox, legend, clickNote, targets, reroll, menuBox, moveRow, moveBtn, moveX, moveY, sayRow, sayBtn, sayInput, nlRow, nlBtn, nlInput, me, recentBox, roster, talk, log, sheet, keyHint };
 }
 
 // ---- painting ----------------------------------------------------------------
@@ -361,6 +369,9 @@ function paint() {
         exportBuild,
         onLaunched: (nextState, err) => {
           builderMounted = false;
+          logHistory = [];
+          recentExpanded = false;
+          ui.log.replaceChildren();
           accept(nextState, err, { afterAction: true });
         },
       });
@@ -411,6 +422,7 @@ function paintFinish(finish) {
 
 function paintBoardAndStatus() {
   const view = state.view;
+  paintRecentFeed();
   if (!view) {
     ui.boardBox.replaceChildren(el("p", { class: "hint pad", text: "The board appears when a seat you control is up." }));
     ui.me.replaceChildren(el("p", { class: "hint", text: "No seat to show yet." }));
@@ -704,16 +716,72 @@ async function openSheet(id) {
   closeBtn.focus();
 }
 
+function paintRecentFeed() {
+  if (!state || state.status === "builder" || state.status === "short_rest") {
+    ui.recentBox.hidden = true;
+    return;
+  }
+  const single = isSingleSeat(state.seat);
+  const feed = recentActionsSinceLastTurn(logHistory, {
+    seat: state.seat,
+    activeActorName: state.view && state.view.self ? state.view.self.name : null,
+    fallbackEvents: state.view ? state.view.recent_events : null,
+    expanded: recentExpanded,
+  });
+  // Always show in single-seat mode; in multi-seat mode show once other seats have acted.
+  if (!single && feed.total === 0) {
+    ui.recentBox.hidden = true;
+    return;
+  }
+  ui.recentBox.hidden = false;
+  const heading = el("h3", {
+    class: "tt-recent-h",
+    text: feed.total ? `Since your last turn (${feed.total})` : "Since your last turn",
+  });
+  const controls = el("div", { class: "rp-row tt-recent-ctrls" });
+  if (feed.hiddenCount > 0 || (recentExpanded && feed.total > RECENT_FEED_DEFAULT_LIMIT)) {
+    const toggleBtn = el("button", {
+      type: "button",
+      class: "btn ghost tt-recent-btn",
+      text: recentExpanded ? "Show fewer" : `Show all (${feed.total})`,
+    });
+    toggleBtn.addEventListener("click", () => {
+      recentExpanded = !recentExpanded;
+      paintRecentFeed();
+    });
+    controls.append(toggleBtn);
+  }
+  const head = el("div", { class: "tt-recent-head" }, [heading, controls]);
+  const list = el("ul", { class: recentExpanded ? "tt-recent-list is-expanded" : "tt-recent-list" });
+  if (!feed.visible.length) {
+    list.append(el("li", { class: "hint", text: "No other seats have acted yet since your last turn." }));
+  } else {
+    for (const item of feed.visible) {
+      const meta = item.actorName
+        ? `${item.round != null ? `R${item.round} · ` : ""}${item.actorName}`
+        : null;
+      const li = el("li", { class: `tt-recent-item k-${item.kind}` });
+      if (meta) li.append(el("span", { class: "tt-recent-meta", text: meta }), " ");
+      if (item.kind === "talk") li.append(el("q", { text: item.text }));
+      else li.append(el("span", { text: item.text }));
+      list.append(li);
+    }
+  }
+  ui.recentBox.replaceChildren(head, list);
+}
+
 function appendLog(lines) {
   if (!lines.length) return;
   for (const line of lines) {
     if (!line.text.trim()) continue;
+    logHistory.push({ seq: line.seq, text: line.text });
     const kind = logKind(line.text);
     const li = el("li", { class: `tt-l k-${kind}` });
     if (kind === "talk") li.append(el("q", { text: line.text.trim() }));
     else li.textContent = line.text.trim();
     ui.log.append(li);
   }
+  if (logHistory.length > 1500) logHistory = logHistory.slice(-1500);
   lastSeq = lines[lines.length - 1].seq;
   while (ui.log.childElementCount > 1500) ui.log.firstElementChild.remove();
   ui.log.scrollTop = ui.log.scrollHeight;
@@ -811,6 +879,8 @@ async function playAgain() {
   disposeLocalReplay({ updateHash: true });
   picked = null;
   pendingMove = null;
+  logHistory = [];
+  recentExpanded = false;
   setClickNote("");
   ui.log.replaceChildren();
   await send("/api/restart", {});
@@ -822,6 +892,8 @@ async function editBuilder() {
   busy = true;
   picked = null;
   pendingMove = null;
+  logHistory = [];
+  recentExpanded = false;
   setClickNote("");
   paintControls();
   const got = await api("POST", "/api/builder/edit", {});

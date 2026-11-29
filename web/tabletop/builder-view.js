@@ -9,10 +9,14 @@ import { badge, createBoard, el, notice, svgEl, terrainLegendItems } from "../li
 import {
   ABILITY_KEYS,
   ALLOWED_DRIVERS,
+  DEFAULT_MAX_ROUNDS,
+  MAX_MAX_ROUNDS,
+  MIN_MAX_ROUNDS,
   POINT_BUY_BUDGET,
   REACTION_POLICIES,
   REACTION_POLICY_LABELS,
   STANDARD_ARRAY,
+  abilityScoreDisplay,
   addPartyMember,
   addPcWeapon,
   adjustPointBuyScore,
@@ -27,19 +31,23 @@ import {
   builderStateFromDraft,
   computeLocalBudget,
   createBuilderState,
+  effectiveRoomMaxRounds,
   exportFilename,
   isClassProficientWithArmor,
   isClassProficientWithShield,
   isClassProficientWithWeapon,
   monsterQueryString,
   pcClassOptions,
+  pointBuyBudgetLabel,
   pointBuySpent,
   removePartyMember,
   removePcWeapon,
   roomCombatantCount,
   roomEnemyCount,
   setBuilderMode,
+  setDefaultMaxRounds,
   setPcAbilityMethod,
+  setRoomMaxRounds,
   togglePcMastery,
   togglePcSpell,
   restHpPreview,
@@ -652,26 +660,30 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
 
     const abGrid = el("div", { class: "bld-ab-grid" });
     for (const ab of ABILITY_KEYS) {
-      const baseVal = Number(pc.spec.base_abilities?.[ab] ?? 10);
-      const bgBonus = Number(bgAsi[ab] || 0);
-      const headerLabel = bgBonus ? `${ab.toUpperCase()} (+${bgBonus})` : ab.toUpperCase();
+      const cell = abilityScoreDisplay(pc.spec, ab, pbInfo);
       if (abMethod === "standard_array") {
         const abSel = el(
           "select",
-          { class: "bld-select bld-ab-sel", "aria-label": `${ab.toUpperCase()} base score` },
+          { class: "bld-select bld-ab-sel", "aria-label": `${cell.label} base score` },
           STANDARD_ARRAY.map((v) => {
             const opt = el("option", { value: String(v), text: String(v) });
-            if (baseVal === v) opt.selected = true;
+            if (cell.base === v) opt.selected = true;
             return opt;
           }),
         );
         abSel.addEventListener("change", () => commitPc(assignStandardArrayScore(pc.spec, ab, Number(abSel.value))));
-        abGrid.append(el("label", { class: "bld-ab-cell" }, [el("span", { text: headerLabel }), abSel]));
+        abGrid.append(
+          el("label", { class: "bld-ab-cell" }, [
+            el("span", { text: cell.headerText }),
+            abSel,
+            el("span", { class: "bld-ab-final", text: cell.summaryText }),
+          ]),
+        );
       } else {
-        const minus = el("button", { type: "button", class: "btn ghost", text: "−", "aria-label": `Decrease ${ab.toUpperCase()}` });
-        const plus = el("button", { type: "button", class: "btn ghost", text: "+", "aria-label": `Increase ${ab.toUpperCase()}` });
-        minus.disabled = baseVal <= 8;
-        plus.disabled = baseVal >= 15 || pbInfo.remaining <= 0;
+        const minus = el("button", { type: "button", class: "btn ghost bld-step-btn", text: "−", "aria-label": `Decrease ${cell.label} base score` });
+        const plus = el("button", { type: "button", class: "btn ghost bld-step-btn", text: "+", "aria-label": `Increase ${cell.label} base score` });
+        minus.disabled = !cell.canDecrease;
+        plus.disabled = !cell.canIncrease;
         minus.addEventListener("click", () => {
           const res = adjustPointBuyScore(pc.spec, ab, -1);
           if (res.ok) commitPc(res.spec);
@@ -686,8 +698,9 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
         });
         abGrid.append(
           el("div", { class: "bld-ab-cell" }, [
-            el("span", { text: headerLabel }),
-            el("div", { class: "rp-row bld-ab-step" }, [minus, el("b", { text: String(baseVal) }), plus]),
+            el("span", { text: cell.headerText }),
+            el("div", { class: "bld-ab-step" }, [minus, el("b", { class: "bld-ab-val", text: String(cell.base) }), plus]),
+            el("span", { class: "bld-ab-final", text: cell.summaryText }),
           ]),
         );
       }
@@ -775,7 +788,7 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
       ]),
       bgPreview,
       ...bgAsiControls,
-      el("div", { class: "bld-drawer-grid" }, [
+      el("div", { class: "bld-armor-row" }, [
         el("label", { class: "bld-field" }, [el("span", { text: "Armor" }), armorSel]),
         el("label", { class: "bld-check" }, [
           shieldChk,
@@ -792,7 +805,7 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
           el("span", { class: "bld-subh", text: "Ability Scores" }),
           methodSel,
           ...(abMethod === "point_buy"
-            ? [badge(`${pbInfo.spent}/${POINT_BUY_BUDGET} pts`, pbInfo.ok ? "fx" : "bad")]
+            ? [badge(pointBuyBudgetLabel(pbInfo), pbInfo.ok ? "fx" : "bad")]
             : []),
         ]),
         abGrid,
@@ -818,10 +831,12 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
     const tabs = el("div", { class: "rp-row bld-tabs" });
     if (bstate.mode === "dungeon") {
       bstate.rooms.forEach((r, idx) => {
+        const cap = effectiveRoomMaxRounds(bstate, r);
         const btn = el("button", {
           type: "button",
           class: bstate.activeRoom === idx ? "btn primary" : "btn",
           text: `Room ${idx + 1} (${roomEnemyCount(r)})`,
+          title: `${r.name} · Max rounds: ${cap}${r.max_rounds != null ? " (override)" : " (default)"}`,
         });
         btn.addEventListener("click", () => {
           bstate.activeRoom = idx;
@@ -868,6 +883,31 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
     wIn.addEventListener("change", onDim);
     hIn.addEventListener("change", onDim);
 
+    const defaultCap = bstate.max_rounds ?? DEFAULT_MAX_ROUNDS;
+    const roomCapIn = el("input", {
+      type: "number",
+      min: String(MIN_MAX_ROUNDS),
+      max: String(MAX_MAX_ROUNDS),
+      step: "1",
+      value: room.max_rounds != null ? String(room.max_rounds) : "",
+      placeholder: String(defaultCap),
+      class: "tt-num",
+      "aria-label": `Max rounds for ${room.name} (blank uses default ${defaultCap})`,
+      title: `Override round cap for ${room.name} (${MIN_MAX_ROUNDS}–${MAX_MAX_ROUNDS}; leave blank to use default ${defaultCap})`,
+    });
+    roomCapIn.addEventListener("change", () => {
+      const res = setRoomMaxRounds(bstate, bstate.activeRoom, roomCapIn.value);
+      if (!res.ok) {
+        setMsg("warn", res.error);
+        paintMap();
+        return;
+      }
+      setMsg(null);
+      bstate = res.state;
+      paintMap();
+      paintSettings();
+    });
+
     const previewBounds = room.bounds || (mapDef && mapDef.kind === "builtin" ? mapDef.bounds : { min_x: 0, min_y: 0, max_x: room.width_ft - 5, max_y: room.height_ft - 5 });
     const previewTerrain = room.terrain || (mapDef ? mapDef.terrain : { walls: [], difficult_terrain: [], cover: [] });
     const viewBox = {
@@ -901,6 +941,8 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
         wIn,
         el("span", { text: "H (ft)" }),
         hIn,
+        el("span", { text: "Max rounds" }),
+        roomCapIn,
       ]),
       previewBox,
       legend,
@@ -1108,6 +1150,29 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
       bstate.seed = Number.parseInt(seedIn.value, 10) || 42;
     });
 
+    const defaultCapIn = el("input", {
+      type: "number",
+      min: String(MIN_MAX_ROUNDS),
+      max: String(MAX_MAX_ROUNDS),
+      step: "1",
+      value: String(bstate.max_rounds ?? DEFAULT_MAX_ROUNDS),
+      class: "tt-num",
+      "aria-label": "Default max rounds per room",
+      title: `Default round cap per room (${MIN_MAX_ROUNDS}–${MAX_MAX_ROUNDS}); per-room values override this`,
+    });
+    defaultCapIn.addEventListener("change", () => {
+      const res = setDefaultMaxRounds(bstate, defaultCapIn.value);
+      if (!res.ok) {
+        setMsg("warn", res.error);
+        paintSettings();
+        return;
+      }
+      setMsg(null);
+      bstate = res.state;
+      paintMap();
+      paintSettings();
+    });
+
     const reactSel = el("select", { class: "bld-select", "aria-label": "Human seat reactions" }, REACTION_POLICIES.map((pol) => {
       const opt = el("option", { value: pol, text: REACTION_POLICY_LABELS[pol] || pol });
       if ((bstate.human_reactions || "manual") === pol) opt.selected = true;
@@ -1159,6 +1224,10 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
         el("label", { class: "bld-field" }, [el("span", { text: "Party AI" }), partyAiSel]),
         el("label", { class: "bld-field" }, [el("span", { text: "Enemy AI" }), enemyAiSel]),
         el("label", { class: "bld-field" }, [el("span", { text: "Reactions" }), reactSel]),
+        el("label", { class: "bld-field" }, [
+          el("span", { text: bstate.mode === "dungeon" ? "Default max rounds" : "Max rounds" }),
+          defaultCapIn,
+        ]),
         el("label", { class: "bld-field" }, [el("span", { text: "Seed" }), seedIn]),
       ]),
       ...(bstate.mode === "dungeon"
