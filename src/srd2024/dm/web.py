@@ -21,6 +21,8 @@ Endpoints (all need the bearer token; POSTs also need a matching Origin):
 - `POST /api/dm/intent {viewer, intent}` -> the intent's `actor_id` must be `viewer`, a
   human seat. The engine steps, AI seats then run until a human seat is up, and the reply
   carries only that viewer's deltas, hooks and (reduced) events.
+- `POST /api/dm/decision {viewer, decision_id, option}` -> director only (`dm_stub=False`,
+  404 otherwise): a human seat answers a crisis decision, or gives up at any time.
 - `GET  /api/dm/table` -> the `TableView` (party union; still player-safe).
 
 There is no DM view over HTTP.
@@ -44,6 +46,7 @@ from typing import Any, Callable
 
 from srd2024.arena.web_server import _MIME, BIND_HOST, MAX_COORD_FT, WEB_ROOT, ApiError, _Handler
 
+from . import director as _director
 from .contracts import TALK_TEXT_MAX
 from .dm_stub import stub_choice_emit
 from .module import ModuleError, load_fixture, load_module
@@ -65,6 +68,7 @@ DM_STATIC_FILES: dict[str, str] = {
     "/dm/dm.js": "dm/dm.js",
     "/dm/dm-model.js": "dm/dm-model.js",
     "/dm/dm-map.js": "dm/dm-map.js",
+    "/dm/dm-crisis.js": "dm/dm-crisis.js",
     "/dm/dm.css": "dm/dm.css",
     "/styles.css": "styles.css",
 }
@@ -330,7 +334,7 @@ class DMGame:
         engine_factory: Callable[[], Any],
         seed: int = 42,
         ai_max_steps: int = AI_MAX_STEPS,
-        dm_stub: bool = True,  # DM STUB: opens module choices; the DM swarm's layer replaces it at I2
+        dm_stub: bool = True,  # DM STUB (default until I2). False runs dm.director instead (#237)
     ) -> None:
         self.module = module
         self.seed = int(seed)
@@ -341,6 +345,7 @@ class DMGame:
         self.lock = threading.Lock()
         self._forbidden = module_secret_strings(module)
         self.dm_stub = bool(dm_stub)
+        self.director: dict[str, Any] | None = None  # DM-layer state, never part of the engine state
 
     # -- helpers --------------------------------------------------------------
 
@@ -418,7 +423,10 @@ class DMGame:
         return res["state"], [res]
 
     def _settle(self, state: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
-        """DM stub and AI seats, alternating until neither has anything to do."""
+        """DM stub (or the director) and AI seats, until neither has anything to do."""
+        if self.director is not None:
+            self.director, state, done, info = _director.settle(self.director, state, self.engine, self.ai_max_steps)
+            return state, done, info
         results: list[dict[str, Any]] = []
         last: dict[str, Any] = {"steps": 0, "stopped": ""}
         steps = 0
@@ -433,6 +441,11 @@ class DMGame:
             if not emitted and not ai.get("results"):
                 break
         return state, results, {"steps": steps, "stopped": last.get("stopped")}
+
+    def _director_fields(self, viewer: str) -> dict[str, Any]:
+        if self.director is None:
+            return {}
+        return {"director": _director.player_state(self.director, self.state, viewer, self.engine)}  # type: ignore[arg-type]
 
     # -- API ------------------------------------------------------------------
 
@@ -476,6 +489,8 @@ class DMGame:
                 state = self.engine.new_session(copy.deepcopy(self.module), party, self.seed)
             except ValueError as exc:
                 raise ApiError(400, scrub_error(exc, self._forbidden)) from None
+            if not self.dm_stub and hasattr(self.engine, "emit_dm_hook"):
+                self.director = _director.new_director(state)
             self.state, _, ai = self._settle(state)
             humans = self._human_ids()
             return {"ok": True, "seats": self._seats(), "viewers": humans, "ai_steps": int(ai.get("steps") or 0)}
@@ -484,7 +499,7 @@ class DMGame:
         with self.lock:
             v = self._need_viewer(viewer)
             pv = self.engine.player_view(self.state, v)
-            return {"view": pv, "controls": self._controls(v, pv), "viewers": self._human_ids()}
+            return {"view": pv, "controls": self._controls(v, pv), "viewers": self._human_ids(), **self._director_fields(v)}
 
     def table(self) -> dict[str, Any]:
         with self.lock:
@@ -501,6 +516,10 @@ class DMGame:
             mode = str(self.state.get("mode"))  # type: ignore[union-attr]
             if mode == "ended":
                 raise ApiError(409, "The session has ended.")
+            if self.director is not None and self.director["outcome"]:
+                raise ApiError(409, "The run is over.")
+            if self.director is not None and self.director["decision"]:
+                raise ApiError(409, "Answer the open decision first.")
             intent = validate_intent(body["intent"], viewer, mode)
             res = self.engine.step(self.state, intent)
             if res.get("status") != "ok":
@@ -517,33 +536,51 @@ class DMGame:
                         out["error"] = UNKNOWN_OBJECT_DETAIL
                     out["rejection"] = rej
                 return 422, out
-            results = [res]
             self.state, more, ai = self._settle(res["state"])
-            results.extend(more)
-            pv = self.engine.player_view(self.state, viewer)
-            seen = self._seen_ids(pv)
-            deltas, hooks, events = [], [], []
-            for r in results:
-                d = (r.get("deltas") or {}).get(viewer)
-                if d:
-                    deltas.append(copy.deepcopy(d))
-                hooks.extend(hooks_for_viewer(r.get("hooks") or [], viewer))
-                events.extend(events_for_viewer(r.get("events") or [], seen))
-            return 200, {
-                "ok": True,
-                "error": None,
-                "event_id": pv.get("event_id"),
-                "mode": pv.get("mode"),
-                "deltas": deltas,
-                "hooks": hooks,
-                "events": events,
-                "party": pv.get("party"),
-                "open_choice": pv.get("open_choice"),
-                "active_actor_id": self._active(pv),
-                "controls": self._controls(viewer, pv),
-                "ai_steps": int(ai.get("steps") or 0),
-                "ai_stopped": str(ai.get("stopped") or "")[:32],
-            }
+            return 200, self._reply(viewer, [res, *more], ai)
+
+    def decision(self, body: dict[str, Any]) -> dict[str, Any]:
+        """One human seat's crisis answer, or give-up. Only `_settle` may then step the engine."""
+        if set(body) != {"viewer", "decision_id", "option"}:
+            raise ApiError(400, "decision takes exactly {viewer, decision_id, option}.")
+        with self.lock:
+            viewer = self._need_viewer(body["viewer"])
+            if self.director is None:
+                raise ApiError(404, "Not found.")
+            try:
+                dm = _director.decide(self.director, self.state, viewer, body["decision_id"], body["option"])  # type: ignore[arg-type]
+            except _director.DecisionError as exc:
+                raise ApiError(exc.status, str(exc)) from None
+            self.director, self.state, results, ai = _director.settle(dm, self.state, self.engine, self.ai_max_steps)  # type: ignore[arg-type]
+            return self._reply(viewer, results, ai)
+
+    def _reply(self, viewer: str, results: list[dict[str, Any]], ai: dict[str, Any]) -> dict[str, Any]:
+        """Everything `viewer` may receive for these committed steps."""
+        pv = self.engine.player_view(self.state, viewer)
+        seen = self._seen_ids(pv)
+        deltas, hooks, events = [], [], []
+        for r in results:
+            d = (r.get("deltas") or {}).get(viewer)
+            if d:
+                deltas.append(copy.deepcopy(d))
+            hooks.extend(hooks_for_viewer(r.get("hooks") or [], viewer))
+            events.extend(events_for_viewer(r.get("events") or [], seen))
+        return {
+            "ok": True,
+            "error": None,
+            "event_id": pv.get("event_id"),
+            "mode": pv.get("mode"),
+            "deltas": deltas,
+            "hooks": hooks,
+            "events": events,
+            "party": pv.get("party"),
+            "open_choice": pv.get("open_choice"),
+            "active_actor_id": self._active(pv),
+            "controls": self._controls(viewer, pv),
+            "ai_steps": int(ai.get("steps") or 0),
+            "ai_stopped": str(ai.get("stopped") or "")[:32],
+            **self._director_fields(viewer),
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -572,6 +609,8 @@ class _DMHandler(_Handler):
             else:
                 self._json(200, game.table())
             return
+        if path == "/api/dm/decision" and game.dm_stub:  # no such route with the stub on
+            raise ApiError(404, "Not found.")
         if path in _DM_GET_PATHS or path in _DM_POST_PATHS:
             if method != "POST" or path in _DM_GET_PATHS:
                 raise ApiError(405, "Method not allowed.")
@@ -581,12 +620,15 @@ class _DMHandler(_Handler):
         if path == "/api/dm/start":
             self._json(200, game.start(body))
             return
+        if path == "/api/dm/decision":
+            self._json(200, game.decision(body))
+            return
         status, payload = game.intent(body)
         self._json(status, payload)
 
 
 _DM_GET_PATHS = {"/api/dm/lobby", "/api/dm/view", "/api/dm/table"}
-_DM_POST_PATHS = {"/api/dm/start", "/api/dm/intent"}
+_DM_POST_PATHS = {"/api/dm/start", "/api/dm/intent", "/api/dm/decision"}
 
 
 class DMServer(ThreadingHTTPServer):
