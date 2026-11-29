@@ -25,7 +25,7 @@ import math
 import re
 from typing import Any
 
-from .dice import DeterministicRNG, roll_dice_expr, scale_dice_expr
+from .dice import DeterministicRNG, parse_dice_expr, roll_dice_expr, scale_dice_expr
 from .store import RulesStore, strip_prefix
 
 ABILITY_KEYS: tuple[str, ...] = ("str", "dex", "con", "int", "wis", "cha")
@@ -2142,7 +2142,10 @@ def _resolve_single_weapon_attack(
             target_ac = parried_ac
             hit = total_to_hit >= target_ac
     if hit:  # Shield (Reaction) can turn the hit into a miss (#33)
-        shielded_ac = _maybe_reactive_shield(state, target_id, attacker_id, d20, total_to_hit, target_ac, rules, tracker)
+        exp_dmg = _expected_dice(weapon.get("damage_dice") or "0") + int(weapon.get("damage_bonus", 0) or 0)
+        shielded_ac = _maybe_reactive_shield(
+            state, target_id, attacker_id, d20, total_to_hit, target_ac, rules, tracker, expected_damage=exp_dmg
+        )
         if shielded_ac is not None:
             target_ac = shielded_ac
             hit = total_to_hit >= target_ac
@@ -2754,7 +2757,12 @@ def _resolve_monster_action(
             target_ac = parried_ac
             hit = total_to_hit >= target_ac
     if hit:  # Shield (Reaction) can turn the hit into a miss (#33)
-        shielded_ac = _maybe_reactive_shield(state, tid, actor_id, d20, total_to_hit, target_ac, rules, tracker)
+        exp_dmg = sum(
+            _expected_dice(p.get("dice") or "0") for p in (action.get("damage_parts") or []) if not p.get("conditional")
+        )
+        shielded_ac = _maybe_reactive_shield(
+            state, tid, actor_id, d20, total_to_hit, target_ac, rules, tracker, expected_damage=exp_dmg
+        )
         if shielded_ac is not None:
             target_ac = shielded_ac
             hit = total_to_hit >= target_ac
@@ -3144,6 +3152,42 @@ def _can_react(combatant: dict[str, Any], rules: RulesStore) -> bool:
     )
 
 
+# Per-combatant reaction policy (#129a): "auto" (default) reacts whenever it helps, "conserve" saves slots on
+# small hits (Shield only), "manual" never casts a reaction spell by itself but keeps Opportunity Attacks and Parry
+# (for human seats that decide their own Shields), "none" never reacts at all.
+REACTION_POLICIES: frozenset[str] = frozenset({"auto", "conserve", "manual", "none"})
+
+# #129a: under reaction_policy "conserve", a slot goes on Shield only for a hit worth at least this share of the
+# target's current HP (or a hit that would drop it). Patrick's call: 25%.
+CONSERVE_SHIELD_HP_FRACTION = 0.25
+
+
+def _expected_dice(expr: Any) -> float:
+    """Average of a dice expression ('2d6+3' -> 10.0); 0 for anything unparsable."""
+    try:
+        terms, flat = parse_dice_expr(str(expr))
+    except (ValueError, TypeError):
+        return 0.0
+    return float(sum(sign * count * (sides + 1) / 2 for sign, count, sides in terms) + flat)
+
+
+def _conserve_allows_slot_shield(target: dict[str, Any], slots: dict[str, Any], expected_damage: float | None) -> bool:
+    """reaction_policy "conserve" (#129a): spend a slot on Shield only when the hit matters.
+
+    An unknown expected damage counts as mattering (fail safe). The last slot is kept unless the hit would drop
+    the target to 0.
+    """
+    if expected_damage is None:
+        return True
+    hp = int(target.get("hp", 0)) + int(target.get("temp_hp", 0) or 0)
+    lethal = expected_damage >= hp
+    significant = expected_damage >= CONSERVE_SHIELD_HP_FRACTION * max(1, int(target.get("hp", 0)))
+    slots_left = sum(max(0, int(v)) for k, v in slots.items() if str(k).isdigit() and int(k) >= 1)
+    if slots_left <= 1 and not lethal:
+        return False
+    return lethal or significant
+
+
 def _maybe_reactive_shield(
     state: dict[str, Any],
     target_id: str,
@@ -3155,18 +3199,30 @@ def _maybe_reactive_shield(
     tracker: _StepTracker,
     *,
     trigger: str = "hit_by_attack",
+    expected_damage: float | None = None,
 ) -> int | None:
     """Cast Shield as a Reaction when an attack roll hits and +5 AC would make it miss (SRD 5.2 Shield).
 
     With `trigger="targeted_by_magic_missile"` (#33), the other trigger in the SRD 5.2 text, the hit/miss
     test is skipped: Shield negates every Magic Missile dart, so it is always worth casting.
 
-    Requires Shield prepared, a free Reaction, a level-1+ slot, and no Shield already up. A natural 20 still hits,
-    so Shield isn't wasted on it. Returns the new AC when Shield is cast (the caller re-checks the hit), else None.
+    Requires Shield (class-prepared or from a Magic Initiate pick), a free Reaction, a way to cast it and no Shield
+    already up. A natural 20 still hits, so Shield isn't wasted on it. Returns the AC this attack now faces when
+    Shield is cast (the caller re-checks the hit), else None.
+
+    #129a: a Magic Initiate free cast of Shield is spent before any slot (`feat_free_cast_used`; not a slot, so
+    one-slot-per-turn doesn't apply). With `reaction_policy: "conserve"` a slot is only spent when the hit
+    matters: its `expected_damage` is at least `CONSERVE_SHIELD_HP_FRACTION` of the target's current HP or would
+    drop it to 0, and the last slot is kept unless the hit would drop it. Free casts and Magic Missile are always
+    worth it. The default policy "auto" behaves as before.
     """
     target = state["combatants"][target_id]
+    if str(target.get("reaction_policy") or "auto") == "manual":
+        return None  # no automatic reaction spells; Opportunity Attacks and Parry still happen
     sc = target.get("spellcasting")
-    if not isinstance(sc, dict) or "shield" not in (sc.get("prepared_spells") or []):
+    class_knows = isinstance(sc, dict) and "shield" in (sc.get("prepared_spells") or [])
+    feat_blocks = [b for b in _feat_spell_blocks(target) if "shield" in _feat_block_spells(b)]
+    if not class_knows and not feat_blocks:
         return None
     mm_trigger = trigger == "targeted_by_magic_missile"
     if (not mm_trigger and d20.get("nat20")) or any(e.get("kind") == "shield" for e in target.get("active_effects", [])):
@@ -3177,22 +3233,43 @@ def _maybe_reactive_shield(
     bonus = next((int(b.get("value", 5)) for b in (spell.get("buffs") or []) if b.get("kind") == "ac_bonus"), 5)
     if not mm_trigger and total_to_hit >= target_ac + bonus:
         return None  # Shield wouldn't turn this hit into a miss
-    slots = sc.setdefault("slots", {})
-    slot_level = next((lvl for lvl in sorted(int(k) for k, v in slots.items() if int(v) > 0) if lvl >= 1), None)
-    if slot_level is None:
-        return None
-    # One spell slot per turn (#52) also binds a Reaction on your own turn (e.g. hit by an Opportunity Attack
-    # while you move).
-    order = state.get("turn_order") or []
-    own_turn = bool(order) and order[int(state.get("active_index", 0)) % len(order)] == target_id
-    if own_turn and target["turn_resources"].get("slot_spent_this_turn"):
-        return None
 
-    before = int(slots[str(slot_level)])
-    slots[str(slot_level)] = before - 1
-    if own_turn:
-        target["turn_resources"]["slot_spent_this_turn"] = True
-    tracker.slot_changes.append({"id": target_id, "slot_level": slot_level, "before": before, "after": before - 1})
+    free_block = next((b for b in feat_blocks if _has_free_cast(b, "shield")), None)
+    slot_level: int | None = None
+    if free_block is None:
+        slots = sc.get("slots") if isinstance(sc, dict) else None
+        if not isinstance(slots, dict):
+            return None
+        slot_level = next((lvl for lvl in sorted(int(k) for k, v in slots.items() if int(v) > 0) if lvl >= 1), None)
+        if slot_level is None:
+            return None
+        # One spell slot per turn (#52) also binds a Reaction on your own turn (e.g. hit by an Opportunity Attack
+        # while you move).
+        order = state.get("turn_order") or []
+        own_turn = bool(order) and order[int(state.get("active_index", 0)) % len(order)] == target_id
+        if own_turn and target["turn_resources"].get("slot_spent_this_turn"):
+            return None
+        if str(target.get("reaction_policy") or "auto") == "conserve" and not mm_trigger:
+            if not _conserve_allows_slot_shield(target, slots, expected_damage):
+                return None
+        before = int(slots[str(slot_level)])
+        slots[str(slot_level)] = before - 1
+        if own_turn:
+            target["turn_resources"]["slot_spent_this_turn"] = True
+        tracker.slot_changes.append({"id": target_id, "slot_level": slot_level, "before": before, "after": before - 1})
+    else:
+        free = free_block.setdefault("free_casts", {})
+        before_free = int(free["shield"])
+        free["shield"] = before_free - 1
+        tracker.emit(
+            "feat_free_cast_used",
+            reaction=True,
+            actor_id=target_id,
+            feat=str(free_block.get("feat") or "magic-initiate"),
+            spell="shield",
+            before=before_free,
+            after=before_free - 1,
+        )
     target["turn_resources"]["reaction"] = False
     target["active_effects"].append(
         {
@@ -3212,11 +3289,13 @@ def _maybe_reactive_shield(
         reaction=True,
         actor_id=target_id,
         spell="shield",
-        slot_level=slot_level,
+        slot_level=slot_level if slot_level is not None else 1,
         target_ids=[target_id],
         as_reaction=True,
         trigger=trigger,
         trigger_source_id=attacker_id,
+        # Only on a free cast, so default-policy Shield events (and every existing digest) stay the same.
+        **({"free_cast": True} if free_block is not None else {}),
         coverage=str(spell.get("coverage") or "full"),
         unmodeled_clauses=list((spell.get("provenance") or {}).get("unmodeled_clauses") or []),
     )
@@ -3398,6 +3477,15 @@ def step(
                     return _invalid({}, f"Combatant '{cid}' must provide either 'statblock' or 'monster'.", rules)
             except ValueError as exc:
                 return _invalid({}, str(exc), rules)
+            # #129a: the reaction policy comes from the entry, so it lands in initial_state and replays. Only set
+            # when given, so other states keep their shape.
+            if "reaction_policy" in entry:
+                pol = entry.get("reaction_policy")
+                if not isinstance(pol, str) or pol not in REACTION_POLICIES:  # a list/dict isn't hashable
+                    return _invalid(
+                        {}, f"Combatant '{cid}' reaction_policy must be one of {sorted(REACTION_POLICIES)}, got {pol!r}.", rules
+                    )
+                comb["reaction_policy"] = pol
 
             if not in_bounds(comb["position"], bounds):
                 pos = comb["position"]
@@ -4575,7 +4663,15 @@ def step(
                     hit = total_to_hit >= t_ac
                     crit = False
                 if hit:  # Shield (Reaction) can turn the hit into a miss (#33)
-                    shielded_ac = _maybe_reactive_shield(s, tid, actor_id, d20, total_to_hit, t_ac, rules, tracker)
+                    exp_dmg = sum(
+                        _expected_dice(_cantrip_scaled_dice(str(p.get("dice") or "0"), scaling, caster_level))
+                        + (spell_mod if p.get("add_spell_mod") else 0)
+                        for p in (spell.get("damage") or [])
+                        if isinstance(p, dict)
+                    )
+                    shielded_ac = _maybe_reactive_shield(
+                        s, tid, actor_id, d20, total_to_hit, t_ac, rules, tracker, expected_damage=exp_dmg
+                    )
                     if shielded_ac is not None:
                         t_ac = shielded_ac
                         hit = total_to_hit >= t_ac
