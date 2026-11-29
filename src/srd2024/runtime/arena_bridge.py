@@ -321,6 +321,7 @@ def execute_arena_play(
     force: bool = False,
     input_fn: Any = input,
     output_fn: Any = print,
+    human_reactions: str = "manual",
 ) -> dict[str, Any]:
     """Run an interactive human-in-the-loop 5e 2024 (SRD 5.2) play session."""
     from srd2024.arena import create_driver, run_interactive_session
@@ -365,6 +366,7 @@ def execute_arena_play(
         max_rounds=max_rounds,
         max_actions_per_turn=max_actions_per_turn,
         max_retries_per_action=max_retries_per_action,
+        human_reactions=human_reactions,
         save_path=save_path,
         resume_path=resume_path,
         out_trace=out_trace,
@@ -754,6 +756,15 @@ def add_arena_subcommands(
         dest="play_as",
         default=None,
         help="Seat role to play: a combatant ID (e.g. pc-bram), 'party', or 'dm'.",
+    )
+    p_play.add_argument(
+        "--human-reactions",
+        dest="human_reactions",
+        choices=["manual", "conserve", "auto", "none"],
+        default="manual",
+        help="Reactions the engine takes for your seats: manual (default: never casts Shield for you; Opportunity "
+        "Attacks and Parry still happen), conserve (Shield only on big hits, keeps the last slot), auto (Shield on "
+        "every hit it would turn), none (no reactions at all). AI seats use conserve.",
     )
     p_play.add_argument(
         "--seat",
@@ -1210,6 +1221,7 @@ def run_arena_cli_command(
             force=bool(getattr(args, "force", False)),
             input_fn=play_in,
             output_fn=play_out,
+            human_reactions=getattr(args, "human_reactions", "manual"),
         )
         if result.get("status") == "paused":
             return "arena_play_paused", result, 0

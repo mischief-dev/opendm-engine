@@ -99,10 +99,16 @@ class TestCharacterSheetEndpoint(unittest.TestCase):
         self.assertEqual(status, 403, body)
 
     def test_dungeon_party_has_sheets_and_short_rest_uses_the_carryover(self) -> None:
-        # Seed 3: the AI party clears room 1 before the human seat's first turn, so the first screen is the
-        # Short Rest intermission. Labels and sheets must already work there, from the carryover.
+        # Seed 3: the human seat ends its turns until the AI party clears room 1, so the screen is the Short Rest
+        # intermission. Labels and sheets must already work there, from the carryover. (#129b: AI seats now use
+        # reaction_policy "conserve", so room 1 no longer ends before the human's first turn; it takes a few turns.)
         live = self._live(TabletopConfig(dungeon="ashfall-keep", play_as="pc-aldric", seed=3))
         st = live.state()
+        for _ in range(60):
+            if st["status"] != "awaiting_input":
+                break
+            live.api("POST", "/api/action", {"kind": "end_turn"})
+            st = live.state()
         self.assertEqual(st["status"], "short_rest")
         self.assertEqual(set(st["party_info"]), {"pc-aldric", "pc-kaelen", "pc-seren", "pc-dorian", "pc-lyra"})
         summary = st["dungeon_progress"]["party_summary"]["pc-lyra"]

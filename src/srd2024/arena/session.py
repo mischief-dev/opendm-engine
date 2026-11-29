@@ -100,6 +100,17 @@ def _scrub_rejected_rows(rows: Any) -> list[dict[str, Any]]:
     return out
 
 
+# #129b: reaction_policy values the engine reads (#129a). Human seats choose theirs: the default "manual" never
+# casts a reaction spell (Shield) for you but keeps Opportunity Attacks and Parry; "conserve" and "auto" opt in to
+# automatic Shield; "none" turns every reaction off. Every AI seat uses "conserve" (Patrick, Nov 28).
+REACTION_POLICIES = ("manual", "conserve", "auto", "none")
+AI_REACTION_POLICY = "conserve"
+
+
+def _is_human_seat(drv: Any) -> bool:
+    return isinstance(drv, HumanDriver) or str(getattr(drv, "name", "")).lower() == "human"
+
+
 def _serialize_driver_spec(spec: Any) -> Any:
     if isinstance(spec, (str, dict)):
         return copy.deepcopy(spec)
@@ -319,6 +330,7 @@ def run_interactive_session(
     max_actions_per_turn: int = 6,
     max_retries_per_action: int = 2,
     action_cap_counts_moves: bool = False,
+    human_reactions: str = "manual",
     save_path: str | Path | None = None,
     resume_path: str | Path | None = None,
     out_trace: str | Path | None = None,
@@ -334,6 +346,7 @@ def run_interactive_session(
     - A paused checkpoint report dict (`{"status": "paused", ...}`) when the human
       player triggers `save` or `quit`.
     """
+    seat_drivers: tuple[dict[str, AgentDriver], dict[str, AgentDriver]] | None = None
     if resume_path is not None:
         ckpt = load_session_checkpoint(resume_path)
         compiled = load_scenario(ckpt["scenario"], rules)
@@ -346,6 +359,8 @@ def run_interactive_session(
         eff_max_retries = int(saved_cfg.get("max_retries_per_action", max_retries_per_action))
         # #117: a checkpoint saved before the key existed keeps the old cap rule (every intent counts).
         eff_cap_counts_moves = bool(saved_cfg.get("action_cap_counts_moves", True))
+        # #129b: the policies themselves are in the saved state; this is only recorded in the trace config.
+        eff_human_reactions = str(saved_cfg.get("human_reactions", "auto"))
         eff_play_as = play_as
         eff_seat_overrides = _parse_seat_overrides(seat_overrides) if seat_overrides is not None else {}
         eff_party_agent = party_agent
@@ -388,16 +403,34 @@ def run_interactive_session(
         eff_max_actions = int(max_actions_per_turn)
         eff_max_retries = int(max_retries_per_action)
         eff_cap_counts_moves = bool(action_cap_counts_moves)
+        eff_human_reactions = str(human_reactions)
         eff_play_as = play_as
         eff_seat_overrides = _parse_seat_overrides(seat_overrides)
         eff_party_agent = party_agent
         eff_enemy_agent = enemy_agent
 
+        if human_reactions not in REACTION_POLICIES:
+            raise ValueError(f"human_reactions must be one of {', '.join(REACTION_POLICIES)}, got {human_reactions!r}.")
+        # #129b: seats are resolved before the encounter starts so each combatant's reaction_policy is in the
+        # start entry (and so in initial_state, which replay rebuilds from).
+        human_drv = human_driver if human_driver is not None else HumanDriver(
+            rules=rules, input_fn=input_fn, output_fn=output_fn, nl_driver=nl_driver)
+        seat_drivers = resolve_seat_drivers(
+            compiled, play_as=eff_play_as, seat_overrides=eff_seat_overrides, party_agent=eff_party_agent,
+            enemy_agent=eff_enemy_agent, human_driver=human_drv, rules=rules, seed=eff_seed, api_base=api_base,
+            api_key_env=api_key_env, temperature=temperature,
+        )
+        seat_policy = {cid: (human_reactions if _is_human_seat(drv) else AI_REACTION_POLICY)
+                       for side_map in seat_drivers for cid, drv in side_map.items()}
+        start_combatants = copy.deepcopy(compiled["combatants"])
+        for entry in start_combatants:
+            if entry.get("id") in seat_policy:
+                entry["reaction_policy"] = seat_policy[entry["id"]]
         start_payload: dict[str, Any] = {
             "type": "start_encounter",
             "encounter_id": compiled["id"],
             "seed": eff_seed,
-            "combatants": copy.deepcopy(compiled["combatants"]),
+            "combatants": start_combatants,
         }
         if compiled.get("bounds") is not None:
             start_payload["bounds"] = copy.deepcopy(compiled["bounds"])
@@ -423,29 +456,30 @@ def run_interactive_session(
         resume_recharge_checked = False
         resumed = False
 
-    if human_driver is None:
-        human_drv = HumanDriver(
+    if seat_drivers is None:  # resumed: the checkpoint's state already carries each seat's reaction_policy
+        if human_driver is None:
+            human_drv = HumanDriver(
+                rules=rules,
+                input_fn=input_fn,
+                output_fn=output_fn,
+                nl_driver=nl_driver,
+            )
+        else:
+            human_drv = human_driver
+        seat_drivers = resolve_seat_drivers(
+            compiled,
+            play_as=eff_play_as,
+            seat_overrides=eff_seat_overrides,
+            party_agent=eff_party_agent,
+            enemy_agent=eff_enemy_agent,
+            human_driver=human_drv,
             rules=rules,
-            input_fn=input_fn,
-            output_fn=output_fn,
-            nl_driver=nl_driver,
+            seed=eff_seed,
+            api_base=api_base,
+            api_key_env=api_key_env,
+            temperature=temperature,
         )
-    else:
-        human_drv = human_driver
-
-    party_driver, enemy_driver = resolve_seat_drivers(
-        compiled,
-        play_as=eff_play_as,
-        seat_overrides=eff_seat_overrides,
-        party_agent=eff_party_agent,
-        enemy_agent=eff_enemy_agent,
-        human_driver=human_drv,
-        rules=rules,
-        seed=eff_seed,
-        api_base=api_base,
-        api_key_env=api_key_env,
-        temperature=temperature,
-    )
+    party_driver, enemy_driver = seat_drivers
 
     # Identify which sides have human seats so stream output preserves partial observability
     human_sides: set[str] = set()
@@ -476,6 +510,7 @@ def run_interactive_session(
         "max_actions_per_turn": eff_max_actions,
         "max_retries_per_action": eff_max_retries,
         "action_cap_counts_moves": eff_cap_counts_moves,
+        "human_reactions": eff_human_reactions,
         "play_as": eff_play_as,
         "seat_overrides": {k: _serialize_driver_spec(v) for k, v in eff_seat_overrides.items()},
         "party_agent": _serialize_driver_spec(eff_party_agent),
@@ -987,6 +1022,7 @@ def run_interactive_session(
             "max_actions_per_turn": eff_max_actions,
             "max_retries_per_action": eff_max_retries,
             "action_cap_counts_moves": eff_cap_counts_moves,
+            "human_reactions": eff_human_reactions,
             "party_driver": _describe_driver_config(party_driver),
             "enemy_driver": _describe_driver_config(enemy_driver),
         },

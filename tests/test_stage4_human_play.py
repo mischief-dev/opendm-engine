@@ -659,7 +659,9 @@ class TestInteractiveSessionsAndSeats(unittest.TestCase):
         # Verify Talia's spell casts emitted readable narrative_hooks in streamed interactive output
         self.assertNotIn("Talia Spark casts Shield (+5 AC", joined_out)  # no own-turn Shield (#33)
         self.assertIn("Talia Spark casts Magic Missile at Goblin Scout A", joined_out)
-        self.assertIn("Ray of Frost", joined_out)
+        # #129b: Talia is an AI seat, so she uses reaction_policy "conserve" and keeps her last slot instead of
+        # Shielding Scout B's R2 hit; she spends it on a second Magic Missile, which ends the fight.
+        self.assertIn("Talia Spark casts Magic Missile at Goblin Scout B", joined_out)
 
         # Verify 100% deterministic replay parity!
         rep = replay_match(transcript, self.rules)

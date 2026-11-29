@@ -250,6 +250,8 @@ def build_observation(
         "slots_max": copy.deepcopy(actor.get("slots_max") or {}),
         "class_resources": copy.deepcopy(actor.get("class_resources") or {}),
     }
+    if actor.get("reaction_policy") is not None:  # #129b: own seat only, so a player sees whether Shield auto-casts
+        self_view["reaction_policy"] = actor["reaction_policy"]
     if actor.get("feat_spellcasting"):  # #8: Magic Initiate spells, DC and free casts (own seat only)
         self_view["feat_spellcasting"] = copy.deepcopy(actor["feat_spellcasting"])
 
@@ -1178,7 +1180,7 @@ def run_match(
 def _combatant_to_start_entry(comb: dict[str, Any]) -> dict[str, Any]:
     """Reconstruct a `start_encounter` combatant entry from an initial EncounterState combatant."""
     if comb.get("kind") == "monster":
-        return {
+        monster_entry = {
             "id": comb["id"],
             "name": comb["name"],
             "side": comb["side"],
@@ -1191,6 +1193,9 @@ def _combatant_to_start_entry(comb: dict[str, Any]) -> dict[str, Any]:
             "conditions": copy.deepcopy(comb.get("conditions", [])),
             "heroic_inspiration": bool(comb.get("heroic_inspiration", False)),
         }
+        if comb.get("reaction_policy") is not None:  # #129a/#129b
+            monster_entry["reaction_policy"] = comb["reaction_policy"]
+        return monster_entry
 
     ac_breakdown = "Armored" if comb.get("wearing_armor") else "Unarmored"
     statblock = {
@@ -1270,6 +1275,8 @@ def _combatant_to_start_entry(comb: dict[str, Any]) -> dict[str, Any]:
         entry["feat_free_casts"] = {
             str(b.get("list") or ""): copy.deepcopy(b.get("free_casts") or {}) for b in feat_sc
         }
+    if comb.get("reaction_policy") is not None:  # #129a/#129b: seat policy lives in the start entry
+        entry["reaction_policy"] = comb["reaction_policy"]
     return entry
 
 
@@ -1396,7 +1403,12 @@ def replay_match(
 
     if scenario_override is not None:
         scenario_input: str | Path | dict[str, Any] = scenario_override
-    elif scenario_id in BUILTIN_SCENARIO_IDS and _builtin_lineup_matches(scenario_id, transcript):
+    elif (
+        scenario_id in BUILTIN_SCENARIO_IDS
+        and _builtin_lineup_matches(scenario_id, transcript)
+        # #129b: per-seat reaction policies live only in the recorded start state, not in the built-in scenario.
+        and not any("reaction_policy" in c for c in ((transcript.get("initial_state") or {}).get("combatants") or {}).values())
+    ):
         scenario_input = scenario_id
     else:
         scenario_input = _reconstruct_scenario_from_transcript(transcript)
