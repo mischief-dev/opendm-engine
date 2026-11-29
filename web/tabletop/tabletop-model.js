@@ -124,8 +124,39 @@ export function validateState(raw) {
     errors.push("narration_pending must be a boolean.");
   }
   if (raw.party_info !== undefined && !checkPartyInfo(raw.party_info)) errors.push("party_info is malformed.");
+  if (raw.seat_activity !== undefined && raw.seat_activity !== null && !checkSeatActivity(raw.seat_activity)) {
+    errors.push("seat_activity is malformed.");
+  }
   if (errors.length) return { ok: false, errors: errors.slice(0, 12), state: null };
   return { ok: true, errors: [], state: raw };
+}
+
+function checkSeatActivity(act) {
+  if (!isObj(act)) return false;
+  if ("thinking" in act && act.thinking !== null) {
+    const t = act.thinking;
+    if (!isObj(t) || !isStr(t.actor_id) || !isStr(t.actor_name) || !isStr(t.profile_id) || !isStr(t.label)) {
+      return false;
+    }
+  }
+  if ("fallbacks" in act && act.fallbacks !== null) {
+    if (!Array.isArray(act.fallbacks) || act.fallbacks.length > MAX_UNITS) return false;
+    for (const f of act.fallbacks) {
+      if (
+        !isObj(f) ||
+        !isStr(f.actor_id) ||
+        !isStr(f.actor_name) ||
+        !isStr(f.profile_id) ||
+        !isStr(f.label) ||
+        !isStr(f.reason) ||
+        !isInt(f.count) ||
+        f.count < 1
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function checkPartyInfo(info) {
@@ -529,8 +560,15 @@ export function statusText(state) {
       return "Encounter Builder";
     case "ready":
       return "Starting…";
-    case "running":
+    case "running": {
+      const thinking = state.seat_activity && state.seat_activity.thinking;
+      if (thinking && thinking.actor_name) {
+        return thinking.label
+          ? `${thinking.actor_name} (${thinking.label}) is thinking…`
+          : `${thinking.actor_name} is thinking…`;
+      }
       return "AI seats are acting…";
+    }
     case "awaiting_input":
       return `Your move: ${state.view ? state.view.self.name : ""}`;
     case "short_rest":
@@ -542,6 +580,18 @@ export function statusText(state) {
     default:
       return "Session error";
   }
+}
+
+/** Concise warning lines for any live LLM seats that fell back to heuristic tactics (#180). */
+export function seatFallbackSummary(state) {
+  const rows = state && state.seat_activity && Array.isArray(state.seat_activity.fallbacks)
+    ? state.seat_activity.fallbacks
+    : [];
+  return rows.map((f) => {
+    const label = f.label ? ` (${f.label})` : "";
+    const times = f.count > 1 ? ` [${f.count}×]` : "";
+    return `${f.actor_name}${label} used tactical fallback${times}: ${f.reason}`;
+  });
 }
 
 /**

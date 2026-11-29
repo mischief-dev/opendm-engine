@@ -44,6 +44,7 @@ import {
   recentActionsSinceLastTurn,
   reconcilePickedTarget,
   resolveClickNote,
+  seatFallbackSummary,
   sheetAt,
   sheetSections,
   squareAt,
@@ -195,9 +196,11 @@ function accept(raw, actionError, opts = {}) {
   const nextNote = !resolvedNote && prevPicked && !picked && reconciled.reason ? reconciled.reason : resolvedNote;
   if (opts.afterAction || actionError || state.status !== "running") pendingMove = null;
   setClickNote(nextNote);
+  const fallbackLines = seatFallbackSummary(state);
   if (actionError) showError("The engine rejected that action.", [actionError]);
   else if (state.error) showError("The session stopped with an error.", [state.error]);
-  else if (state.notice) ui.status.replaceChildren(notice("warn", state.notice, []));
+  else if (state.notice) ui.status.replaceChildren(notice("warn", state.notice, fallbackLines));
+  else if (fallbackLines.length) ui.status.replaceChildren(notice("warn", "Live LLM fallback active", fallbackLines));
   else ui.status.replaceChildren();
   paint();
   // Behind the playtest gateway, ask once per change of status whether feedback is owed (#181).
