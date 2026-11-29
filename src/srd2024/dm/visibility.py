@@ -226,11 +226,6 @@ class VisibilityService:
                 continue
             self._objects[oid] = obj
             self._obj_at.setdefault(c, []).append(oid)
-        self._public_door_cells = {
-            c
-            for c, ids in self._obj_at.items()
-            if any(self._objects[o].get("kind") == "door" and not self._objects[o].get("hidden") for o in ids)
-        }
 
         # Dynamic state.
         self.event_id = 0
@@ -313,23 +308,34 @@ class VisibilityService:
 
     # -- views ---------------------------------------------------------------
 
-    def _tile(self, c: Cell, known: dict[str, str]) -> Tile:
+    def _tile(self, c: Cell, known: dict[str, str], *, dm: bool = False) -> Tile:
+        """Tile as `known` describes it. Player views (dm=False) see only objects in the
+        viewer's memory group `known` that aren't hidden, at their last-known state; any
+        other object reads as absent (map terrain only, flags false). Never live state.
+        `dm=True` (DM scope only) includes hidden objects."""
+        door = False
+        obj_blocks = False
+        for oid in self._obj_at.get(c, ()):
+            obj = self._objects[oid]
+            if obj.get("hidden") and not dm:
+                continue
+            state = known.get(oid)
+            if state is None:
+                continue
+            if obj.get("kind") == "door":
+                door = True
+            for st in obj.get("states") or []:
+                if st.get("id") == state and (st.get("blocks_sight") or st.get("blocks_move")):
+                    obj_blocks = True
         if c in self._static_walls:
             terrain = "wall"
-        elif c in self._public_door_cells:
+        elif door:
             terrain = "door"
         elif c in self._difficult:
             terrain = "difficult"
         else:
             terrain = "floor"
-        blocks = c in self._static_walls
-        if not blocks:
-            for oid in self._obj_at.get(c, ()):
-                obj = self._objects[oid]
-                state = known.get(oid, self.object_states.get(oid))
-                for st in obj.get("states") or []:
-                    if st.get("id") == state and (st.get("blocks_sight") or st.get("blocks_move")):
-                        blocks = True
+        blocks = c in self._static_walls or obj_blocks
         return {
             "id": _tid(c),
             "pos": {"x": c[0] * TILE_FT, "y": c[1] * TILE_FT},
@@ -545,7 +551,7 @@ class VisibilityService:
             "event_id": self.event_id,
             "turn": self.turn,
             "bounds": dict(self.bounds),
-            "tiles": [self._tile(c, all_known) for c in self._cells],
+            "tiles": [self._tile(c, all_known, dm=True) for c in self._cells],
             "tokens": [copy.deepcopy(t) for t in self.tokens.values()],
             "objects": [
                 {**self._object_view(oid, self.object_states[oid]), "hidden": bool(self._objects[oid].get("hidden"))}

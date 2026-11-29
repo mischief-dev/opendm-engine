@@ -327,6 +327,39 @@ class TestLeaks(unittest.TestCase):
         self.assertIn("goblin-a", dm)
         self.assertIn("secret-panel-zz", dm)
 
+    def test_hidden_door_flags_stay_false_across_toggle(self):
+        m = copy.deepcopy(load_fixture())
+        m["objects"][0]["hidden"] = True  # door-guard at 25,30
+        svc = VisibilityService(m, ["pc-a"])
+        svc.update(event_id=1, turn=1, tokens=[pc("pc-a", 15, 30)], object_states={})
+        self.assertTrue(svc.can_see("pc-a", {"x": 25, "y": 30}))
+        for i, st in enumerate(["open", "closed", "open", "closed"], 2):
+            d = svc.update(event_id=i, turn=i, tokens=[pc("pc-a", 15, 30)], object_states={"door-guard": st})
+            for dl in d.values():
+                self.assertNotIn("25,30", [t["id"] for t in dl["tiles_changed"]])
+                self.assertNotIn("door-guard", json.dumps(dl))
+            for v in ("pc-a", TABLE_VIEWER):
+                tile = next(t for t in svc.snapshot(v)["tiles"] if t["id"] == "25,30")
+                self.assertEqual((tile["terrain"], tile["blocks_sight"], tile["blocks_move"]), ("floor", False, False))
+
+    def test_revealed_unseen_door_reads_absent_until_seen(self):
+        svc = VisibilityService(load_fixture(), ["pc-a"])
+        svc.update(event_id=1, turn=1, tokens=[pc("pc-a", 40, 10)], object_states={})
+        self.assertFalse(svc.can_see("pc-a", {"x": 10, "y": 20}))
+        d = svc.reveal(["pc-a"], ["10,20", "10,25"], event_id=2)
+        self.assertEqual(svc.tile_state("pc-a", "10,20"), "remembered")
+        self.assertNotIn("vault-door", json.dumps(d))
+        tile = next(t for t in svc.snapshot("pc-a")["tiles"] if t["id"] == "10,20")
+        self.assertEqual((tile["terrain"], tile["blocks_sight"], tile["blocks_move"]), ("floor", False, False))
+        for i, st in enumerate(["locked", "open", "barred"], 3):
+            d = svc.update(event_id=i, turn=i, tokens=[pc("pc-a", 40, 10)], object_states={"vault-door": st})
+            self.assertNotIn("10,20", json.dumps(d))
+        self.assertNotIn("vault-door", json.dumps(svc.snapshot("pc-a")))
+        # Seen for real: the normal refresh applies.
+        d = svc.update(event_id=9, turn=9, tokens=[pc("pc-a", 15, 30)], object_states={})["pc-a"]
+        self.assertEqual([(t["id"], t["terrain"], t["blocks_sight"]) for t in d["tiles_changed"] if t["id"] == "10,20"], [("10,20", "door", True)])
+        self.assertIn("vault-door", [o["id"] for o in d["objects_appeared"]])
+
     def test_tiles_changed_only_known_tiles_no_hidden_object(self):
         m = copy.deepcopy(load_fixture())
         m["objects"].append({
@@ -342,14 +375,29 @@ class TestLeaks(unittest.TestCase):
             states = {"door-guard": rng.choice(["open", "closed"]), "vault-door": rng.choice(["barred", "open"]), "secret-gate-zz": rng.choice(["up", "down"])}
             toks = [pc("pc-a", rng.choice([15, 20]), 30), pc("pc-b", rng.choice([10, 40, 50]), rng.choice([10, 30])), *GOBLINS]
             d = svc.update(event_id=i, turn=i, tokens=toks, object_states=states)
+            if rng.random() < 0.3:
+                rd = svc.reveal([rng.choice(["pc-a", "pc-b"])], ["40,35", "10,20", "25,30", "10,10"], event_id=i)
+                d = {**d, **{f"reveal-{k}": v for k, v in rd.items()}}
             blob = json.dumps(d)
             self.assertNotIn("secret-gate-zz", blob)
             self.assertNotIn("ZZ-GATE", blob)
-            for v, dl in d.items():
+            for v in ["pc-a", "pc-b", TABLE_VIEWER]:
+                snap = svc.snapshot(v)
+                self.assertNotIn("secret-gate-zz", json.dumps(snap))
+                known_objs = {o["id"] for o in snap["objects"]}
+                for t in snap["tiles"]:
+                    if t["id"] == "40,35":
+                        self.assertEqual((t["terrain"], t["blocks_sight"], t["blocks_move"]), ("floor", False, False))
+                    if t["id"] == "10,20" and "vault-door" not in known_objs:
+                        self.assertEqual((t["terrain"], t["blocks_sight"]), ("floor", False))
+                    if t["id"] == "25,30" and "door-guard" not in known_objs:
+                        self.assertEqual((t["terrain"], t["blocks_sight"]), ("floor", False))
+            for key, dl in d.items():
+                v = key.removeprefix("reveal-")
                 for t in dl["tiles_changed"]:
                     self.assertTrue(t["id"] in before[v] or t["id"] in {n["id"] for n in dl["newly_visible"]}, (v, t["id"]))
                     self.assertEqual(set(t), {"id", "pos", "terrain", "blocks_sight", "blocks_move", "cover", "light", "room_id"})
-                    self.assertNotEqual((t["id"], t["terrain"]), ("40,35", "door"))  # hidden door reads as floor
+                    self.assertNotEqual(t["id"], "40,35")  # the hidden door's cell never changes for a player
                     changed += 1
         self.assertGreater(changed, 0)
 
