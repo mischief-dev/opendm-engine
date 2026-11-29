@@ -136,17 +136,24 @@ Run both before any invites go out. The gate is that every check passes.
    - a Sprite outside the prefix is denied.
 
    Then it runs and restores layers 1–3.
-2. **Client IP, behind auth** (CTO). `client_ip_header` stays **off**: per-IP limits key on the authenticated session plus the global cap, never on a header. Prove what the gateway sees:
-   - From a machine whose public IP you know, open the playtest as an org member and redeem a test invite. The IP the gateway records for that request (its log or the `/i/` limiter record) must **equal your real IP**.
-   - Repeat the request with a spoofed `X-Forwarded-For: 203.0.113.7`. The recorded IP must **not change**.
-   - If either fails (for example, the recorded IP is the Sprites proxy's), stop and report it to the CTO with the values. Don't turn on `client_ip_header` without a ruling.
+2. **Client-IP handling, behind auth** (CTO, #204). `client_ip_header` stays **off**, and there is no IP to compare.
+   - **What the gateway does:** it logs no client IP at all. The audit log has no IP field, and `/i/` attempts store timestamps only.
+   - **The `/i/` limiter:** it keys on the TCP peer, which behind Sprites is usually the Sprites proxy, so all testers may share one bucket. It never reads `X-Forwarded-For`. That's accepted.
+   - **Authenticated limits:** they key on the session's tester id.
+   - **Code tests:** `test_x_forwarded_for_is_never_read` and `TestPeerIpWhenUnconfigured` in `tests/test_gateway_h2.py` cover this.
+
+   What the live check proves is that a spoofed header can't buy a fresh bucket. Do it **before any invites go out**, because it fills the `/i/` bucket for up to an hour:
+   1. As an org member, send `GET /i/x` (an invalid code) to the playtest URL 10 times within a minute. The default is `invite_ip_per_hour: 10`. Then send it once more. It must get **429** "Too many attempts".
+   2. Send 5 more, each with a different spoofed header (`X-Forwarded-For: 203.0.113.1` through `.5`). **Every one must still get 429.**
+   3. If any spoofed request gets anything other than 429 (for example the usual 404), the spoofed header changed the bucketing. **Stop and report it to the CTO**, with the responses. Don't turn on `client_ip_header` without a ruling.
+   4. Afterwards, wait out the hour (`Retry-After: 3600`) or restart the service, which resets the in-memory per-peer bucket. The global `/i/` cap (`invite_global_per_hour`) is persisted, so it also counts these attempts.
 
 ## 7. Exposure (only with CTO sign-off and Patrick's approval)
 
 Checklist (#72):
 - [ ] Every #72 gate is closed (rate limit, calibration, unprivileged user, read timeouts, #180 LLM seats).
 - [ ] The key proof (section 5.1) passed.
-- [ ] The exposure drill passed on `srd-playtest-live` (section 6): the live policy verification, block-wins, every kill layer with its restore, and the client-IP proof.
+- [ ] The exposure drill passed on `srd-playtest-live` (section 6): the live policy verification, block-wins, every kill layer with its restore, and the spoofed-`X-Forwarded-For` check.
 - [ ] The CTO signed off in writing, and Patrick approved exposure in writing.
 
 Then: `sprite config update -o admin-mischief-dev -s srd-playtest-live --url-auth public`. Check the URL from a logged-out browser: `/i/<code>` works, and everything else without a session shows "Invite needed".
