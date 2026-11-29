@@ -161,7 +161,10 @@ class Gateway:
                     if row is None or row["revoked_at"] is not None:
                         self.children.stop(tid, reason="revoke")
                 for rid in self.store.expire_runs():
-                    self.audit.write("run_end", run=rid, reason="expired")
+                    r = self.store.run(rid)
+                    if r is not None:
+                        with self.broker._lock:
+                            self.broker._finish(rid, str(r["tester_id"]), "expired")
             except Exception as exc:  # pragma: no cover - keep the loop alive, but record it
                 self.audit.write("housekeeping_error", error=type(exc).__name__)
 
@@ -178,6 +181,9 @@ class Gateway:
         t = self.store.tester_by_handle(handle)
         if t is None:
             return False
+        with self.broker._lock:
+            for r in self.store.q("SELECT run_id FROM runs WHERE tester_id=? AND ended_at IS NULL", (str(t["id"]),)):
+                self.broker._finish(str(r["run_id"]), str(t["id"]), "revoked")
         self.store.revoke_tester(str(t["id"]))
         self.children.stop(str(t["id"]), reason="revoke")
         self.audit.write("revoke", tester=str(t["id"]))

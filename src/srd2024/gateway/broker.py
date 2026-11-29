@@ -25,7 +25,7 @@ from typing import Any
 
 from .config import GatewayConfig, reserve_output_tokens
 from .httputil import RUN_ID_RE, BadRequest
-from .store import AuditLog, Store
+from .store import AuditLog, Store, sha256_hex
 
 Transport = Callable[[str, dict[str, str], bytes, float], tuple[int, bytes]]
 _ROLES = frozenset({"system", "user", "assistant"})
@@ -108,9 +108,16 @@ class Broker:
         if kind not in ("encounter", "dungeon"):
             return 400, {"error": "kind must be 'encounter' or 'dungeon'."}
         st = self.store
+        key_hash = sha256_hex(child_key or "")
         with self._lock, st.tx():
             prev = st.open_run(tester_id)
-            if prev is not None:  # a new run supersedes one the child never ended (crash, reload)
+            if prev is not None and prev["child_key_hash"] != key_hash and int(prev["expires_at"]) > st.now():
+                # #72 P1: a respawned child (after an idle reap) resuming its LLM checkpoint asks again. Hand it the
+                # same open run with a fresh bearer; no new token.
+                run_bearer = st.reattach_run(str(prev["run_id"]), key_hash)
+                self.audit.write("run_reattach", tester=tester_id, run=str(prev["run_id"]))
+                return 200, self._run_response(str(prev["run_id"]), run_bearer, int(prev["expires_at"]))
+            if prev is not None:  # the same child starting over without ending the old pass (or an expired pass)
                 self._finish(str(prev["run_id"]), tester_id, "superseded")
             if st.pending_feedback_run(tester_id) is not None:
                 return 402, {"reason": "feedback_required"}
@@ -121,17 +128,20 @@ class Broker:
                 return 402, {"reason": "cap_reached"}
             if st.token_balance(tester_id) < 1:
                 return 402, {"reason": "no_tokens"}
-            run_id, run_bearer = st.create_run(tester_id, kind, self.config.limits.run_ttl_s)
+            run_id, run_bearer = st.create_run(tester_id, kind, self.config.limits.run_ttl_s, key_hash)
             st.spend_token(tester_id, run_id)
             r = st.run(run_id)
         self.audit.write("run_issue", tester=tester_id, run=run_id, kind=kind, tokens_left=st.token_balance(tester_id))
-        return 200, {
+        return 200, self._run_response(run_id, run_bearer, int(r["expires_at"]) if r is not None else 0)
+
+    def _run_response(self, run_id: str, run_bearer: str, expires_at: int) -> dict[str, Any]:
+        return {
             "run_id": run_id,
             "run_bearer": run_bearer,
             "model": self.config.provider.model,
             "base_url": f"{self.self_url()}/v1",
             "budget_usd": self.config.caps.per_run_usd,
-            "expires_at": int(r["expires_at"]) if r is not None else None,
+            "expires_at": expires_at,
         }
 
     # ---- POST /broker/runs/<id>/end
@@ -146,28 +156,59 @@ class Broker:
         if r is None or r["tester_id"] != tester_id:
             return 404, {"error": "Unknown run."}
         outcome = body.get("outcome") if isinstance(body, dict) else None
-        reason = "finished" if outcome == "finished" else "aborted"
+        detail = body.get("reason") if isinstance(body, dict) else None
+        if outcome == "finished":
+            reason = "finished"
+        elif outcome == "aborted" and detail == "error":
+            reason = "error"
+        elif outcome == "aborted":
+            reason = "aborted"
+        else:
+            reason = "abandoned"
         with self._lock:
             r = self._finish(run_id, tester_id, reason)
         return 200, {"run_id": run_id, "feedback_required": bool(r is not None and r["feedback_state"] == "owed")}
 
     def _finish(self, run_id: str, tester_id: str, reason: str) -> Any:
+        """End a run once and decide what it owes. The child's /end body only names the reason; whether feedback is
+        owed comes from the gateway's own records (calls made, the broker's cap flag) and the trace it reads itself.
+
+        - no model calls: nothing owed, token refunded
+        - error (reported by the child): nothing owed, token refunded (CTO, #183 review)
+        - a readable trace with a decision: feedback owed, with the anchored question
+        - no usable trace, but the broker itself refused a call on a cap: feedback owed, no question (stored aborted)
+        - anything else (abandoned, finished without a trace, a cap the broker never saw, superseded, expired,
+          revoked): nothing owed, no refund
+        """
         r = self.store.run(run_id)
         if r is None or r["ended_at"] is not None:
             return r
-        r = self.store.end_run(run_id, reason)
+        calls = int(r["calls"])
+        refund = False
+        question: dict[str, Any] | None = None
+        trace_ok = False
+        if calls == 0 or reason == "error":
+            state, refund = "none", True
+        elif reason == "revoked":
+            state = "none"
+        else:
+            trace = self.trace_reader(tester_id, run_id)
+            trace_ok = trace is not None
+            question = self.question_for(trace, run_id) if trace is not None else None
+            if question is not None:
+                state = "owed"
+            elif bool(r["capped"]):
+                state = "owed"  # question-less feedback, only on the broker's own cap record
+            else:
+                state = "none"
+        r = self.store.end_run(run_id, reason, state)
         if r is None:
             return None
-        if int(r["calls"]) == 0:
-            refunded = self.store.refund_token(run_id)
-            self.audit.write("run_end", tester=tester_id, run=run_id, reason=reason, calls=0, refunded=refunded)
-            return r
-        trace = self.trace_reader(tester_id, run_id) if reason != "revoked" else None
-        question = self.question_for(trace, run_id) if trace is not None else None
         self.store.set_question(run_id, question)
-        self.audit.write("run_end", tester=tester_id, run=run_id, reason=reason, calls=int(r["calls"]),
-                         cost_usd=round(float(r["cost_usd"]), 6), trace_ok=trace is not None,
-                         question=bool(question))
+        refunded = self.store.refund_token(run_id, even_with_calls=True) if refund else False
+        self.audit.write("run_end", tester=tester_id, run=run_id, reason=reason, calls=calls,
+                         cost_usd=round(float(r["cost_usd"]), 6), trace_ok=trace_ok, question=question is not None,
+                         capped=bool(r["capped"]), feedback=state, refunded=refunded)
         return self.store.run(run_id)
 
     # ---- POST /broker/v1/chat/completions
@@ -246,6 +287,7 @@ class Broker:
             which = ("run" if reserve > run_left else "tester_day" if reserve > tester_left
                      else "global_day" if reserve > global_left else None)
             if which is not None:
+                self.store.mark_capped(run_id)
                 self.audit.write("call_refused", tester=tester_id, run=run_id, cap=which,
                                  reserve_usd=round(reserve, 6))
                 return 402, {"error": "AI budget reached.", "reason": "cap_reached", "cap": which}

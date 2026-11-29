@@ -107,7 +107,8 @@ class H(BaseHTTPRequestHandler):
             Path(args.trace_dir, f"{run['run_id']}.trace.json").write_text(json.dumps(trace))
         end_body = {"outcome": "aborted", "reason": "cap_reached"} if aborted else {
             "outcome": "finished", "trace_file": f"{run['run_id']}.trace.json"}
-        es, end = broker(f"/runs/{run['run_id']}/end", end_body, CHILD_KEY)
+        end_body = body.get("end_body", end_body)
+        es, end = (None, None) if body.get("skip_end") else broker(f"/runs/{run['run_id']}/end", end_body, CHILD_KEY)
         self._json(200, {"run": {k: run[k] for k in ("run_id", "model", "base_url", "budget_usd")},
                          "run_bearer": run["run_bearer"], "statuses": statuses, "end": [es, end]})
 

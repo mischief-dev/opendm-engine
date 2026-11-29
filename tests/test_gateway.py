@@ -327,13 +327,72 @@ class TestBrokerSpendAndFeedback(GatewayCase):
         self.assertEqual(self.req("POST", "/gw/feedback", cookie=cookie, body=body,
                                   headers={"Sec-Fetch-Site": "cross-site"})[0], 403)
 
-    def test_aborted_run_owes_feedback_without_a_question(self) -> None:
+    def _pending(self, cookie: str) -> dict[str, Any]:
+        return json.loads(self.req("GET", "/gw/feedback/pending", cookie=cookie)[2])
+
+    def test_broker_capped_run_without_a_trace_owes_question_less_feedback_stored_aborted(self) -> None:
         cookie = self.join("alice")
-        self.ai_run(cookie, write_trace=False)
-        pend = json.loads(self.req("GET", "/gw/feedback/pending", cookie=cookie)[2])
+        self.provider.usage = {"prompt_tokens": 25000, "completion_tokens": 2560, "total_tokens": 27560}
+        out = self.ai_run(cookie, calls=10, prompt_chars=50000)
+        self.assertEqual(out["statuses"][-1], 402, "the broker capped it")
+        self.assertTrue(bool(self.gw.store.run(out["run"]["run_id"])["capped"]))
+        pend = self._pending(cookie)
         self.assertTrue(pend["locked"])
         self.assertIsNone(pend["question"])
         self.assertEqual(self.feedback(cookie)[0], 200)
+        row = self.gw.store.one("SELECT aborted FROM feedback WHERE run_id=?", (out["run"]["run_id"],))
+        self.assertEqual(int(row["aborted"]), 1)
+
+    def test_a_cap_the_broker_never_saw_owes_nothing(self) -> None:
+        """CTO #1: question=None only on the broker's own cap record, never on the child's word."""
+        cookie = self.join("alice")
+        out = self.ai_run(cookie, write_trace=False, end_body={"outcome": "aborted", "reason": "cap_reached"})
+        r = self.gw.store.run(out["run"]["run_id"])
+        self.assertEqual((int(r["calls"]), bool(r["capped"]), r["feedback_state"]), (1, False, "none"))
+        self.assertFalse(self._pending(cookie)["locked"])
+        self.assertEqual(self.gw.store.token_balance(self.tid_of("alice")), 1, "spent, not refunded")
+
+    def test_error_refunds_the_token_and_owes_nothing(self) -> None:
+        cookie = self.join("alice")
+        out = self.ai_run(cookie, write_trace=False, end_body={"outcome": "aborted", "reason": "error"})
+        self.assertEqual(self.gw.store.run(out["run"]["run_id"])["feedback_state"], "none")
+        self.assertFalse(self._pending(cookie)["locked"])
+        self.assertEqual(self.gw.store.token_balance(self.tid_of("alice")), 2, "refunded")
+
+    def test_abandoned_owes_nothing_and_is_not_refunded(self) -> None:
+        cookie = self.join("alice")
+        self.ai_run(cookie, write_trace=False, end_body={"outcome": "abandoned"})
+        self.assertFalse(self._pending(cookie)["locked"])
+        self.assertEqual(self.gw.store.token_balance(self.tid_of("alice")), 1)
+
+    def test_finished_without_a_trace_owes_nothing(self) -> None:
+        cookie = self.join("alice")
+        out = self.ai_run(cookie, write_trace=False)  # "finished" with no trace file at all
+        self.assertEqual(self.gw.store.run(out["run"]["run_id"])["feedback_state"], "none")
+
+    def test_a_respawned_child_reattaches_to_its_open_run_without_a_new_token(self) -> None:
+        """#72 P1: an idle reap mid-run, then the resumed LLM run asks for a pass again."""
+        cookie = self.join("alice")
+        tid = self.tid_of("alice")
+        first = self.ai_run(cookie, skip_end=True)
+        self.assertEqual(self.gw.store.token_balance(tid), 1)
+        self.clock.t += 30 * 60 + 1
+        self.assertEqual(self.gw.children.reap_idle(), [tid])
+        again = self.ai_run(cookie, calls=1)  # the new child calls /runs, chats, writes the trace and ends
+        self.assertEqual(again["_status"], 200, again)
+        self.assertEqual(again["run"]["run_id"], first["run"]["run_id"], "same run re-attached")
+        self.assertNotEqual(again["run_bearer"], first["run_bearer"])
+        self.assertEqual(self.gw.store.token_balance(tid), 1, "no second token")
+        self.assertEqual(self.gw.broker.chat(first["run_bearer"], {"messages": [{"role": "user", "content": "x"}]})[0],
+                         401, "the old child's bearer is dead")
+        self.assertEqual(int(self.gw.store.run(first["run"]["run_id"])["calls"]), 2)
+
+    def test_the_same_child_starting_over_supersedes_its_open_run(self) -> None:
+        cookie = self.join("alice")
+        first = self.ai_run(cookie, skip_end=True, write_trace=False)
+        second = self.ai_run(cookie)
+        self.assertNotEqual(first["run"]["run_id"], second["run"]["run_id"])
+        self.assertEqual(self.gw.store.run(first["run"]["run_id"])["end_reason"], "superseded")
 
     def test_tokens_start_at_two_cap_at_three_and_zero_call_runs_are_refunded(self) -> None:
         cookie = self.join("alice")

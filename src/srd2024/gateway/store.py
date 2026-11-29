@@ -63,7 +63,9 @@ CREATE TABLE IF NOT EXISTS runs (
     cost_usd REAL NOT NULL DEFAULT 0,
     feedback_state TEXT NOT NULL DEFAULT 'none',
     question_json TEXT,
-    token_grant_id INTEGER
+    token_grant_id INTEGER,
+    capped INTEGER NOT NULL DEFAULT 0,
+    child_key_hash TEXT
 );
 CREATE TABLE IF NOT EXISTS calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -84,7 +86,8 @@ CREATE TABLE IF NOT EXISTS feedback (
     text TEXT NOT NULL,
     question_json TEXT NOT NULL,
     answer_text TEXT NOT NULL,
-    norm_text TEXT NOT NULL
+    norm_text TEXT NOT NULL,
+    aborted INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS calls_ts ON calls(ts);
 CREATE INDEX IF NOT EXISTS calls_tester_ts ON calls(tester_id, ts);
@@ -269,10 +272,10 @@ class Store:
         self.x("UPDATE runs SET token_grant_id=? WHERE run_id=?", (int(row["id"]), run_id))
         return True
 
-    def refund_token(self, run_id: str) -> bool:
-        """A run that ended without a single model call gets its token back (nothing was spent)."""
+    def refund_token(self, run_id: str, *, even_with_calls: bool = False) -> bool:
+        """Give a run's token back: when it made no model calls, or (even_with_calls) when it ended in an error."""
         r = self.run(run_id)
-        if r is None or r["token_grant_id"] is None or int(r["calls"]) > 0:
+        if r is None or r["token_grant_id"] is None or (int(r["calls"]) > 0 and not even_with_calls):
             return False
         cur = self.x("UPDATE token_grants SET spent_run_id=NULL WHERE id=? AND spent_run_id=?",
                      (int(r["token_grant_id"]), run_id))
@@ -292,16 +295,27 @@ class Store:
         return self.one("SELECT * FROM runs WHERE tester_id=? AND ended_at IS NULL ORDER BY created_at LIMIT 1",
                         (tester_id,))
 
-    def create_run(self, tester_id: str, kind: str, ttl_s: int) -> tuple[str, str]:
+    def create_run(self, tester_id: str, kind: str, ttl_s: int, child_key_hash: str) -> tuple[str, str]:
         """A new AI-seat run with a fresh bearer. Returns (run_id, bearer); only the bearer's hash is kept."""
         run_id = "r_" + secrets.token_urlsafe(16)  # 22 url-safe chars
         bearer = secrets.token_urlsafe(32)
         now = self.now()
         self.x(
-            "INSERT INTO runs(run_id, tester_id, bearer_hash, kind, created_at, expires_at) VALUES (?,?,?,?,?,?)",
-            (run_id, tester_id, sha256_hex(bearer), kind, now, now + ttl_s),
+            "INSERT INTO runs(run_id, tester_id, bearer_hash, kind, created_at, expires_at, child_key_hash) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (run_id, tester_id, sha256_hex(bearer), kind, now, now + ttl_s, child_key_hash),
         )
         return run_id, bearer
+
+    def reattach_run(self, run_id: str, child_key_hash: str) -> str:
+        """Hand an open run to a respawned child: a new bearer (the old one stops working), no token spent."""
+        bearer = secrets.token_urlsafe(32)
+        self.x("UPDATE runs SET bearer_hash=?, child_key_hash=? WHERE run_id=?",
+               (sha256_hex(bearer), child_key_hash, run_id))
+        return bearer
+
+    def mark_capped(self, run_id: str) -> None:
+        self.x("UPDATE runs SET capped=1 WHERE run_id=?", (run_id,))
 
     def run(self, run_id: str) -> sqlite3.Row | None:
         return self.one("SELECT * FROM runs WHERE run_id=?", (run_id,))
@@ -343,23 +357,21 @@ class Store:
         if state is not None:
             self.x("UPDATE runs SET feedback_state=? WHERE run_id=?", (state, run_id))
 
-    def end_run(self, run_id: str, reason: str) -> sqlite3.Row | None:
-        """Idempotent. A run that made calls now owes feedback."""
+    def end_run(self, run_id: str, reason: str, feedback_state: str = "none") -> sqlite3.Row | None:
+        """Idempotent: the first end wins. `feedback_state` is 'owed' or 'none' (the broker decides)."""
         with self.tx():
             r = self.run(run_id)
             if r is None:
                 return None
             if r["ended_at"] is None:
-                state = "owed" if int(r["calls"]) > 0 and reason != "revoked" else "none"
                 self.x("UPDATE runs SET ended_at=?, end_reason=?, feedback_state=? WHERE run_id=?",
-                       (self.now(), reason, state, run_id))
+                       (self.now(), reason, feedback_state, run_id))
             return self.run(run_id)
 
     def expire_runs(self) -> list[str]:
         rows = self.q("SELECT run_id FROM runs WHERE ended_at IS NULL AND expires_at<=?", (self.now(),))
         out = []
         for r in rows:
-            self.end_run(str(r["run_id"]), "expired")
             out.append(str(r["run_id"]))
         return out
 

@@ -103,12 +103,12 @@ class TestParsersFuzz(unittest.TestCase):
                     junk(depth + 1) for _ in range(r.randint(0, 5))}
 
         for _ in range(1000):
-            q = fb._fallback_pick(junk(), run_id)
+            q = fb.pick_decision_question(junk(), run_id)
             if q is not None:
                 self.assertRegex(q["id"], r"^q_[0-9a-f]{16}$")
                 self.assertLessEqual(len(q["text"]), 300)
-            self.assertIsInstance(fb._fallback_validate(junk(), q), list)
-        self.assertIsNone(fb._fallback_pick({"actions": []}, "../../etc/passwd"))
+            self.assertIsInstance(fb.validate_feedback(junk(), q), list)
+        self.assertIsNone(fb.pick_decision_question({"actions": []}, "../../etc/passwd"))
 
 
 class TestLiveServerFuzz(unittest.TestCase):

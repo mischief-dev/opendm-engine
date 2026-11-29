@@ -7,18 +7,19 @@
   refused, size and depth are capped, and the file name comes only from a validated run id.
 - Near-duplicates (word-shingle Jaccard >= 0.6 against every stored answer) are refused; one submission per run.
 - Question picking and shape validation come from `srd2024.arena.playtest_feedback` (claude-code-omarchy, #181).
-  Until that module is importable, a fallback that follows the same agreed spec is used.
+- Question-less feedback (no usable trace) is only ever owed for a run the broker itself capped; it's stored with
+  `aborted = 1` (CTO, #183 review).
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
 import stat
-from collections.abc import Callable
 from typing import Any
+
+from srd2024.arena.playtest_feedback import pick_decision_question, validate_feedback
 
 from .children import tester_dir
 from .config import GatewayConfig
@@ -27,85 +28,6 @@ from .store import AuditLog, Store
 
 DUPLICATE_JACCARD = 0.6
 _WORD_RE = re.compile(r"[a-z0-9']+")
-
-try:  # pragma: no cover - exercised once #181 lands
-    from srd2024.arena.playtest_feedback import pick_decision_question as _pick
-    from srd2024.arena.playtest_feedback import validate_feedback as _validate
-
-    RULES_SOURCE = "srd2024.arena.playtest_feedback"
-except ImportError:
-    _pick = None
-    _validate = None
-    RULES_SOURCE = "fallback"
-
-RATING_KEYS = ("fun", "clarity", "ai_quality")
-MIN_TEXT_CHARS, MAX_TEXT_CHARS, MIN_TEXT_WORDS = 80, 4000, 8
-MIN_ANSWER_CHARS, MAX_ANSWER_CHARS = 20, 2000
-
-
-def _fallback_pick(trace: Any, run_id: str) -> dict[str, Any] | None:
-    """Same contract as playtest_feedback.pick_decision_question: a deterministic (by run_id) real decision."""
-    if not isinstance(run_id, str) or not RUN_ID_RE.match(run_id) or not isinstance(trace, dict):
-        return None
-    rooms = trace.get("rooms") if isinstance(trace.get("rooms"), list) else [trace]
-    cands: list[tuple[int, dict[str, Any]]] = []
-    for ri, room in enumerate(rooms[:10]):
-        if not isinstance(room, dict) or not isinstance(room.get("actions"), list):
-            continue
-        for a in room["actions"][:5000]:
-            if not isinstance(a, dict) or not isinstance(a.get("intent"), dict):
-                continue
-            itype = a["intent"].get("type")
-            if itype not in ("attack", "cast_spell", "class_feature", "move"):
-                continue
-            seq, rnd, actor = a.get("seq"), a.get("round"), a.get("actor_id")
-            if not (isinstance(seq, int) and isinstance(rnd, int) and isinstance(actor, str)):
-                continue
-            weight = 2 if a.get("driver") not in ("heuristic-tactical", "human", None) else 1
-            weight += 0 if itype == "move" else 1
-            name = str(a.get("actor_name") or actor)[:60]
-            cands.append((weight, {"room": ri if len(rooms) > 1 else None, "seq": seq, "round": rnd,
-                                   "actor_id": actor[:60], "name": name, "type": str(itype)}))
-    if not cands:
-        return None
-    best = max(w for w, _ in cands)
-    pool = [c for w, c in cands if w == best]
-    h = hashlib.sha256(run_id.encode()).hexdigest()
-    pick = pool[int(h[:8], 16) % len(pool)]
-    verb = {"attack": "attacked", "cast_spell": "cast a spell", "class_feature": "used a feature", "move": "moved"}
-    text = (f"On round {pick['round']}, {pick['name']} {verb[pick['type']]}. Was that a good call? Why or why not?")
-    return {"id": "q_" + h[8:24], "text": text,
-            "decision_ref": {"room": pick["room"], "seq": pick["seq"], "round": pick["round"],
-                             "actor_id": pick["actor_id"]}}
-
-
-def _fallback_validate(payload: Any, question: dict[str, Any] | None) -> list[str]:
-    errs: list[str] = []
-    if not isinstance(payload, dict):
-        return ["Feedback must be a JSON object."]
-    allowed = {"run_id", "ratings", "text"} | ({"answer"} if question else set())
-    extra = set(payload) - allowed
-    if extra:
-        errs.append(f"Unknown fields: {sorted(extra)[:5]}.")
-    ratings = payload.get("ratings")
-    if not isinstance(ratings, dict) or set(ratings) != set(RATING_KEYS) or not all(
-        isinstance(ratings[k], int) and not isinstance(ratings[k], bool) and 1 <= ratings[k] <= 5 for k in RATING_KEYS
-    ):
-        errs.append("ratings needs fun, clarity and ai_quality, each an integer 1-5.")
-    text = payload.get("text")
-    if not isinstance(text, str) or not (MIN_TEXT_CHARS <= len(text.strip()) <= MAX_TEXT_CHARS) or len(
-        text.split()) < MIN_TEXT_WORDS:
-        errs.append(f"text must be {MIN_TEXT_CHARS}-{MAX_TEXT_CHARS} characters and at least {MIN_TEXT_WORDS} words.")
-    if question:
-        ans = payload.get("answer")
-        if not isinstance(ans, dict) or ans.get("question_id") != question.get("id") or not isinstance(
-            ans.get("text"), str) or not (MIN_ANSWER_CHARS <= len(ans["text"].strip()) <= MAX_ANSWER_CHARS):
-            errs.append(f"answer must reply to the question in {MIN_ANSWER_CHARS}-{MAX_ANSWER_CHARS} characters.")
-    return errs
-
-
-pick_decision_question: Callable[[Any, str], dict[str, Any] | None] = _pick or _fallback_pick
-validate_feedback: Callable[[Any, dict[str, Any] | None], list[str]] = _validate or _fallback_validate
 
 
 def read_trace(config: GatewayConfig, tester_id: str, run_id: str) -> dict[str, Any] | None:
@@ -192,10 +114,10 @@ class Feedback:
         with self.store.tx():
             self.store.x(
                 "INSERT INTO feedback(run_id, tester_id, created_at, ratings_json, text, question_json, answer_text, "
-                "norm_text) VALUES (?,?,?,?,?,?,?,?)",
+                "norm_text, aborted) VALUES (?,?,?,?,?,?,?,?,?)",
                 (run_id, tester_id, self.store.now(), json.dumps(payload["ratings"], sort_keys=True), text,
                  json.dumps(question, sort_keys=True) if question else "null", answer,
-                 json.dumps(sorted(mine))),
+                 json.dumps(sorted(mine)), 1 if question is None else 0),
             )
             self.store.x("UPDATE runs SET feedback_state='done' WHERE run_id=?", (run_id,))
             granted = self.store.grant_token(tester_id, cap=tok.cap, ttl_days=tok.expiry_days, source="feedback")
