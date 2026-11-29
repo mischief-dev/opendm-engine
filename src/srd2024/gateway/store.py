@@ -75,7 +75,8 @@ CREATE TABLE IF NOT EXISTS calls (
     prompt_tokens INTEGER NOT NULL,
     completion_tokens INTEGER NOT NULL,
     cost_usd REAL NOT NULL,
-    status INTEGER NOT NULL
+    status INTEGER NOT NULL,
+    cached_tokens INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS feedback (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -95,6 +96,13 @@ CREATE INDEX IF NOT EXISTS runs_tester ON runs(tester_id, created_at);
 """
 
 DAY = 86400
+
+# Columns added after a release. CREATE TABLE IF NOT EXISTS leaves an existing table alone, so each is added with
+# ALTER TABLE when PRAGMA table_info lacks it (#195 MF2). Without it, record_call would fail AFTER the provider call
+# and the spend would go unledgered.
+MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+    ("calls", "cached_tokens", "INTEGER NOT NULL DEFAULT 0"),
+)
 
 
 def sha256_hex(secret: str) -> str:
@@ -140,10 +148,17 @@ class Store:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(SCHEMA)
+        self._migrate()
         try:
             os.chmod(db_path, 0o600)
         except OSError:  # pragma: no cover
             pass
+
+    def _migrate(self) -> None:
+        for table, column, ddl in MIGRATIONS:
+            cols = {str(r[1]) for r in self._db.execute(f"PRAGMA table_info({table})")}
+            if column not in cols:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
     def now(self) -> int:
         return int(self.clock())
@@ -236,6 +251,17 @@ class Store:
                 (self.now(), tester_id),
             )
             return cur.rowcount > 0
+
+    def create_tester(self, handle: str, *, start_tokens: int, token_ttl_days: int) -> str:
+        """A tester without an invite (operator tooling only, e.g. calibrate). Revoke it when done."""
+        tester_id = "t_" + secrets.token_urlsafe(9)
+        now = self.now()
+        with self.tx():
+            self.x("INSERT INTO testers(id, handle, created_at) VALUES (?,?,?)", (tester_id, handle, now))
+            for _ in range(start_tokens):
+                self.x("INSERT INTO token_grants(tester_id, granted_at, expires_at, source) VALUES (?,?,?,?)",
+                       (tester_id, now, now + token_ttl_days * DAY, "operator"))
+        return tester_id
 
     def tester_by_handle(self, handle: str) -> sqlite3.Row | None:
         return self.one("SELECT * FROM testers WHERE handle=?", (handle,))
@@ -338,12 +364,12 @@ class Store:
         return float(row["c"]) if row else 0.0
 
     def record_call(self, run_id: str, tester_id: str, prompt_tokens: int, completion_tokens: int, cost: float,
-                    status: int) -> None:
+                    status: int, cached_tokens: int = 0) -> None:
         with self.tx():
             self.x(
-                "INSERT INTO calls(run_id, tester_id, ts, prompt_tokens, completion_tokens, cost_usd, status) "
-                "VALUES (?,?,?,?,?,?,?)",
-                (run_id, tester_id, self.now(), prompt_tokens, completion_tokens, cost, status),
+                "INSERT INTO calls(run_id, tester_id, ts, prompt_tokens, completion_tokens, cost_usd, status, "
+                "cached_tokens) VALUES (?,?,?,?,?,?,?,?)",
+                (run_id, tester_id, self.now(), prompt_tokens, completion_tokens, cost, status, cached_tokens),
             )
             self.x(
                 "UPDATE runs SET calls=calls+1, prompt_tokens=prompt_tokens+?, completion_tokens=completion_tokens+?, "
