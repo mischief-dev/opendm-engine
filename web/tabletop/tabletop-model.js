@@ -12,6 +12,7 @@
 import { tokenLabels, validateBounds, validateTerrain } from "../lib/replay-model.js";
 
 export const STATUSES = new Set(["builder", "ready", "running", "awaiting_input", "short_rest", "finished", "paused", "error"]);
+export const REACTION_POLICIES = new Set(["manual", "conserve", "auto", "none"]);
 export const CATEGORIES = ["attack", "spell", "move", "tactical", "turn"];
 export const CATEGORY_TITLES = { attack: "Attacks", spell: "Spells", move: "Movement", tactical: "Actions", turn: "Turn" };
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,128}$/;
@@ -80,6 +81,9 @@ export function validateState(raw) {
   }
   if (raw.result !== null && raw.result !== undefined && !isObj(raw.result)) errors.push("result must be an object or null.");
   if ("build_written" in raw && typeof raw.build_written !== "boolean") errors.push("build_written must be a boolean.");
+  if ("human_reactions" in raw && raw.human_reactions !== null && (!isStr(raw.human_reactions) || !REACTION_POLICIES.has(raw.human_reactions))) {
+    errors.push("human_reactions must be manual, conserve, auto, or none.");
+  }
   if (raw.party_info !== undefined && !checkPartyInfo(raw.party_info)) errors.push("party_info is malformed.");
   if (errors.length) return { ok: false, errors: errors.slice(0, 12), state: null };
   return { ok: true, errors: [], state: raw };
@@ -111,6 +115,8 @@ function checkView(view) {
   if (!isObj(me) || !isStr(me.id) || !isStr(me.name) || !isPos(me.position) || !isInt(me.hp) || !isInt(me.hp_max) ||
     !isInt(me.ac) || !isInt(me.movement_remaining_ft) || !isInt(me.speed_ft) || !strList(me.conditions) || !isObj(me.resources)) {
     out.push("view.self is malformed.");
+  } else if ("reaction_policy" in me && me.reaction_policy !== null && (!isStr(me.reaction_policy) || !REACTION_POLICIES.has(me.reaction_policy))) {
+    out.push("view.self.reaction_policy is malformed.");
   }
   if (!isInt(view.round)) out.push("view.round must be an integer.");
   if (!Array.isArray(view.allies) || !Array.isArray(view.enemies)) return [...out, "view.allies and view.enemies must be lists."];

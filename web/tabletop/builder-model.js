@@ -37,6 +37,13 @@ export const XP_TABLE_2024 = {
 };
 
 export const ALLOWED_DRIVERS = ["heuristic-tactical", "greedy", "random"];
+export const REACTION_POLICIES = ["manual", "conserve", "auto", "none"];
+export const REACTION_POLICY_LABELS = {
+  manual: "Manual (no auto Shield; OA/Parry stay on)",
+  conserve: "Conserve (Shield on big hits, keep last slot)",
+  auto: "Auto (Shield any turnable hit)",
+  none: "None (disable all reactions)",
+};
 export const MAX_IMPORT_BYTES = 64 * 1024;
 
 export const ABILITY_KEYS = ["str", "dex", "con", "int", "wis", "cha"];
@@ -91,6 +98,7 @@ export function createBuilderState(catalog = null) {
     enemy_agent: "heuristic-tactical",
     seed: 42,
     allow_short_rest: true,
+    human_reactions: "manual",
     limits,
     nextPcSeq: party.length + 1,
   };
@@ -303,6 +311,10 @@ export function buildLaunchPayload(bstate) {
   if (!Number.isInteger(Number(bstate.seed))) {
     errors.push("Seed must be an integer.");
   }
+  const humanReactions = bstate.human_reactions === undefined ? "manual" : bstate.human_reactions;
+  if (!REACTION_POLICIES.includes(humanReactions)) {
+    errors.push(`Unsupported reaction policy '${humanReactions}'.`);
+  }
   if (errors.length) return { ok: false, errors, payload: null };
 
   const payload = {
@@ -328,6 +340,7 @@ export function buildLaunchPayload(bstate) {
     enemy_agent: bstate.enemy_agent,
     seed: Number(bstate.seed),
     allow_short_rest: Boolean(bstate.allow_short_rest),
+    human_reactions: humanReactions,
   };
   return { ok: true, errors: [], payload };
 }
@@ -427,6 +440,7 @@ export function builderStateFromDraft(draft, catalog = null) {
   const partyAgent = ALLOWED_DRIVERS.includes(draft.party_agent) ? draft.party_agent : "heuristic-tactical";
   const enemyAgent = ALLOWED_DRIVERS.includes(draft.enemy_agent) ? draft.enemy_agent : "heuristic-tactical";
   const seed = Number.isInteger(Number(draft.seed)) ? Number(draft.seed) : 42;
+  const humanReactions = REACTION_POLICIES.includes(draft.human_reactions) ? draft.human_reactions : "manual";
   return {
     ok: true,
     error: null,
@@ -441,6 +455,7 @@ export function builderStateFromDraft(draft, catalog = null) {
       enemy_agent: enemyAgent,
       seed,
       allow_short_rest: draft.allow_short_rest !== undefined ? Boolean(draft.allow_short_rest) : true,
+      human_reactions: humanReactions,
       limits,
       nextPcSeq: party.length + 1,
     },

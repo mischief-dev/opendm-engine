@@ -5576,6 +5576,9 @@ def step(
                     new_actor["hp"] = 1
                     _remove_condition(new_actor, "unconscious")
                     new_actor["death_saves"] = {"successes": 0, "failures": 0}
+                    # #162: movement was set above while Unconscious (speed 0). Awake now, so the turn gets its
+                    # speed back (and can Stand Up from Prone for half of it).
+                    new_actor["movement_remaining_ft"] = _effective_speed(new_actor, rules)
                     tracker.emit(
                         "death_save",
                         actor_id=new_active_id,

@@ -25,6 +25,7 @@ from srd2024.engine.combat import in_bounds, is_wall, validate_bounds, validate_
 from srd2024.engine.store import RulesStore, strip_prefix
 
 from .scenarios import BUILTIN_SCENARIO_IDS, _BUILTIN_SCENARIOS
+from .session import REACTION_POLICIES
 
 # ----------------------------------------------------------------------
 # Security & Size Caps (#21)
@@ -1397,6 +1398,7 @@ _LAUNCH_KEYS: frozenset[str] = frozenset(
         "enemy_agent",
         "seed",
         "allow_short_rest",
+        "human_reactions",
     }
 )
 _ROOM_KEYS: frozenset[str] = frozenset(
@@ -1451,6 +1453,13 @@ def compile_launch_payload(
     allow_short_rest = body.get("allow_short_rest", True)
     if not isinstance(allow_short_rest, bool):
         raise KeyError("'allow_short_rest' must be a boolean.")
+    human_reactions = body.get("human_reactions", "manual")
+    if not isinstance(human_reactions, str):
+        raise KeyError("'human_reactions' must be a string.")
+    if human_reactions not in REACTION_POLICIES:
+        raise ValueError(
+            f"'human_reactions' must be one of {', '.join(REACTION_POLICIES)} (got {human_reactions!r})."
+        )
 
     raw_name = body.get("name") or ("Custom Dungeon" if mode == "dungeon" else "Custom Encounter")
     if not isinstance(raw_name, str) or not raw_name.strip():
@@ -1632,6 +1641,7 @@ def compile_launch_payload(
             "enemy_agent": enemy_agent,
             "seed": seed,
             "allow_short_rest": allow_short_rest,
+            "human_reactions": human_reactions,
         }
 
     dungeon_dict: dict[str, Any] = {
@@ -1652,6 +1662,7 @@ def compile_launch_payload(
         "enemy_agent": enemy_agent,
         "seed": seed,
         "allow_short_rest": allow_short_rest,
+        "human_reactions": human_reactions,
     }
 
 
@@ -1829,6 +1840,7 @@ def normalize_builder_payload(
         "enemy_agent": compiled["enemy_agent"],
         "seed": int(compiled["seed"]),
         "allow_short_rest": bool(compiled["allow_short_rest"]),
+        "human_reactions": str(compiled.get("human_reactions", "manual")),
     }
 
 
@@ -1968,6 +1980,7 @@ def import_builder_json(
                 "enemy_agent": "heuristic-tactical",
                 "seed": 42,
                 "allow_short_rest": allow_short_rest,
+                "human_reactions": "manual",
             },
         }
 
@@ -2034,6 +2047,7 @@ def import_builder_json(
                 "enemy_agent": "heuristic-tactical",
                 "seed": 42,
                 "allow_short_rest": True,
+                "human_reactions": "manual",
             },
         }
 

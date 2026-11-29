@@ -10,6 +10,8 @@ import {
   ABILITY_KEYS,
   ALLOWED_DRIVERS,
   POINT_BUY_BUDGET,
+  REACTION_POLICIES,
+  REACTION_POLICY_LABELS,
   STANDARD_ARRAY,
   addPartyMember,
   addPcWeapon,
@@ -1106,6 +1108,15 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
       bstate.seed = Number.parseInt(seedIn.value, 10) || 42;
     });
 
+    const reactSel = el("select", { class: "bld-select", "aria-label": "Human seat reactions" }, REACTION_POLICIES.map((pol) => {
+      const opt = el("option", { value: pol, text: REACTION_POLICY_LABELS[pol] || pol });
+      if ((bstate.human_reactions || "manual") === pol) opt.selected = true;
+      return opt;
+    }));
+    reactSel.addEventListener("change", () => {
+      bstate.human_reactions = reactSel.value;
+    });
+
     const restChk = el("input", { type: "checkbox" });
     restChk.checked = Boolean(bstate.allow_short_rest);
     restChk.addEventListener("change", () => {
@@ -1147,6 +1158,7 @@ export async function mountBuilderView(container, { api, onLaunched, onError, in
         el("label", { class: "bld-field" }, [el("span", { text: "Play as" }), seatSel]),
         el("label", { class: "bld-field" }, [el("span", { text: "Party AI" }), partyAiSel]),
         el("label", { class: "bld-field" }, [el("span", { text: "Enemy AI" }), enemyAiSel]),
+        el("label", { class: "bld-field" }, [el("span", { text: "Reactions" }), reactSel]),
         el("label", { class: "bld-field" }, [el("span", { text: "Seed" }), seedIn]),
       ]),
       ...(bstate.mode === "dungeon"
