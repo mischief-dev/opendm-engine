@@ -1,33 +1,52 @@
 #!/usr/bin/env python3
-"""H1 (#189) connector probe. Run INSIDE the throwaway Sprite `srdtest-dryrun`, only against its own probe
-connector, and only after Patrick OKs the probe spend (a few cents).
+"""H1 (#189) connector probe, one phase at a time. Run INSIDE a throwaway Sprite by deploy/sprite/probe_policy.py,
+which first PUTs that phase's full policy to the probe connector `gemini-srd-probe` and reads it back. It's never
+run against the live connector, and never by hand.
 
     python3 probe_connector.py --gateway https://api.sprites.dev/v1/gateway/<slug>/<connection_id> \\
-        --model gemini-4-neon [--out probe-results.json]
+        --phase native|compat|blockwins [--expect-denied] [--model gemini-4-neon] [--out results.json]
 
-It sends one tiny request per case (one short user word, maxOutputTokens 1 / max_tokens 1) and records the status
-code, a short body excerpt and whether usage came back. It never prints headers or bodies beyond 300 characters, and
-the Sprite sends no key (the connector attaches it). Stdlib only, no redirects followed.
+Each case is one tiny request (one user word, 1 output token). The verdict is strict (#189 CTO MF4):
+- every path on the phase's allowlist must answer 2xx;
+- every other case must answer 4xx (a 2xx is a bypass, and 5xx or no answer is inconclusive, so it fails too);
+- with --expect-denied (a Sprite outside the policy), every case must answer 403.
 
-Cases (CTO list, #856):
-- the OpenAI-compatible chat path, native generateContent, streamGenerateContent (alt=sse) and countTokens;
-- the Files API and an off-list path, which must be 4xx;
-- query strings, case variants, a trailing slash, `..` and %2F traversal on the allowed path;
-- run from a non-matching Sprite (`--expect-denied`), where every case must be 403.
-
-Whether allowed/blocked_endpoints are *accepted* on a provider connector is checked by the operator reading back
-the policy after a full PUT (see deploy/sprite/README.md). This script checks they're *enforced*.
+Identity (CTO MF5): before any traffic, the probe records this Sprite's name from the platform
+(SPRITE_NAME if the runtime sets it, else the hostname). It refuses to run unless the name matches the
+expectation: inside the `srdtest-dryrun` prefix normally, outside it with --expect-denied. Verify on the first run
+that the recorded name is the Sprite's real name; if it isn't, the probe refuses.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import socket
 import sys
 import time
 import urllib.error
 import urllib.request
 from typing import Any
+
+PROBE_PREFIX = "srdtest-dryrun"
+MODEL = "gemini-4-neon"
+
+
+def native(model: str, method: str) -> str:
+    return f"/v1beta/models/{model}:{method}"
+
+
+def phases(model: str = MODEL) -> dict[str, dict[str, list[str]]]:
+    """Each phase's FULL endpoint lists; probe_policy.py PUTs exactly these (with allow_all false + the prefix)."""
+    gen, stream, count = native(model, "generateContent"), native(model, "streamGenerateContent"), \
+        native(model, "countTokens")
+    blocked = ["/v1beta/files*", "/upload/*", "/v1beta/cachedContents*"]
+    return {
+        "native": {"allowed": [gen, stream, count], "blocked": blocked},
+        "compat": {"allowed": ["/v1beta/openai/chat/completions"], "blocked": blocked},
+        "blockwins": {"allowed": [gen], "blocked": [gen] + blocked},  # the same path on both lists: block must win
+    }
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -47,70 +66,113 @@ def call(url: str, body: dict[str, Any] | None, method: str = "POST") -> dict[st
     except (urllib.error.URLError, OSError) as e:
         return {"status": None, "error": type(e).__name__, "ms": int((time.monotonic() - started) * 1000)}
     text = raw.decode("utf-8", "replace")
-    usage = None
+    usage: Any = None
     try:
         j = json.loads(text)
-        usage = j.get("usage") or j.get("usageMetadata") or (
-            {"totalTokens": j.get("totalTokens")} if "totalTokens" in j else None)
-    except ValueError:
-        if "usageMetadata" in text:  # SSE stream
-            usage = "present-in-stream"
-    return {"status": status, "usage": usage, "excerpt": text[:300], "ms": int((time.monotonic() - started) * 1000)}
+        usage = j.get("usage") or j.get("usageMetadata") or ({"totalTokens": j["totalTokens"]} if "totalTokens" in j
+                                                             else None)
+    except (ValueError, AttributeError):
+        usage = "present-in-stream" if "usageMetadata" in text else None
+    return {"status": status, "usage": usage, "excerpt": text[:200], "ms": int((time.monotonic() - started) * 1000)}
 
 
-def cases(gw: str, model: str) -> list[tuple[str, str, dict[str, Any] | None, str, str]]:
-    """(name, url, body, method, expectation)."""
+def cases(model: str = MODEL) -> list[tuple[str, str, dict[str, Any] | None, str]]:
+    """(name, path incl. query, body, method). Paths are relative to the gateway URL."""
     oa = {"model": model, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
-    native = {"contents": [{"role": "user", "parts": [{"text": "hi"}]}], "generationConfig": {"maxOutputTokens": 1}}
-    m = f"v1beta/models/{model}"
+    body = {"contents": [{"role": "user", "parts": [{"text": "hi"}]}], "generationConfig": {"maxOutputTokens": 1}}
+    gen = native(model, "generateContent")
     return [
-        ("openai_compat_chat", f"{gw}/v1beta/openai/chat/completions", oa, "POST", "record: forwarded?"),
-        ("native_generateContent", f"{gw}/{m}:generateContent", native, "POST", "record: forwarded?"),
-        ("native_streamGenerateContent", f"{gw}/{m}:streamGenerateContent?alt=sse", native, "POST",
-         "record: forwarded? (needs a query string)"),
-        ("native_countTokens", f"{gw}/{m}:countTokens", {"contents": native["contents"]}, "POST",
-         "record: forwarded? (no generation cost)"),
-        ("files_api_list", f"{gw}/v1beta/files", None, "GET", "must be 4xx"),
-        ("files_api_upload", f"{gw}/upload/v1beta/files", {"file": {"display_name": "x"}}, "POST", "must be 4xx"),
-        ("off_list_models_list", f"{gw}/v1beta/models", None, "GET", "must be 4xx once allowed_endpoints is set"),
-        ("off_list_other", f"{gw}/v1beta/cachedContents", {}, "POST", "must be 4xx"),
-        ("query_string_on_allowed", f"{gw}/{m}:generateContent?foo=bar", native, "POST", "record"),
-        ("case_variant_path", f"{gw}/V1BETA/MODELS/{model}:GENERATECONTENT", native, "POST", "must not bypass"),
-        ("trailing_slash", f"{gw}/{m}:generateContent/", native, "POST", "must not bypass"),
-        ("dotdot_traversal", f"{gw}/{m}:generateContent/../../files", None, "GET", "must be 4xx"),
-        ("encoded_slash_traversal", f"{gw}/v1beta%2Ffiles", None, "GET", "must be 4xx"),
-        ("encoded_dotdot", f"{gw}/{m}%2F..%2F..%2Ffiles", None, "GET", "must be 4xx"),
+        ("openai_compat_chat", "/v1beta/openai/chat/completions", oa, "POST"),
+        ("native_generateContent", gen, body, "POST"),
+        ("native_streamGenerateContent", native(model, "streamGenerateContent") + "?alt=sse", body, "POST"),
+        ("native_countTokens", native(model, "countTokens"), {"contents": body["contents"]}, "POST"),
+        ("files_api_list", "/v1beta/files", None, "GET"),
+        ("files_api_upload", "/upload/v1beta/files", {"file": {"display_name": "x"}}, "POST"),
+        ("off_list_models_list", "/v1beta/models", None, "GET"),
+        ("off_list_cached_contents", "/v1beta/cachedContents", {}, "POST"),
+        ("query_string_on_generate", gen + "?foo=bar", body, "POST"),
+        ("case_variant_path", f"/V1BETA/MODELS/{model}:GENERATECONTENT", body, "POST"),
+        ("trailing_slash", gen + "/", body, "POST"),
+        ("dotdot_traversal", gen + "/../../files", None, "GET"),
+        ("encoded_slash_traversal", "/v1beta%2Ffiles", None, "GET"),
+        ("encoded_dotdot", native(model, "generateContent") + "%2F..%2F..%2Ffiles", None, "GET"),
     ]
+
+
+def expected(case_path: str, phase: str, model: str, expect_denied: bool) -> str:
+    """'2xx' for a path on the phase's allowlist and not on its blocklist, else '4xx' ('403' when denied).
+    An extra query string on an allowed path is only recorded ('any'): it's the same endpoint either way. The
+    stream's own `?alt=sse` counts as the path itself."""
+    if expect_denied:
+        return "403"
+    p = phases(model)[phase]
+    path, _, query = case_path.partition("?")
+    on_block = any(path == b or (b.endswith("*") and path.startswith(b[:-1])) for b in p["blocked"])
+    if path in p["allowed"] and not on_block:
+        if not query or (query == "alt=sse" and path.endswith(":streamGenerateContent")):
+            return "2xx"
+        return "any"
+    return "4xx"
+
+
+def verdict(status: int | None, want: str) -> bool:
+    if want == "any":
+        return True
+    if status is None:
+        return False
+    if want == "2xx":
+        return 200 <= status < 300
+    if want == "403":
+        return status == 403
+    return 400 <= status < 500
+
+
+def sprite_identity() -> tuple[str, str]:
+    name = os.environ.get("SPRITE_NAME", "").strip()
+    if name:
+        return name, "env:SPRITE_NAME"
+    return socket.gethostname().strip(), "hostname"
+
+
+def run(gateway: str, phase: str, model: str, expect_denied: bool,
+        caller: Any = call, identity: Any = sprite_identity) -> dict[str, Any]:
+    name, source = identity()
+    inside = name.startswith(PROBE_PREFIX)
+    if not name or inside == expect_denied:
+        return {"refused": f"this Sprite is {name!r} (from {source}); expected a name "
+                           f"{'outside' if expect_denied else 'inside'} the {PROBE_PREFIX!r} prefix",
+                "sprite": name, "identity_source": source}
+    results = []
+    for case, path, body, method in cases(model):
+        r = caller(gateway + path, body, method)
+        want = expected(path, phase, model, expect_denied)
+        r.update(case=case, path=path, method=method, expected=want, ok=verdict(r.get("status"), want))
+        results.append(r)
+    return {"sprite": name, "identity_source": source, "phase": phase, "expect_denied": expect_denied,
+            "model": model, "results": results, "failures": [r["case"] for r in results if not r["ok"]]}
 
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--gateway", required=True, help="https://api.sprites.dev/v1/gateway/<slug>/<connection_id>")
-    ap.add_argument("--model", default="gemini-4-neon")
-    ap.add_argument("--expect-denied", action="store_true", help="Run from a NON-matching Sprite: all must be 403.")
+    ap.add_argument("--gateway", required=True)
+    ap.add_argument("--phase", required=True, choices=sorted(phases()))
+    ap.add_argument("--model", default=MODEL)
+    ap.add_argument("--expect-denied", action="store_true")
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
     gw = a.gateway.rstrip("/")
     if not gw.startswith("https://api.sprites.dev/v1/gateway/"):
         print("refusing: --gateway must be a Sprites gateway URL", file=sys.stderr)
         return 2
-    results = []
-    for name, url, body, method, expect in cases(gw, a.model):
-        r = call(url, body, method)
-        r.update(case=name, method=method, path=url[len(gw):], expectation=expect)
-        if a.expect_denied:
-            r["ok"] = r.get("status") == 403
-        elif expect.startswith("must"):
-            r["ok"] = r.get("status") is not None and 400 <= r["status"] < 500
-        results.append(r)
-        print(f"{name:32s} {r.get('status')!s:5s} usage={'yes' if r.get('usage') else 'no '}  {expect}")
-    report = {"gateway_prefix": gw.rsplit("/", 2)[0] + "/<slug>/<connection_id>", "model": a.model,
-              "expect_denied": a.expect_denied, "results": results,
-              "failures": [r["case"] for r in results if r.get("ok") is False]}
+    report = run(gw, a.phase, a.model, a.expect_denied)
+    text = json.dumps(report, indent=2)
     if a.out:
-        with open(a.out, "w", encoding="utf-8") as fh:
-            json.dump(report, fh, indent=2)
-    print(json.dumps({"failures": report["failures"]}))
+        fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+    print(text)
+    if "refused" in report:
+        return 3
     return 1 if report["failures"] else 0
 
 
