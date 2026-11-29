@@ -286,12 +286,15 @@ The AI DM work (#219) adds a non-combat layer around the combat engine in `src/s
   - The hook vocabulary is `scene_enter`, `encounter_start`, `secret_revealed`, `object_used`, `arc_stage_changed`, `choice_prompt`, `resolution`, `retreat` and `party_status`. Each hook's payload has a fixed set of keys, given by `hook_fact_keys(hook)`.
   - The DM layer emits only `arc_stage_changed` and `choice_prompt`, through `DMHookEmit` (`hook`, `scope`, optional `viewer_ids`, `payload`). A `choice_prompt` must name a module choice. The engine never emits `choice_prompt` itself.
   - Exploration intents are `move`, `talk`, `interact`, `scout`, `choose`, `retreat` and `wait`.
+  - `scout` carries `toward` (an id) and `toward_kind`: `exit` or `room`. Exactly that kind of id is accepted. A missing kind, an unknown id, or a mismatch (a room id with `exit`, an exit id with `room`) is `bad_action`, detail `"You can't look that way."` The detail is the same for a mismatch and an unknown id.
+  - `interact` wraps an `ObjectIntent`. If `actor_id` and `object.actor_id` both exist and differ, `screen_exploration_intent` returns the existing `bad_action` rejection (`"You can't do that with it."`) before any die is rolled. The state and the RNG index stay unchanged. Leaving `object.actor_id` out is not this rejection.
+  - `EngineEvent.type` is the closed `EngineEventType` str enum (every combat event type, plus `session_started`, `mode_changed`, `moved`, `talked`, `object_result`, `scouted`, `choice_made`, `retreated`, `waited`, `dm_hook`). JSON stores the plain string. `validate_engine_event` rejects an unknown type and does not rewrite the event. There is no `object_rejected` event type; a refusal is an `ObjectRejection`.
   - `PlayerView` also carries `active_actor_id`, whose turn it is.
 - **Object results:** an `ObjectResult` is DM scope. Players get `PlayerObjectResult`, from `player_object_result()`, which has no DC, no object HP and no linked effects.
   - Flags on an `ObjectResult`: `noise` (may alert creatures), `sight_changed` and `move_changed` (an object's `blocks_sight` or `blocks_move` changed, so fog was recomputed), and, on the player form, `broke`.
   - Each object state declares `blocks_move` and `blocks_sight`. A state that blocks either acts as an engine wall.
 - **Object rejection codes:** `unknown_object`, `not_visible`, `out_of_reach`, `bad_action`, `wrong_state`, `locked`, `barred`, `missing_tool`, `no_uses_left`, `insufficient_actions`, `not_your_turn` and `in_combat`.
-  - On a rejection, state doesn't change.
+  - `bad_action` is also the gate's answer for an interact actor mismatch and for a bad scout target (see above). On a rejection, state doesn't change, and the gate does not draw from the RNG.
   - The detail text is player-safe and never names a hidden object or secret. A hidden object is reported as `unknown_object`.
 - **Tokens:** enemy and neutral tokens carry `hp_band` only. Only party tokens (`PartyTokenView`) carry `hp` and `hp_max`.
 - **Narrator modes:** `off`, `offline` (template) or `broker` (an LLM through the gateway). Game state is identical in all three.

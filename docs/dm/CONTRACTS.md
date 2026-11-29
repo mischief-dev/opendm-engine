@@ -1,6 +1,6 @@
 # AI DM contracts (I1)
 
-Status: **I1 freeze candidate** (#222). The source of truth is `src/srd2024/dm/contracts.py` (types) and `src/srd2024/dm/module.py` (module format v1). After the freeze, changes go through CTO only. Additive fields bump `CONTRACTS_VERSION`.
+Status: **I1 frozen**, then tightened (`CONTRACTS_VERSION` 2). The source of truth is `src/srd2024/dm/contracts.py` (types) and `src/srd2024/dm/module.py` (module format v1). After the freeze, changes go through CTO only. Additive fields bump `CONTRACTS_VERSION`.
 
 The engine swarm owns both files. The DM swarm codes against them: before I1 against stub events built from these types, after I1 against real engine output.
 
@@ -23,6 +23,7 @@ intent ──► engine.step_exploration ──► EngineEvent(s) ──► Hook
 1. Every committed engine event has an `event_id` that is monotonic per session, across exploration and combat.
 2. Hooks, deltas, narration requests and narration lines carry the `event_id` that caused them. A client never applies a narration line or delta for an event it hasn't received.
 3. Narration never changes state. With the narrator off, on template, or on Gemini, the game state and digests are byte-identical.
+4. `EngineEvent.type` is the closed set `EngineEventType` (a `str` enum). It covers every type `engine/combat.py` emits and the exploration events (`session_started`, `mode_changed`, `moved`, `talked`, `object_result`, `scouted`, `choice_made`, `retreated`, `waited`, `dm_hook`). `moved` is both. A refusal is an `ObjectRejection`, not an event, so there is no `object_rejected` type. Traces store the type as a plain string, the enum's value, and `validate_engine_event` rejects any other string without rewriting the event.
 
 ## 3. Hook vocabulary (frozen)
 
@@ -47,6 +48,11 @@ Each hook's payload has a stable set of fact keys, `contracts.hook_fact_keys(hoo
 ## 4. Exploration intents
 
 `move`, `talk`, `interact` (wraps `ObjectIntent`), `scout`, `choose`, `retreat`, `wait`. These are non-initiative: one intent per party member per exploration turn, round-robin over the conscious party.
+
+`screen_exploration_intent` is the pre-resolution gate. It never draws from the RNG and never writes the state it is given.
+
+- `interact`: when `actor_id` and `object.actor_id` are both present and differ, the gate returns the existing `bad_action` rejection (`"You can't do that with it."`) and stops. No die is rolled, and the session state and the RNG index stay as they were. Omitting `object.actor_id` is not this rejection.
+- `scout`: `toward` is an id and `toward_kind` is `exit` or `room`. The id has to be an exit id or a room id of that kind. A missing or unknown kind, an unknown id, or a kind that doesn't match the id (a room id sent as `exit`, an exit id sent as `room`) is `bad_action` with `"You can't look that way."` The sentence is the same in every case, so it doesn't reveal which kind the id actually is.
 
 While `mode == "combat"`, the existing combat intent vocabulary (`engine/combat.py` `step()`) applies unchanged. The engine starts combat when a module encounter triggers (`encounter_start`), and goes back to exploration when the encounter ends.
 

@@ -317,5 +317,230 @@ class ValidatorTests(unittest.TestCase):
             self.assertTrue(M.validate_module(bad))
 
 
+class IntentGateTests(unittest.TestCase):
+    """F1 and F2: the pre-resolution gate rejects before any RNG draw, and leaves state alone."""
+
+    def setUp(self) -> None:
+        self.module = M.load_fixture()
+
+    def _state(self) -> dict:
+        return {
+            "event_id": 4,
+            "turn": 2,
+            "rng": {"seed": 9, "draw_index": 3},
+            "positions": {"bram": {"x": 10, "y": 30}},
+        }
+
+    def test_interact_actor_mismatch_is_bad_action_before_rng(self) -> None:
+        from srd2024.engine.dice import DeterministicRNG
+
+        state = self._state()
+        before = copy.deepcopy(state)
+        rng = DeterministicRNG(seed=9, draw_index=3)
+
+        def boom(*_a: object, **_k: object) -> None:
+            raise AssertionError("rng drawn")
+
+        rng.roll_die = boom  # type: ignore[method-assign]
+        rng.roll_d20 = boom  # type: ignore[method-assign]
+        intent = {
+            "type": "interact",
+            "actor_id": "bram",
+            "object": {"actor_id": "wren", "object_id": "door-guard", "action": "open"},
+        }
+        out = C.screen_exploration_intent(state, intent, rng, module=self.module, event_id=4)
+        self.assertIsNotNone(out)
+        assert out is not None
+        self.assertEqual(out["reason"], "bad_action")
+        self.assertEqual(out["detail"], C.BAD_ACTION_DETAIL)
+        self.assertEqual(out["actor_id"], "bram")
+        self.assertEqual(out["object_id"], "door-guard")
+        self.assertEqual(out["action"], "open")
+        self.assertEqual(out["event_id"], 4)
+        self.assertEqual(set(out), set(C.ObjectRejection.__required_keys__))
+        self.assertEqual(state, before)
+        self.assertEqual(rng.to_dict(), {"seed": 9, "draw_index": 3})
+
+    def test_matching_or_omitted_inner_actor_is_not_rejected(self) -> None:
+        state = self._state()
+        match = {
+            "type": "interact",
+            "actor_id": "bram",
+            "object": {"actor_id": "bram", "object_id": "door-guard", "action": "open"},
+        }
+        omitted = {"type": "interact", "actor_id": "bram", "object": {"object_id": "door-guard", "action": "open"}}
+        self.assertIsNone(C.screen_exploration_intent(state, match, module=self.module))
+        self.assertIsNone(C.screen_exploration_intent(state, omitted, module=self.module))
+        self.assertEqual(state["rng"]["draw_index"], 3)
+
+    def test_scout_kind_matches_the_id_or_is_bad_action(self) -> None:
+        state = self._state()
+        before = copy.deepcopy(state)
+        self.assertIsNone(
+            C.screen_exploration_intent(
+                state, {"type": "scout", "actor_id": "bram", "toward": "stair-up", "toward_kind": "exit"}, module=self.module
+            )
+        )
+        self.assertIsNone(
+            C.screen_exploration_intent(
+                state, {"type": "scout", "actor_id": "bram", "toward": "vault", "toward_kind": "room"}, module=self.module
+            )
+        )
+        mismatch = {"type": "scout", "actor_id": "bram", "toward": "vault", "toward_kind": "exit"}
+        unknown = {"type": "scout", "actor_id": "bram", "toward": "no-such", "toward_kind": "room"}
+        swapped = {"type": "scout", "actor_id": "bram", "toward": "stair-up", "toward_kind": "room"}
+        missing = {"type": "scout", "actor_id": "bram", "toward": "stair-up"}
+        details = []
+        for intent in (mismatch, unknown, swapped, missing):
+            out = C.screen_exploration_intent(state, intent, module=self.module, event_id=1)
+            self.assertIsNotNone(out)
+            assert out is not None
+            self.assertEqual(out["reason"], "bad_action")
+            self.assertEqual(out["detail"], C.SCOUT_BAD_ACTION_DETAIL)
+            self.assertNotIn("vault", out["detail"])
+            self.assertNotIn("stair-up", out["detail"])
+            self.assertNotIn("room", out["detail"].lower())
+            self.assertNotIn("exit", out["detail"].lower())
+            details.append(out["detail"])
+        self.assertEqual(len(set(details)), 1)
+        self.assertEqual(state, before)
+
+    def test_an_id_that_is_both_a_room_and_an_exit_follows_toward_kind(self) -> None:
+        module = {"rooms": [{"id": "hall", "exits": [{"id": "hall"}]}, {"id": "cell", "exits": []}]}
+        self.assertIsNone(
+            C.screen_exploration_intent({}, {"type": "scout", "actor_id": "bram", "toward": "hall", "toward_kind": "exit"}, module=module)
+        )
+        self.assertIsNone(
+            C.screen_exploration_intent({}, {"type": "scout", "actor_id": "bram", "toward": "hall", "toward_kind": "room"}, module=module)
+        )
+        out = C.screen_exploration_intent(
+            {}, {"type": "scout", "actor_id": "bram", "toward": "cell", "toward_kind": "exit"}, module=module
+        )
+        self.assertIsNotNone(out)
+        assert out is not None
+        self.assertEqual(out["reason"], "bad_action")
+
+    def test_fuzzed_intents_never_crash_or_change_state(self) -> None:
+        from srd2024.engine.dice import DeterministicRNG
+
+        py = random.Random(229)
+        junk = [None, 0, -1, True, 1.5, "", "x" * 80, "bram", "wren", "vault", "stair-up", "exit", "room", [], {}, ["a"]]
+        bases = [
+            {"type": "move", "actor_id": "bram", "to": {"x": 15, "y": 30}},
+            {"type": "talk", "actor_id": "bram", "target_id": "wren", "text": "hello"},
+            {"type": "interact", "actor_id": "bram", "object": {"actor_id": "bram", "object_id": "door-guard", "action": "open"}},
+            {"type": "scout", "actor_id": "bram", "toward": "stair-up", "toward_kind": "exit"},
+            {"type": "scout", "actor_id": "bram", "toward": "vault", "toward_kind": "room"},
+            {"type": "choose", "actor_id": "bram", "choice_id": "wren-fate", "option_id": "free"},
+            {"type": "retreat", "actor_id": "bram", "exit_id": "stair-up"},
+            {"type": "wait", "actor_id": "bram"},
+        ]
+
+        def mutate(node: object, depth: int = 0) -> None:
+            if isinstance(node, dict) and node:
+                k = py.choice(sorted(node))
+                if depth < 3 and py.random() < 0.55 and isinstance(node[k], (dict, list)):
+                    mutate(node[k], depth + 1)
+                else:
+                    node[k] = py.choice(junk)
+            elif isinstance(node, list) and node:
+                i = py.randrange(len(node))
+                node[i] = py.choice(junk)
+
+        rejected = 0
+        for _ in range(300):
+            state = {"event_id": 4, "rng": {"seed": 1, "draw_index": 2}, "note": ["keep"]}
+            before = copy.deepcopy(state)
+            drng = DeterministicRNG(seed=1, draw_index=2)
+            if py.random() < 0.8:
+                intent: object = copy.deepcopy(py.choice(bases))
+                mutate(intent)
+            else:
+                intent = py.choice(junk)
+            snap = drng.to_dict()
+            out = C.screen_exploration_intent(state, intent, drng, module=self.module, event_id=py.choice([0, 4, "no", None]))
+            self.assertEqual(state, before)
+            self.assertEqual(drng.to_dict(), snap)
+            if out is not None:
+                rejected += 1
+                self.assertEqual(out["reason"], "bad_action")
+                self.assertEqual(set(out), set(C.ObjectRejection.__required_keys__))
+        self.assertGreater(rejected, 0)
+
+
+def _emitted_combat_event_types() -> set[str]:
+    """Every event type string engine/combat.py actually emits."""
+    import ast
+    from pathlib import Path
+
+    import srd2024.engine.combat as combat
+
+    tree = ast.parse(Path(combat.__file__).read_text(encoding="utf-8"))
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "emit" and node.args:
+            arg = node.args[0]
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                found.add(arg.value)
+            elif isinstance(arg, ast.IfExp):
+                for side in (arg.body, arg.orelse):
+                    if isinstance(side, ast.Constant) and isinstance(side.value, str):
+                        found.add(side.value)
+        if isinstance(node, ast.Dict):
+            for key, val in zip(node.keys, node.values):
+                if (
+                    isinstance(key, ast.Constant)
+                    and key.value == "type"
+                    and isinstance(val, ast.Constant)
+                    and isinstance(val.value, str)
+                ):
+                    found.add(val.value)
+    return found
+
+
+class EngineEventTypeTests(unittest.TestCase):
+    def test_closed_set_covers_every_emitter_and_rejects_the_rest(self) -> None:
+        import json
+
+        self.assertEqual(set(C.COMBAT_EVENT_TYPES), _emitted_combat_event_types())
+        self.assertIn("moved", C.EXPLORATION_EVENT_TYPES)
+        self.assertEqual(set(C.ENGINE_EVENT_TYPES), set(C.EXPLORATION_EVENT_TYPES) | set(C.COMBAT_EVENT_TYPES))
+        self.assertEqual({m.value for m in C.EngineEventType}, set(C.ENGINE_EVENT_TYPES))
+        self.assertTrue(issubclass(C.EngineEventType, str))
+        self.assertNotIn("object_rejected", C.ENGINE_EVENT_TYPES)
+
+        for name in C.ENGINE_EVENT_TYPES:
+            ev = {"event_id": 1, "turn": 1, "mode": "exploration", "type": name, "actor_id": None, "data": {}}
+            raw = json.dumps(ev, sort_keys=True)
+            self.assertIs(C.validate_engine_event(ev), ev)
+            self.assertEqual(ev["type"], name)
+            self.assertNotIsInstance(ev["type"], C.EngineEventType)
+            self.assertEqual(json.dumps(ev, sort_keys=True), raw)
+            self.assertEqual(json.dumps({"type": C.EngineEventType(name)}), json.dumps({"type": name}))
+
+        for bad in ("object_rejected", "nope", "", None, 1, True, "moved "):
+            with self.subTest(bad=bad), self.assertRaises(C.ContractError):
+                C.validate_engine_event({"event_id": 1, "turn": 0, "mode": "combat", "type": bad, "actor_id": None, "data": {}})
+        with self.assertRaises(C.ContractError):
+            C.validate_engine_event(["moved"])
+
+    def test_exploration_emitters_are_in_the_set_when_that_module_is_present(self) -> None:
+        import ast
+        from pathlib import Path
+
+        path = Path(C.__file__).resolve().parent / "exploration.py"
+        if not path.is_file():
+            self.skipTest("exploration.py is not on this branch")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        found: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "event" and node.args:
+                arg = node.args[0]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    found.add(arg.value)
+        self.assertTrue(found)
+        self.assertLessEqual(found, set(C.ENGINE_EVENT_TYPES))
+
+
 if __name__ == "__main__":
     unittest.main()
