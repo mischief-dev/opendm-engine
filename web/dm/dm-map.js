@@ -80,12 +80,13 @@ export function createMap(host, handlers) {
     const toks = [];
     for (const t of Object.values(model.tokens)) {
       const cls = t.side === "party" ? `tok tok-${opts.colors[t.id] ?? 0}` : `tok tok-${t.side}`;
-      const g = svg("g", { class: `${cls}${t.id === opts.selfId ? " tok-self" : ""}`, "data-token": t.id });
+      const band = t.side !== "party" && t.hp_band ? ` band-${t.hp_band}` : "";
+      const g = svg("g", { class: `${cls}${band}${t.id === opts.selfId ? " tok-self" : ""}`, "data-token": t.id });
       const cx = t.pos.x * PX + CELL / 2;
       const cy = t.pos.y * PX + CELL / 2;
       g.append(svg("circle", { cx, cy, r: CELL * 0.34 }));
       g.append(svg("text", { x: cx, y: cy + 5, "text-anchor": "middle" }, tokenLetter(t.name, t.id)));
-      const hp = t.hp != null ? ` ${t.hp}/${t.hp_max} HP` : t.hp_band ? ` (${t.hp_band})` : "";
+      const hp = t.side === "party" && t.hp != null ? ` ${t.hp}/${t.hp_max} HP` : t.hp_band ? ` (${t.hp_band})` : "";
       g.append(svg("title", {}, `${t.name || t.id}${hp}`));
       toks.push(g);
     }

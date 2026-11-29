@@ -21,6 +21,8 @@ import {
   EXPLORATION_MOVE_FT,
   applyDeltas,
   authHeaders,
+  choiceModel,
+  chooseIntent,
   defaultSeats,
   hookLine,
   lastObjectResult,
@@ -64,6 +66,7 @@ const game = {
   log: [],
   selectedObject: null,
   lastResult: null,
+  openChoice: null,
 };
 
 let ui = null;
@@ -210,6 +213,7 @@ function buildTable() {
   const go = el("button", { class: "btn", type: "button", text: "Go" });
   const wait = el("button", { class: "btn", type: "button", text: "Wait" });
   const combatBar = el("div", { class: "dm-combat-bar", hidden: true });
+  const choiceCard = el("section", { class: "card dm-choice", "aria-labelledby": "dm-choice-h", hidden: true });
   const objCard = el("section", { class: "card dm-obj", "aria-labelledby": "dm-obj-h" });
   const result = el("section", { class: "card dm-result", "aria-labelledby": "dm-result-h" });
   const log = el("ol", { class: "dm-log", "aria-label": "Event log" });
@@ -233,6 +237,7 @@ function buildTable() {
         }),
       ]),
       el("div", { class: "dm-side" }, [
+        choiceCard,
         objCard,
         result,
         el("section", { class: "card", "aria-labelledby": "dm-log-h" }, [el("h2", { id: "dm-log-h", text: "Event log (placeholder)" }), log]),
@@ -252,7 +257,7 @@ function buildTable() {
     if (e.key === "Enter") runCommand();
   });
   wait.addEventListener("click", () => sendIntent({ type: game.mode === "combat" ? "end_turn" : "wait", actor_id: game.viewer }));
-  ui = { banner, switcher, turn, map, mapNote, cmd, go, wait, combatBar, tokenKey, props, objCard, result, log };
+  ui = { banner, switcher, turn, map, mapNote, cmd, go, wait, combatBar, tokenKey, props, choiceCard, objCard, result, log };
 }
 
 function runCommand() {
@@ -287,6 +292,7 @@ async function loadViewer(viewer) {
     game.active = v.active_actor_id ?? null;
     game.controls = r.body.controls || {};
     game.roomId = v.room_id ?? null;
+    game.openChoice = v.open_choice ?? null;
     const recent = v.hooks || [];
     const res = lastObjectResult(recent);
     if (res && !game.lastResult) game.lastResult = { kind: "result", data: res };
@@ -332,6 +338,7 @@ async function sendIntent(intent) {
   game.party = b.party || game.party;
   game.active = b.active_actor_id ?? null;
   game.controls = b.controls || {};
+  game.openChoice = b.open_choice ?? null;
   const res = lastObjectResult(b.hooks);
   if (res) game.lastResult = { kind: "result", data: res };
   for (const h of b.hooks || []) pushLog(hookLine(h, nameOf));
@@ -369,6 +376,7 @@ function renderAll() {
   renderTokenKey(colors);
   renderProps();
   renderCombatBar(mine);
+  renderChoice(mine);
   renderObjectCard();
   renderResult();
   ui.log.replaceChildren(...game.log.slice(-40).map((l) => el("li", { text: l })));
@@ -394,7 +402,7 @@ function renderTurn() {
 
 function renderTokenKey(colors) {
   const items = Object.values(game.model.tokens).map((t) =>
-    el("li", {}, [el("span", { class: `sw tok-sw ${t.side === "party" ? `tok-${colors[t.id] ?? 0}` : `tok-${t.side}`}`, "aria-hidden": "true" }), `${t.name || t.id}${t.hp != null ? ` ${t.hp}/${t.hp_max}` : t.hp_band ? ` (${t.hp_band})` : ""}`]),
+    el("li", {}, [el("span", { class: `sw tok-sw ${t.side === "party" ? `tok-${colors[t.id] ?? 0}` : `tok-${t.side}`}`, "aria-hidden": "true" }), `${t.name || t.id}${t.side === "party" && t.hp != null ? ` ${t.hp}/${t.hp_max}` : t.hp_band ? ` (${t.hp_band})` : ""}`]),
   );
   ui.tokenKey.replaceChildren(...items);
 }
@@ -432,6 +440,25 @@ function renderCombatBar(mine) {
     targets,
     weapons,
     attack,
+  );
+}
+
+function renderChoice(mine) {
+  // Choice prompt and option labels are player-facing module text (the one allowed exception).
+  const c = game.viewer === TABLE ? null : choiceModel(game.openChoice, game.viewer);
+  ui.choiceCard.hidden = !c;
+  if (!c) return ui.choiceCard.replaceChildren();
+  const row = el("div", { class: "dm-row" });
+  for (const o of c.options) {
+    const b = el("button", { class: "btn", type: "button", text: o.label, disabled: !mine || !c.canAnswer });
+    b.addEventListener("click", () => sendIntent(chooseIntent(game.viewer, c.id, o.id)));
+    row.append(b);
+  }
+  ui.choiceCard.replaceChildren(
+    el("h2", { id: "dm-choice-h", text: "A choice" }),
+    el("p", { class: "dm-narration", text: c.prompt }),
+    row,
+    c.canAnswer ? (mine ? "" : el("p", { class: "muted", text: "Answer on your turn." })) : el("p", { class: "muted", text: "Another seat makes this choice." }),
   );
 }
 
@@ -482,7 +509,7 @@ function renderResult() {
       el("dt", { text: "Last action" }),
       el("dd", { text: isRej ? rejectionLine(d) : `${nameOf(d.actor_id)}: ${titleWords(d.action)} ${nameOf(d.object_id)}` }),
       el("dt", { text: "Mechanics" }),
-      el("dd", { text: isRej ? "No roll. State unchanged." : mechanicsLine(d, nameOf) }),
+      el("dd", { text: isRej ? "No roll. State unchanged." : mechanicsLine(d) }),
     ]),
     el("p", { class: "dm-narration", text: isRej ? d.detail || "" : templateLine(d, nameOf) }),
     el("details", {}, [el("summary", { text: isRej ? "Raw ObjectRejection" : "Raw ObjectResult" }), el("pre", { class: "dm-json", text: JSON.stringify(d, null, 2) })]),

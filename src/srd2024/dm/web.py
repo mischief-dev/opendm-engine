@@ -45,6 +45,7 @@ from typing import Any, Callable
 from srd2024.arena.web_server import _MIME, BIND_HOST, MAX_COORD_FT, WEB_ROOT, ApiError, _Handler
 
 from .contracts import TALK_TEXT_MAX
+from .dm_stub import stub_choice_emit
 from .module import ModuleError, load_fixture, load_module
 
 DM_MAX_BODY_BYTES = 4 * 1024
@@ -160,6 +161,12 @@ class ExplorationEngine:
 
     def table_view(self, state: dict[str, Any]) -> dict[str, Any]:
         return self._x.table_view(state)
+
+    def emit_dm_hook(self, state: dict[str, Any], emit: dict[str, Any]) -> dict[str, Any]:
+        return self._x.emit_dm_hook(state, emit)
+
+    def choice_prompt_emit(self, module: dict[str, Any], choice_id: str) -> dict[str, Any]:
+        return self._x.choice_prompt_emit(module, choice_id)
 
 
 # ---------------------------------------------------------------------------
@@ -323,6 +330,7 @@ class DMGame:
         engine_factory: Callable[[], Any],
         seed: int = 42,
         ai_max_steps: int = AI_MAX_STEPS,
+        dm_stub: bool = True,  # DM STUB: opens module choices; the DM swarm's layer replaces it at I2
     ) -> None:
         self.module = module
         self.seed = int(seed)
@@ -332,6 +340,7 @@ class DMGame:
         self.state: dict[str, Any] | None = None
         self.lock = threading.Lock()
         self._forbidden = module_secret_strings(module)
+        self.dm_stub = bool(dm_stub)
 
     # -- helpers --------------------------------------------------------------
 
@@ -394,6 +403,37 @@ class DMGame:
                 ids.add(t["id"])
         return ids
 
+    def _stub(self, state: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """DM STUB (#224, replaced by the DM swarm at I2): open a module choice when the
+        party reaches its room. Engines without `emit_dm_hook` (test stand-ins) skip it."""
+        eng = self.engine
+        if not self.dm_stub or not hasattr(eng, "emit_dm_hook"):
+            return state, []
+        emit = stub_choice_emit(state, eng.choice_prompt_emit)
+        if emit is None:
+            return state, []
+        res = eng.emit_dm_hook(state, emit)
+        if res.get("status") != "ok":
+            return state, []
+        return res["state"], [res]
+
+    def _settle(self, state: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+        """DM stub and AI seats, alternating until neither has anything to do."""
+        results: list[dict[str, Any]] = []
+        last: dict[str, Any] = {"steps": 0, "stopped": ""}
+        steps = 0
+        for _ in range(8):
+            state, emitted = self._stub(state)
+            results.extend(emitted)
+            ai = self.engine.run_ai(state, self.ai_max_steps)
+            results.extend(ai.get("results") or [])
+            state = ai["state"]
+            steps += int(ai.get("steps") or 0)
+            last = ai
+            if not emitted and not ai.get("results"):
+                break
+        return state, results, {"steps": steps, "stopped": last.get("stopped")}
+
     # -- API ------------------------------------------------------------------
 
     def lobby(self) -> dict[str, Any]:
@@ -436,8 +476,7 @@ class DMGame:
                 state = self.engine.new_session(copy.deepcopy(self.module), party, self.seed)
             except ValueError as exc:
                 raise ApiError(400, scrub_error(exc, self._forbidden)) from None
-            ai = self.engine.run_ai(state, self.ai_max_steps)
-            self.state = ai["state"]
+            self.state, _, ai = self._settle(state)
             humans = self._human_ids()
             return {"ok": True, "seats": self._seats(), "viewers": humans, "ai_steps": int(ai.get("steps") or 0)}
 
@@ -479,9 +518,8 @@ class DMGame:
                     out["rejection"] = rej
                 return 422, out
             results = [res]
-            ai = self.engine.run_ai(res["state"], self.ai_max_steps)
-            results.extend(ai.get("results") or [])
-            self.state = ai["state"]
+            self.state, more, ai = self._settle(res["state"])
+            results.extend(more)
             pv = self.engine.player_view(self.state, viewer)
             seen = self._seen_ids(pv)
             deltas, hooks, events = [], [], []

@@ -4,8 +4,8 @@ Covers the inherited loopback security model, the lobby and start validation, pe
 views, intent fuzzing (every bad body is a 4xx JSON error, never a 500), leak tests on every
 serialized response body (hidden tiles, unseen tokens and objects, unrevealed secrets,
 story and secret text), and an in-process end-to-end play: lobby start with one human and
-two AI seats, moves, the door, combat when the engine supports it, the lever, the vault
-door and the chest.
+two AI seats, moves, the door, the fight, the lever, the vault door, the chest, talking to
+Wren, the DM stub's choice prompt, the choice and the resolution.
 
 The real engine is `srd2024.dm.exploration` (#220). Until it is merged, the tests run on
 `tests/dm_web_fake.py`, a stand-in built from the real VisibilityService and objects.py,
@@ -193,7 +193,7 @@ class LeakChecker:
             for tid in self.tiles:
                 if vis.tile_state(viewer if viewer in vis.party_ids else "table", tid) == "hidden":
                     self.t.assertNotIn(f'"{tid}"', text, f"hidden tile {tid} leaked to {viewer}")
-            for key in ('"hp_after"', '"target_ac"', '"scope": "dm"'):
+            for key in ('"hp_after"', '"target_ac"', '"scope": "dm"', '"dm_error"', '"result_dm"'):
                 self.t.assertNotIn(key, text, f"{key} leaked to {viewer}")
             body = json.loads(text)
             self._check_tokens(body, viewer)
@@ -550,8 +550,31 @@ class DMWebFlowTests(unittest.TestCase):
         self.leaks.check_new()
 
 
+class _DMErrorEngine(FakeEngine):
+    """Every step is refused with a DM-scope detail, as the real engine does for combat errors."""
+
+    def step(self, state: dict[str, Any], intent: dict[str, Any]) -> dict[str, Any]:
+        return {"status": "invalid_intent", "error": "That isn't possible right now.", "dm_error": "DM-ONLY goblin-b at 55,40 hp 7", "state": state, "events": [], "hooks": [], "deltas": {}}
+
+
+class DMWebDMErrorTests(unittest.TestCase):
+    def test_dm_error_never_reaches_a_player(self) -> None:
+        live = _Live(engine_factory=lambda: _DMErrorEngine(rules()))
+        try:
+            live.start()
+            for intent in ({"type": "wait", "actor_id": "bram"}, {"type": "move", "actor_id": "bram", "to": {"x": 15, "y": 30}}):
+                status, body = live.intent(intent)
+                self.assertEqual(status, 422)
+                self.assertEqual(body["error"], "That isn't possible right now.")
+            for _, text in live.bodies:
+                self.assertNotIn("dm_error", text)
+                self.assertNotIn("DM-ONLY", text)
+        finally:
+            live.close()
+
+
 class DMWebEndToEndTests(unittest.TestCase):
-    """Lobby start (1 human + 2 AI), moves, the door, combat if possible, lever, vault, chest."""
+    """Lobby start (1 human + 2 AI), moves, door, fight, lever, vault door, chest, talk, choice, resolution."""
 
     def _play(self, live: _Live, real: bool) -> None:
         leaks = LeakChecker(self, live)
@@ -593,23 +616,41 @@ class DMWebEndToEndTests(unittest.TestCase):
                 return
             self.assertEqual(s.st["mode"], "exploration")
 
-        # Lever, vault door, chest. With the real engine the AI seats explore too, and may
-        # end the one-shot (talk, choice) before Bram reaches the chest.
-        self.assertTrue(s.use("lever-01", "pull", {"down"}, tries=30) or s.st["mode"] == "ended")
-        if s.st["mode"] != "ended":
-            self.assertTrue(s.use("vault-door", "bash", {"open", "broken"}, tries=30) or s.st["mode"] == "ended")
+        # Lever, vault door, vault, chest.
+        self.assertTrue(s.use("lever-01", "pull", {"down"}, tries=30))
+        self.assertTrue(s.use("vault-door", "bash", {"open", "broken"}, tries=30))
         vault = {(x, y) for x in range(5, 21, 5) for y in range(5, 16, 5)}
-        if s.st["mode"] != "ended" and s.walk_to(vault):
-            s.use("chest-01", "open", {"open", "empty"}, tries=4)
+        self.assertTrue(s.walk_to(vault))
+        self.assertTrue(s.use("chest-01", "open", {"open", "empty"}, tries=4))
         live.api("GET", "/api/dm/view?viewer=bram", viewer="bram")
         live.api("GET", "/api/dm/table")
-        leaks.check_new()  # after the chest (or the end)
-        if s.st["mode"] == "ended":
+        leaks.check_new()  # after the chest
+        results = [h["payload"]["result"] for h in s.hooks if h["hook"] == "object_used"]
+        self.assertTrue(any(r["object_id"] == "chest-01" for r in results))
+        for r in results:  # PlayerObjectResult: no DC, no object HP, no linked effects
+            self.assertFalse({"object_hp", "linked_effects", "costs"} & set(r))
+            self.assertTrue(all("dc" not in roll for roll in r["rolls"]))
+        if real:
+            # Talk to Wren; the DM stub has opened the vault choice for the human seat.
+            wren = next(c for c in live.module["cast"] if c["id"] == "wren")
+            self.assertTrue(s.walk_to(_adjacent(wren["pos"])))
+            s.act({"type": "talk", "actor_id": "bram", "target_id": "wren", "text": "Who chained you here, and why?"})
+            leaks.check_new()
+            oc = s.last.get("open_choice")
+            self.assertIsNotNone(oc, "the DM stub opened the vault choice")
+            module_choice = next(c for c in live.module["choices"] if c["id"] == oc["choice_id"])
+            self.assertEqual(oc["prompt"], module_choice["prompt"])
+            self.assertEqual(oc["for_actor_ids"], ["bram"])
+            self.assertTrue(any(h["hook"] == "choice_prompt" for h in s.hooks))
+            s.act({"type": "choose", "actor_id": "bram", "choice_id": oc["choice_id"], "option_id": oc["options"][1]["id"]})
             self.assertEqual(s.last["mode"], "ended")
+            res = [h for h in s.hooks if h["hook"] == "resolution"]
+            self.assertEqual(len(res), 1)
+            self.assertEqual(res[0]["payload"]["resolution_id"], module_choice["options"][1]["resolution"])
+            live.api("GET", "/api/dm/view?viewer=bram", viewer="bram")
+            live.api("GET", "/api/dm/table")
             self.assertEqual(live.intent({"type": "wait", "actor_id": "bram"})[0], 409)
-        else:
-            results = [h["payload"]["result"] for h in s.hooks if h["hook"] == "object_used"]
-            self.assertTrue(any(r["object_id"] == "chest-01" for r in results))
+            leaks.check_new()  # after the resolution
         self.assertGreater(leaks.checked, 10)
 
     def test_play_through(self) -> None:

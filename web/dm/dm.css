@@ -72,3 +72,7 @@
 .dm-seat-n{font-weight:600;min-width:56px}
 .dm-combat-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0;padding:8px;border:1px solid var(--danger);border-radius:var(--r-sm)}
 #dm-chronicle:empty{display:none}
+.band-hurt circle{stroke:var(--warn);stroke-width:3}
+.band-bloodied circle{stroke:var(--danger);stroke-width:4;stroke-dasharray:5 3}
+.band-down circle{opacity:.45}
+.dm-choice{border-color:var(--primary)}

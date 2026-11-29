@@ -14,7 +14,7 @@ from collections import deque
 from typing import Any
 
 from srd2024.dm import objects as objs
-from srd2024.dm.contracts import EXPLORATION_MOVE_FT, tile_id
+from srd2024.dm.contracts import EXPLORATION_MOVE_FT, player_object_result, tile_id
 from srd2024.dm.module import engine_terrain
 from srd2024.dm.visibility import VisibilityService
 from srd2024.engine.character import compile_character
@@ -112,8 +112,9 @@ class FakeEngine:
             st["rng"] = rng.to_dict()
             st["objects"] = new_obj
             ev = self._event(st, "object_result", actor, {"result": result})
+            result = {**result, "event_id": ev["event_id"]}
             events.append(ev)
-            hooks.append({"hook": "object_used", "event_id": ev["event_id"], "scope": "party", "payload": {"result": result}})
+            hooks.append({"hook": "object_used", "event_id": ev["event_id"], "scope": "party", "payload": {"result": player_object_result(result)}})
             for sid in result["secrets_revealed"]:
                 hooks.append({"hook": "secret_revealed", "event_id": ev["event_id"], "scope": "party", "payload": {"secret_id": sid, "revealed_to": [actor], "source": "object", "source_id": result["object_id"]}})
             hooks.append({"hook": "object_used", "event_id": ev["event_id"], "scope": "dm", "payload": {"story": "DM ONLY"}})

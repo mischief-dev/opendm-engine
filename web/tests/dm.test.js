@@ -5,6 +5,8 @@ import test from "node:test";
 import {
   applyDelta,
   applyDeltas,
+  choiceModel,
+  chooseIntent,
   defaultSeats,
   hookLine,
   mapFromSnapshot,
@@ -157,7 +159,7 @@ test("typed move grammar", () => {
   assert.equal(parseMoveCommand("").ok, false);
 });
 
-test("mechanics and template lines come from the resolved result only", () => {
+test("mechanics and template lines come from the PlayerObjectResult only, never a DC", () => {
   const result = {
     event_id: 9,
     actor_id: "bram",
@@ -166,27 +168,36 @@ test("mechanics and template lines come from the resolved result only", () => {
     success: true,
     state_before: "stuck",
     state_after: "down",
-    rolls: [{ kind: "check", skill: "athletics", dc: 15, rolls: [12], modifier: 4, total: 16, success: true }],
-    costs: { action: 1 },
+    rolls: [{ kind: "check", skill: "athletics", rolls: [12], modifier: 4, total: 16, success: true }],
     damage: 0,
-    linked_effects: [{ object_id: "vault-door", state_before: "barred", state_after: "locked" }],
+    broke: false,
     secrets_revealed: [],
     items_transferred: [],
     noise: false,
-    sight_changed: false,
-    move_changed: false,
   };
   const names = { bram: "Bram", "lever-01": "rusted lever", "vault-door": "Vault door" };
   const nameOf = (id) => names[id] || id;
-  assert.equal(mechanicsLine(result, nameOf), "Athletics 16 (d20 12 + 4) vs DC 15, success. Stuck → Down. Vault door: Barred → Locked.");
-  assert.equal(templateLine(result, nameOf), "Bram tries to pull the rusted lever: success (16 vs 15).");
-  const bash = { ...result, action: "bash", rolls: [{ kind: "damage", skill: "str", rolls: [3, 4], modifier: 3, total: 10 }], damage: 10, object_hp: 8, state_before: "locked", state_after: "locked", linked_effects: [], noise: true };
-  assert.match(mechanicsLine(bash), /Str damage 10 \(3, 4 \+ 3\)\. Object HP 8 after 10 damage\. Noisy\./);
+  assert.equal(mechanicsLine(result), "Athletics 16 (d20 12 + 4), success. Stuck → Down.");
+  assert.equal(templateLine(result, nameOf), "Bram tries to pull the rusted lever: success (16).");
+  // Even a stray dc on the payload is never shown.
+  const leaky = { ...result, rolls: [{ ...result.rolls[0], dc: 15 }] };
+  assert.doesNotMatch(mechanicsLine(leaky) + templateLine(leaky, nameOf), /DC|15\b/);
+  const bash = { ...result, action: "bash", rolls: [{ kind: "damage", skill: "str", rolls: [3, 4], modifier: 3, total: 10 }], damage: 10, broke: true, state_before: "locked", state_after: "broken", noise: true };
+  assert.equal(mechanicsLine(bash), "Str damage 10 (3, 4 + 3). 10 damage dealt. It breaks. Locked → Broken. Noisy.");
   assert.equal(rejectionLine({ reason: "barred", detail: "It won't move. Something bars it." }), "Rejected: barred. It won't move. Something bars it.");
   assert.equal(statePill("stuck").tone, "warning");
   assert.equal(statePill("broken").tone, "success");
   assert.match(hookLine({ hook: "object_used", event_id: 9, payload: { result } }, nameOf), /^#9 object_used: Bram tries/);
   assert.equal(hookLine({ hook: "secret_revealed", event_id: 3, payload: { secret_id: "s1" } }), "#3 secret_revealed");
+});
+
+test("open choice: prompt, options, who may answer", () => {
+  const oc = { choice_id: "wren-fate", prompt: "What now?", options: [{ id: "free", label: "Free her" }, { id: "leave", label: "Leave" }], for_actor_ids: ["bram"] };
+  assert.equal(choiceModel(oc, "bram").canAnswer, true);
+  assert.equal(choiceModel(oc, "talia").canAnswer, false);
+  assert.equal(choiceModel({ ...oc, for_actor_ids: [] }, "talia").canAnswer, true);
+  assert.equal(choiceModel(null, "bram"), null);
+  assert.deepEqual(chooseIntent("bram", "wren-fate", "free"), { type: "choose", actor_id: "bram", choice_id: "wren-fate", option_id: "free" });
 });
 
 test("lobby seats and token", () => {

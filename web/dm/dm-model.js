@@ -277,23 +277,24 @@ function rollText(r) {
   const mod = Number(r.modifier) || 0;
   const modText = mod ? ` ${mod > 0 ? "+" : "-"} ${Math.abs(mod)}` : "";
   if (r.kind === "damage") return `${titleWords(r.skill) || "Damage"} damage ${r.total} (${dice}${modText})`;
+  // A DC is DM scope, even after resolution: only the total and the outcome show.
   const head = `${titleWords(r.skill) || "Check"} ${r.total} (d20 ${dice}${modText})`;
-  if (r.dc == null) return head;
-  return `${head} vs DC ${r.dc}, ${r.success ? "success" : "failure"}`;
+  return r.success == null ? head : `${head}, ${r.success ? "success" : "failure"}`;
 }
 
 /**
- * The Mechanics line, built only from a resolved ObjectResult (so a DC shows
- * only after the engine rolled against it).
+ * The Mechanics line, built only from a resolved PlayerObjectResult: the rolls
+ * (total, skill, success), damage and `broke`. Never a DC, object HP or linked
+ * effects; a linked object's change reaches the viewer only through its delta.
  */
-export function mechanicsLine(result, nameOf = (id) => id) {
+export function mechanicsLine(result) {
   if (!result || typeof result !== "object") return "";
   const parts = [];
   for (const r of result.rolls || []) parts.push(`${rollText(r)}.`);
   if (!(result.rolls || []).length) parts.push(result.success ? "Automatic success." : "No effect.");
-  if (result.damage) parts.push(`Object HP ${result.object_hp ?? "?"} after ${result.damage} damage.`);
+  if (result.damage) parts.push(`${result.damage} damage dealt.`);
+  if (result.broke) parts.push("It breaks.");
   if (result.state_before !== result.state_after) parts.push(`${titleWords(result.state_before)} → ${titleWords(result.state_after)}.`);
-  for (const e of result.linked_effects || []) parts.push(`${nameOf(e.object_id)}: ${titleWords(e.state_before)} → ${titleWords(e.state_after)}.`);
   if ((result.items_transferred || []).length) parts.push(`${result.items_transferred.length} item(s) taken.`);
   if ((result.secrets_revealed || []).length) parts.push("Something is revealed.");
   if (result.noise) parts.push("Noisy.");
@@ -307,9 +308,20 @@ export function templateLine(result, nameOf = (id) => id) {
   const what = nameOf(result.object_id);
   const roll = (result.rolls || [])[0];
   let nums = "";
-  if (roll && roll.kind === "check" && roll.dc != null) nums = ` (${roll.total} vs ${roll.dc})`;
+  if (roll && roll.kind === "check") nums = ` (${roll.total})`;
   else if (roll && roll.kind === "damage") nums = ` (${result.damage} damage)`;
   return `${who} tries to ${String(result.action || "").replace(/_/g, " ")} the ${what}: ${result.success ? "success" : "failure"}${nums}.`;
+}
+
+/** The open choice the viewer may answer: `{ prompt, options, canAnswer }` or null. */
+export function choiceModel(openChoice, viewer) {
+  if (!openChoice || !Array.isArray(openChoice.options)) return null;
+  const who = openChoice.for_actor_ids || [];
+  return { id: openChoice.choice_id, prompt: String(openChoice.prompt || ""), options: openChoice.options, canAnswer: !who.length || who.includes(viewer) };
+}
+
+export function chooseIntent(viewer, choiceId, optionId) {
+  return { type: "choose", actor_id: viewer, choice_id: choiceId, option_id: optionId };
 }
 
 export function rejectionLine(rej) {
@@ -329,6 +341,10 @@ export function hookLine(hook, nameOf = (id) => id) {
       return `#${hook.event_id} encounter_start: ${(p.enemy_ids || []).length} enemies in view`;
     case "secret_revealed":
       return `#${hook.event_id} secret_revealed`;
+    case "choice_prompt":
+      return `#${hook.event_id} choice_prompt: ${p.prompt || p.choice_id || ""}`;
+    case "resolution":
+      return `#${hook.event_id} resolution: ${p.outcome || ""}`;
     case "party_status":
       return `#${hook.event_id} party_status: ${p.mode || ""}`;
     default:
