@@ -53,8 +53,10 @@ from srd2024.engine.dice import DeterministicRNG
 from srd2024.engine.store import RulesStore, strip_prefix
 
 from . import ai_players
+from . import objects as _objects
 from .contracts import EXPLORATION_MOVE_FT, HOOK_TYPES, TALK_TEXT_MAX, tile_id
 from .module import engine_terrain, room_cells, room_of, validate_module
+from .visibility import VisibilityService
 
 SESSION_SCHEMA = "srd2024.dm.session/1"
 TRACE_SCHEMA = "srd2024.dm.trace/1"
@@ -65,42 +67,13 @@ PLAYER_VIEW_HOOKS = 20
 VOLATILE_STATE_KEYS = ("log",)  # excluded from the digest: the log is the input, not the outcome
 MAX_COMBAT_AUTO_SKIPS = 64
 
-# ---------------------------------------------------------------------------
-# Backends: real visibility/objects modules when merged, else the stand-ins.
-# ---------------------------------------------------------------------------
-
-try:  # pragma: no cover - depends on which branches are merged
-    from .visibility import VisibilityService  # type: ignore[attr-defined]
-
-    VISIBILITY_BACKEND = "visibility"
-except ImportError:  # pragma: no cover
-    from ._standins import VisibilityService  # type: ignore[assignment]
-
-    VISIBILITY_BACKEND = "standin"
-
-try:  # pragma: no cover
-    from . import objects as _objects  # type: ignore[attr-defined]
-
-    OBJECTS_BACKEND = "objects"
-except ImportError:  # pragma: no cover
-    from . import _standins as _objects  # type: ignore[no-redef]
-
-    OBJECTS_BACKEND = "standin"
-
-
-def _obj_states_map(obj_state: dict[str, Any]) -> dict[str, str]:
-    """`{object id: state}` for engine_terrain and visibility, from the objects backend."""
-    fn = getattr(_objects, "object_states_map", None)
-    if fn is not None:
-        return dict(fn(obj_state))
-    return dict(_objects.blocking_states(None, obj_state))  # type: ignore[arg-type]
+def _obj_states_map(module: dict[str, Any], obj_state: dict[str, Any]) -> dict[str, str]:
+    """`{object id: state}` for engine_terrain and visibility."""
+    return dict(_objects.blocking_states(module, obj_state))
 
 
 def _inventory(obj_state: dict[str, Any], actor_id: str) -> list[str]:
-    fn = getattr(_objects, "inventory_of", None)
-    if fn is not None:
-        return list(fn(obj_state, actor_id))
-    return list((obj_state.get("inventory") or {}).get(actor_id) or [])
+    return list((obj_state.get("items") or {}).get(actor_id) or [])
 
 
 # ---------------------------------------------------------------------------
@@ -195,7 +168,7 @@ class _Ctx:
         return next((c for c in self.module.get("cast") or [] if c["id"] == cid), None)
 
     def obj_states(self) -> dict[str, str]:
-        return _obj_states_map(self.st["objects"])
+        return _obj_states_map(self.module, self.st["objects"])
 
     def terrain(self) -> dict[str, Any]:
         return engine_terrain(self.module, self.obj_states())
@@ -287,8 +260,11 @@ def _merge_delta(old: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, A
         return copy.deepcopy(new)
     out = copy.deepcopy(old)
     out["event_id"], out["turn"] = new["event_id"], new["turn"]
-    seen_tiles = {t["id"] for t in out["newly_visible"]}
-    out["newly_visible"] += [t for t in new["newly_visible"] if t["id"] not in seen_tiles]
+    for key in ("newly_visible", "tiles_changed"):  # tiles by id; the later copy wins
+        merged = {t["id"]: t for t in out.get(key) or []}
+        merged.update({t["id"]: t for t in new.get(key) or []})
+        if key in out or key in new:
+            out[key] = list(merged.values())
     now_vis = {t["id"] for t in new["newly_visible"]}
     out["newly_remembered"] = [t for t in out["newly_remembered"] if t not in now_vis]
     out["newly_remembered"] += [t for t in new["newly_remembered"] if t not in out["newly_remembered"]]
@@ -602,7 +578,7 @@ def build_start_encounter(state: dict[str, Any], encounter_id: str) -> dict[str,
         "seed": _combat_seed(state["seed"], encounter_id),
         "combatants": scen["combatants"],
         "bounds": dict(mod["map"]["bounds"]),
-        "terrain": engine_terrain(mod, _obj_states_map(state["objects"])),
+        "terrain": engine_terrain(mod, _obj_states_map(state["module"], state["objects"])),
     }
 
 
@@ -825,8 +801,7 @@ def _do_interact(ctx: _Ctx, actor: str, intent: dict[str, Any]) -> None:
     if tool is not None:
         obj_intent["tool"] = tool
     rng = DeterministicRNG.from_dict(ctx.st["rng"])
-    actor_rec = _objects.actor_from_combatant({"id": actor, "statblock": ctx.st["statblocks"][actor], **ctx.st["statblocks"][actor]})
-    actor_rec["id"] = actor
+    actor_rec = _objects.actor_from_combatant({"statblock": ctx.st["statblocks"][actor]}, actor)
     result, new_obj = _objects.resolve_object(
         ctx.module,
         ctx.st["objects"],
@@ -1156,7 +1131,6 @@ def build_trace(state: dict[str, Any]) -> dict[str, Any]:
         "module_sha256": state["module_sha256"],
         "seed": int(state["seed"]),
         "party": [{"seat_id": p["id"], "prefab_id": p["prefab_id"], "seat": p["seat"], **({"policy": p["policy"]} if p["policy"] else {})} for p in state["party"]],
-        "backends": {"visibility": VISIBILITY_BACKEND, "objects": OBJECTS_BACKEND},
         "steps": copy.deepcopy(state["log"]),
         "final": {
             "event_id": int(state["event_id"]),
@@ -1216,7 +1190,7 @@ def _true_path(state: dict[str, Any], start: dict[str, int], goal_cells: set[tup
     """DM-side shortest path (5-ft steps, diagonals cost 5 like engine movement)."""
     mod = state["module"]
     b = mod["map"]["bounds"]
-    walls = {tuple(w) for w in engine_terrain(mod, _obj_states_map(state["objects"]))["walls"]}
+    walls = {tuple(w) for w in engine_terrain(mod, _obj_states_map(state["module"], state["objects"]))["walls"]}
     s = (int(start["x"]), int(start["y"]))
     heap: list[tuple[int, tuple[int, int]]] = [(0, s)]
     prev: dict[tuple[int, int], tuple[int, int] | None] = {s: None}
@@ -1320,7 +1294,7 @@ def play_fixture_script(rules: RulesStore, *, seed: int = FIXTURE_SEED, module: 
         walk_to(adjacent(o["pos"]))
         for _ in range(tries):
             lead_turn(lambda: {"type": "interact", "actor_id": lead, "object": {"actor_id": lead, "object_id": obj_id, "action": action}})
-            if until is None or _obj_states_map(state["objects"])[obj_id] == until:
+            if until is None or _obj_states_map(state["module"], state["objects"])[obj_id] == until:
                 return
         raise RuntimeError(f"{obj_id}.{action} never reached {until}")
 
@@ -1343,8 +1317,6 @@ __all__ = [
     "SESSION_SCHEMA",
     "TRACE_SCHEMA",
     "EXPLORATION_INTENTS",
-    "VISIBILITY_BACKEND",
-    "OBJECTS_BACKEND",
     "new_session",
     "step_exploration",
     "emit_dm_hook",

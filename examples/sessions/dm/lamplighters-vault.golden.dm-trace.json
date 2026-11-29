@@ -1,10 +1,6 @@
 {
- "backends": {
-  "objects": "standin",
-  "visibility": "standin"
- },
  "final": {
-  "digest": "4aa05060ced576e6b5016bf9986857c7dde9cd5229d63b6567defb03363f230c",
+  "digest": "7eed1146c6b21be60ab0d5b5f9c056427c30a369844c423ac7be0c05da37811e",
   "event_id": 126,
   "mode": "ended",
   "resolution": {
