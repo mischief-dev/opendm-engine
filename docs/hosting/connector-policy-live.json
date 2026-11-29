@@ -1,0 +1,8 @@
+{
+  "access_policy": {
+    "allow_all": false,
+    "name_prefix": "srd-playtest-live",
+    "sprite_labels": ["srd-key=gemini-live"],
+    "allowed_endpoints": ["/v1beta/openai/chat/completions"]
+  }
+}
