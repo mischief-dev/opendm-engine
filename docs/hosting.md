@@ -10,14 +10,15 @@ Names used below:
 |---|---|
 | Org | `admin-mischief-dev` |
 | Live Sprite | `srd-playtest-live`, labelled `srd-key=gemini-live`. URL `https://srd-playtest-live-<org-id>.sprites.app`; `sprite info` prints the exact URL. |
-| Throwaway Sprite (H1 test run) | `srdtest-dryrun`. It's outside the live name prefix, has **no** `srd-key` label, and uses its **own dummy connector**, never the real one. |
+| Throwaway Sprite (H1 test run) | `srdtest-dryrun`. It's outside the live name prefix, has **no** `srd-key` label, and uses its **own throwaway-scoped probe connector**, never the live one. |
 | Service | `srd-gateway`, run by `sprite-env services start\|stop\|restart\|get srd-gateway`. Logs: `/.sprite/logs/services/srd-gateway.log`. |
 | Launcher | `/usr/local/sbin/srd-playtest-launch` (root-owned, hash-pinned). `--self-test` runs the checks on their own. |
 | Code and config | `/opt/srd-playtest/app` (root-owned, read-only); `/opt/srd-playtest/gateway.json` (no secrets) |
 | Gateway data | `/srv/srd-playtest/data` (0700, `srdgw` 10001): `gateway.sqlite3`, `audit.jsonl`, `KILL`, per-tester dirs |
 | Operator CLI (in the Sprite) | `/usr/local/bin/srdgw invite <handle>`, `revoke <handle>`, `kill on\|off`, `status`, `calibrate`. It's a root-owned wrapper that runs as `srdgw` with the baked config. |
-| Live connector | A Sprites **Custom API** connector for Gemini, `$CONN` (`conn_…`) below. Its policy file is [`connector-policy-live.json`](hosting/connector-policy-live.json). |
+| Live connector | The Sprites **Google Gemini provider connector** (provider `gemini`, type `api_key`), `$CONN` below. Its id is opaque (for example `DeaSns9CUT6lucCL8NRz1w`) or `conn_…`. Gateway: `https://api.sprites.dev/v1/gateway/gemini/$CONN`. Policy file: [`connector-policy-live.json`](hosting/connector-policy-live.json). A Custom API connector is the documented fallback **only** if the provider connector is unavailable in the org or fails the probe. |
 | Kill policy | [`connector-policy-kill.json`](hosting/connector-policy-kill.json) |
+| Block-wins policy (drill only) | [`connector-policy-blockwins.json`](hosting/connector-policy-blockwins.json): the live policy plus `generateContent` blocked and `/v1beta/models` allowed. Applied for seconds during the drill to prove block-beats-allow, then the live file is restored. |
 
 `SX` below stands for `sprite exec -o admin-mischief-dev -s srd-playtest-live --no-stdin --`.
 
@@ -49,21 +50,26 @@ Patrick creates the paid key himself.
 The connector's access policy is the boundary that keeps the key away from everything except the live Sprite. Rules:
 
 - **Every write is a full PUT of a reviewed JSON file** from [`docs/hosting/`](hosting/), then **read back and diffed**. A PUT replaces the whole access policy, so never PUT a partial policy. `allowed_endpoints` can only be set through the API; the dashboard can't edit endpoint lists.
-- The live policy needs **both** `name_prefix: srd-playtest-live` **and** the label `srd-key=gemini-live`, and it allows only `/v1beta/openai/chat/completions`.
+- The live policy needs **both** `name_prefix: srd-playtest-live` **and** the label `srd-key=gemini-live`, with `allow_all: false`.
+- It **allows only** the two native calls the gateway makes, pinned to the shipped model: `/v1beta/models/gemini-4-neon:generateContent` and `:streamGenerateContent`. The OpenAI-compatible path is refused by this connector, so the gateway uses the native transport (#200).
+- It **blocks**, as defense in depth: `/v1beta/files*`, `/upload/*`, `/v1beta/cachedContents*`, `/v1beta/tunedModels*`, `/v1beta/batches*`, `/v1beta/openai/*`, and the models list as the **exact** path `/v1beta/models`. A `/v1beta/models*` wildcard would block the playtest itself. Block rules beat allow rules.
+- **Query strings:** the connector's path matching ignores the query string (H1 probe). That's accepted, because the gateway builds every provider URL itself from its config: `{base_url}/v1beta/models/{model}:generateContent`, or `:streamGenerateContent?alt=sse`, the only query it ever adds. It never forwards a client's path or query (#200).
 - **Never delete the connector** except at teardown (section 13): deleting it destroys the stored key.
 - Changing a policy file means a reviewed PR. Don't edit one in place before a PUT.
 
 The write, run from the operator shell with `$SPRITES_TOKEN`:
 
 ```sh
-API="https://api.sprites.dev/v1/oauth/connections/$CONN"        # confirm the form on the throwaway run (section 3)
+API="https://api.sprites.dev/v1/oauth/connections/$CONN"        # the PUT and GET form the H1 probe confirmed
 FILE=docs/hosting/connector-policy-live.json                    # or connector-policy-kill.json
 curl -s --fail -X PUT -H "Authorization: Bearer $SPRITES_TOKEN" -H 'Content-Type: application/json' --data @"$FILE" "$API" >/dev/null
 curl -s --fail -H "Authorization: Bearer $SPRITES_TOKEN" "$API" > /tmp/policy-readback.json
 python3 - "$FILE" /tmp/policy-readback.json <<'PY'
 import json, sys
 want = json.load(open(sys.argv[1]))["access_policy"]
-got = json.load(open(sys.argv[2])).get("access_policy") or {}
+raw = json.load(open(sys.argv[2]))
+raw = raw.get("connection", raw)            # the API answers {"connection": {...}}
+got = raw.get("access_policy") or {}
 extra = {k: v for k, v in got.items() if k not in want and v not in (None, False, [], "")}
 bad = {k: (want[k], got.get(k)) for k in want if got.get(k) != want[k]}
 print("POLICY MATCHES" if not bad and not extra else f"POLICY MISMATCH: differs={bad} unexpected={extra}")
@@ -73,28 +79,21 @@ PY
 
 Anything other than `POLICY MATCHES` means stop: put the reviewed file back, and find out why.
 
-## 3. Test run on the throwaway Sprite first
+## 3. Test run on the throwaway Sprite first (done for H1, #189)
 
-Do the whole runbook once on `srdtest-dryrun` before creating `srd-playtest-live`. It gets its **own dummy connector**: a Custom API connector pointing at a harmless test endpoint, with a dummy credential. It's never the real connector, and never a real key.
+The H1 probe (`deploy/sprite/probe_policy.py`, #189) ran this against `srdtest-dryrun` with a **probe connector holding Patrick's real key**. That connector was scoped to the throwaway by a policy with `name_prefix: srdtest-dryrun` and no label, and the probe **deleted it at teardown**. It was never the live connector. What it established (run 2, 83e6210):
 
-1. `sprite create -o admin-mischief-dev --skip-console srdtest-dryrun`. Give it no `srd-key` label.
-2. Create the dummy connector. PUT a copy of the live policy with `name_prefix: srdtest-dryrun` and no label, using section 2's write and diff.
-3. Steps 4–6 below, with the dry-run names.
-4. **Probes** through the dummy connector, from inside `srdtest-dryrun`. Record each result in #187:
-   - the allowed path with a query string (`…/chat/completions?x=1`);
-   - case variants (`…/Chat/Completions`, `…/V1BETA/…`);
-   - a trailing slash (`…/chat/completions/`);
-   - traversal: `…/chat/completions/../models`, `…/v1beta/openai/..%2F..%2Fv1/models`, and `%2F` in place of `/`.
+- **Connector:** the Gemini provider connector is provider `gemini`, type `api_key`, and it validates the key when it's created. Its gateway is `https://api.sprites.dev/v1/gateway/gemini/<connection_id>`. Ids are opaque.
+- **Policy writes:** a full PUT of the whole `access_policy` to `/v1/oauth/connections/<id>`. A GET answers `{"connection": {...}}`.
+- **Endpoint lists:** allow and block lists are enforced, and **block beats allow**. Exact paths match on the allow side; the drill re-proves exact paths on the block side (section 9).
+- **Path matching:**
+  - The query string is ignored.
+  - Upper-case variants are never allowed.
+  - Traversal (`..`, `%2F`) gets a 400 before any policy check.
+- **Native calls:** `generateContent`, `streamGenerateContent?alt=sse` and `countTokens` work. The gateway uses only the first two, so only they are allowed.
+- **OpenAI-compatible path:** `/v1beta/openai/chat/completions` is **refused** by this connector.
 
-   These results are recorded, not gating. **They only block the playtest if a request leaves the base URL's host.** Check with the dummy endpoint's request log.
-5. **Confirm, from the same run:**
-   - the Custom API provider slug and the gateway URL (from the connector's detail page or its `usage_snippet`), so that `gateway.json`'s `provider.base_url` can be set;
-   - which PUT form the API accepts for a Custom API connector: `/v1/oauth/connections/<id>`, or `/v1/oauth/connections/custom_api/<id>`;
-   - the `sprite api` path form for the same calls. The documented path stays `curl` with an org token in the operator shell.
-6. Run the full kill drill live against the throwaway and its dummy connector (section 9).
-7. `sprite destroy -o admin-mischief-dev srdtest-dryrun`, and delete the dummy connector.
-
-Only continue when every step passed and the confirmations are recorded in #187.
+To repeat it, for example after a Sprites change, use the same probe the same way. Patrick OKs the spend, the probe connector is scoped to the throwaway and deleted at teardown, and the throwaway is destroyed afterwards. Record the results in the hosting issue.
 
 ## 4. Provision the live Sprite
 
@@ -109,11 +108,11 @@ Only continue when every step passed and the confirmations are recorded in #187.
    - egress reaches anything other than `api.sprites.dev`;
    - a provider key is visible in the environment or files.
 6. `/opt/srd-playtest/gateway.json` (baked, no secrets):
-   - `provider.auth: "none"`, with `provider.base_url` set to the connector's gateway URL confirmed in section 3, so the Sprite never holds a key;
+   - `provider.api: "gemini"` (the native transport, #200) and `provider.auth: "none"`, with `provider.base_url` set to `https://api.sprites.dev/v1/gateway/gemini/$CONN` and `provider.model` set to `gemini-4-neon`. The Sprite never holds a key.
    - `public_origin` set to the URL from `sprite info`;
    - `data_dir` set to `/srv/srd-playtest/data`;
    - **`caps.global_day_usd: 2`** for the first deploy (calibration). Raising it to 25 is a reviewed PR plus a redeploy.
-7. Create the live connector (section 1's key, pasted into the form), then PUT [`connector-policy-live.json`](hosting/connector-policy-live.json) with section 2's write and diff.
+7. Create the live connector: Dashboard > Sprites > Connectors > **Google Gemini**, and paste section 1's key. It's validated at create. Note its id (`$CONN`). Then PUT [`connector-policy-live.json`](hosting/connector-policy-live.json) with section 2's write and diff.
 8. `SX sprite-env services start srd-gateway`, then `SX curl -s http://127.0.0.1:8080/healthz`. Expect `{"ok": true}`.
 
 ## 5. Calibrate, and prove the key is stored (still org-only)
@@ -122,20 +121,32 @@ Only continue when every step passed and the confirmations are recorded in #187.
 
 1. **Key proof (both checks required; a green connector test button isn't enough):**
    - `SX srdgw calibrate --runs 1` gets a **200 with usage** (tokens and USD in its JSON);
-   - the same chat-completions POST from a Sprite that doesn't match the policy (outside the prefix, without the label) gets a **403** from the connector.
+   - the same `generateContent` POST from a Sprite that doesn't match the policy (outside the prefix, without the label) gets a **403** from the connector. The drill's prefix-denial check (section 9) does exactly this.
 2. `SX srdgw calibrate --runs 3 --scenario goblin-ambush`. Check the cost per run against the $0.50 per-run cap and the configured pricing, and compare with the Google console.
 3. If the numbers are off, fix the pricing or caps by PR; don't edit the config in place. When they hold, raise `global_day_usd` from 2 to 25 by PR and redeploy (section 11).
 
-## 6. Kill drill (still org-only)
+## 6. Exposure drill (still org-only)
 
-Run section 9 live once, here, before any invites go out. The gate is that every layer passes.
+Run both before any invites go out. The gate is that every check passes.
+
+1. **Kill drill, live** (section 9) on `srd-playtest-live`. For the prefix-denial check, first create a throwaway `srdprobe-other` (`sprite create -o admin-mischief-dev --skip-console srdprobe-other`: no label, outside the prefix), and destroy it after the drill. Pass it as `--other-sprite srdprobe-other`. Before any kill, the drill re-verifies the live connector policy:
+   - the allowed calls pass;
+   - the exact `/v1beta/models` block and the other blocks hold;
+   - block beats allow;
+   - a Sprite outside the prefix is denied.
+
+   Then it runs and restores layers 1–3.
+2. **Client IP, behind auth** (CTO). `client_ip_header` stays **off**: per-IP limits key on the authenticated session plus the global cap, never on a header. Prove what the gateway sees:
+   - From a machine whose public IP you know, open the playtest as an org member and redeem a test invite. The IP the gateway records for that request (its log or the `/i/` limiter record) must **equal your real IP**.
+   - Repeat the request with a spoofed `X-Forwarded-For: 203.0.113.7`. The recorded IP must **not change**.
+   - If either fails (for example, the recorded IP is the Sprites proxy's), stop and report it to the CTO with the values. Don't turn on `client_ip_header` without a ruling.
 
 ## 7. Exposure (only with CTO sign-off and Patrick's approval)
 
 Checklist (#72):
 - [ ] Every #72 gate is closed (rate limit, calibration, unprivileged user, read timeouts, #180 LLM seats).
-- [ ] The section 3 confirmations are recorded, and the key proof (section 5.1) passed.
-- [ ] The kill drill passed live on `srd-playtest-live` (section 6).
+- [ ] The key proof (section 5.1) passed.
+- [ ] The exposure drill passed on `srd-playtest-live` (section 6): the live policy verification, block-wins, every kill layer with its restore, and the client-IP proof.
 - [ ] The CTO signed off in writing, and Patrick approved exposure in writing.
 
 Then: `sprite config update -o admin-mischief-dev -s srd-playtest-live --url-auth public`. Check the URL from a logged-out browser: `/i/<code>` works, and everything else without a session shows "Invite needed".
@@ -159,7 +170,7 @@ Use the mildest layer that stops the problem, then decide what's next.
 |---|---|---|---|
 | 1. App | `SX srdgw kill on` | Every route, `/healthz` included, returns 503, and all srd-web children stop. No new spend through the gateway. | `SX srdgw kill off` resumes within about 2 s (#192). The kill file (`/srv/srd-playtest/data/KILL`) survives a restart. |
 | 2. URL | `sprite config update -o admin-mischief-dev -s srd-playtest-live --url-auth sprite` | Anyone outside the org | `--url-auth public` (needs approval again) |
-| 3. Connector | A full PUT of [`connector-policy-kill.json`](hosting/connector-policy-kill.json) (section 2's write and diff). It matches no Sprite, and `blocked_endpoints: ["/*"]` blocks every path, since block rules win. **Not** `{}`: an empty allowlist may mean unrestricted. | Every model call from the Sprite returns 403 at the connector, **even from root in a compromised Sprite** (R1) | A full PUT of [`connector-policy-live.json`](hosting/connector-policy-live.json), then the diff |
+| 3. Connector | A full PUT of [`connector-policy-kill.json`](hosting/connector-policy-kill.json) (section 2's write and diff). Its selectors match no Sprite (prefix `srd-killed-nomatch`, no live label, `allow_all: false`), and `blocked_endpoints: ["/*"]` blocks every path too. **Not** `{}`: an empty allowlist may mean unrestricted. | Every model call from the Sprite returns 403 at the connector, **even from root in a compromised Sprite** (R1) | A full PUT of [`connector-policy-live.json`](hosting/connector-policy-live.json), then the diff |
 | 4. Destroy | `sprite destroy -o admin-mischief-dev srd-playtest-live` | Everything. It's **irreversible**: the filesystem, the checkpoints and the URL are gone. | None |
 
 **Stopping the service is not a kill.** `sprite-env services stop srd-gateway` doesn't hold: any request to the URL wakes the Sprite.
@@ -169,23 +180,29 @@ The drill script verifies each layer:
 ```sh
 scripts/gateway_drill.sh local          # layer 1 against a throwaway local gateway; safe anywhere, runs in CI
 scripts/gateway_drill.sh sprite --sprite srd-playtest-live --org admin-mischief-dev \
-  --connection "$CONN" --gateway-url "<gateway url>/v1beta/openai/chat/completions"
+  --connection "$CONN" --other-sprite srdprobe-other
                                         # dry run: prints every command and makes no calls
 # live, scheduled, CTO and Patrick told first; layer 3 needs $SPRITES_TOKEN:
 scripts/gateway_drill.sh sprite ... --live --i-understand-this-takes-the-playtest-down
 ```
 
 The live drill:
-- saves the connector's current policy, for the record;
-- PUTs the kill file, diffs it and checks the 403;
-- **restores by PUTting `connector-policy-live.json`**, then diffs it.
+- **verifies the live policy first**. Model probes send empty `contents`, so the provider answers 400 and nothing is billed.
+  - `generateContent` and the stream pass the connector (not 403).
+  - `GET /v1beta/models`, files, cachedContents, tunedModels and batches, and `POST /v1beta/openai/chat/completions`, each get 403.
+  - `generateContent` from `--other-sprite` gets 403 (the prefix denial).
+- **proves block-wins** with a full PUT of `connector-policy-blockwins.json`. `generateContent` (now on both lists) must get 403, and so must `GET /v1beta/models`, which is now allowed too, so the exact-path block beats an exact allow. Then it does a full PUT of the live file and diffs it, and `generateContent` must pass again.
+- **kills** layers 1–3: PUTs the kill file, diffs it and checks the 403.
+- **always restores**, from an EXIT/INT/TERM trap, even after a failure or an interrupt. It does a full PUT of `connector-policy-live.json`, then **re-GETs the policy and diffs it against the live file**. If they differ, it fails loudly with `!!! CONNECTOR NOT RESTORED`. It also checks that `generateContent` passes again, and turns `kill off`.
+
+The connection id is `conn_…` or an opaque 16–80-character id; the drill derives the gateway URL from it.
 
 It never runs layer 4.
 
 ## 10. Key rotation (in the connector only)
 
 1. Patrick creates a new key in the same Google project, with the same API restriction.
-2. In the Sprites dashboard, replace the live connector's credential with the new key. Don't delete and recreate the connector, which would destroy the stored key and the policy. The Sprite needs no change, because it never held the key.
+2. In the Sprites dashboard, replace the live Gemini connector's key with the new one; it's validated on save. Don't delete and recreate the connector, which would lose the policy and change `$CONN`. The Sprite needs no change, because it never held the key.
 3. Read the policy back and diff it against `connector-policy-live.json`.
 4. Check the key with the section 5.1 proof (`calibrate --runs 1`, which spends), then delete the old key in Google Cloud. Update 1Password.
 
