@@ -101,8 +101,13 @@ test("createBoard renders battlefield bounds, walls, difficult terrain, and half
 
     const half = svg.findAll((n) => n.getAttribute("class") === "rp-cov-half");
     assert.equal(half.length, 1);
+    assert.equal(half[0].findAll((n) => n.getAttribute("class") === "rp-cov-shield").length, 1);
+    assert.equal(half[0].findAll((n) => n.getAttribute("class") === "rp-cov-mark").length, 2);
     const tq = svg.findAll((n) => n.getAttribute("class") === "rp-cov-3q");
     assert.equal(tq.length, 1);
+    assert.equal(tq[0].findAll((n) => n.getAttribute("class") === "rp-cov-bracket").length, 1);
+    assert.equal(tq[0].findAll((n) => n.getAttribute("class") === "rp-cov-hatch").length, 2);
+    assert.equal(tq[0].findAll((n) => n.getAttribute("class") === "rp-cov-mark").length, 1);
 
     // Strictly zero inline style attributes anywhere in the rendered SVG tree.
     const styled = svg.findAll((n) => n.attrs.has("style"));
@@ -293,4 +298,20 @@ test("CSP compliance: board-view, replay, and tabletop modules contain no inline
   for (const cls of [".rp-bounds", ".rp-wall", ".rp-diff", ".rp-cov-half", ".rp-cov-3q"]) {
     assert.ok(css.includes(cls), `styles.css missing ${cls}`);
   }
+  // #165: cover and terrain must not reuse gold/orange (--gear / --warn / #C9871A); active turn keeps gold.
+  const cover3qRules = css.split("\n").filter((l) => l.includes(".rp-cov-3q") || l.includes(".rp-sw-cov-3q"));
+  assert.ok(cover3qRules.length >= 4, "expected 3/4 cover map + swatch CSS rules");
+  for (const line of cover3qRules) {
+    assert.doesNotMatch(line, /--gear|--warn|#C9871A/i, `3/4 cover must not use gold/orange: ${line}`);
+    assert.match(line, /--spell/, `3/4 cover should use distinct --spell palette: ${line}`);
+  }
+  const diffRules = css.split("\n").filter((l) => l.includes(".rp-diff") || l.includes(".rp-sw-diff"));
+  for (const line of diffRules) {
+    assert.doesNotMatch(line, /--warn|--gear|#C9871A/i, `difficult terrain must not use gold/orange: ${line}`);
+  }
+  const halfSwatch = css.split("\n").find((l) => l.startsWith(".rp-sw-cov-half"));
+  const tqSwatch = css.split("\n").find((l) => l.startsWith(".rp-sw-cov-3q"));
+  assert.match(halfSwatch, /dashed/, "half cover legend swatch should match dashed style");
+  assert.match(tqSwatch, /repeating-linear-gradient/, "3/4 cover legend swatch should match hatch pattern");
+  assert.match(css, /\.rp-active\{[^}]*#C9871A/, "active turn keeps gold accent");
 });

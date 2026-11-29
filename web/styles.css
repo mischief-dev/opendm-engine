@@ -306,17 +306,20 @@ input[type=range]{width:100%;accent-color:var(--primary)}
 .rp-bounds{fill:none;stroke:var(--border);stroke-width:.32}
 .rp-wall rect{fill:var(--text);opacity:.82}
 .rp-wall-line{stroke:var(--surface);stroke-width:.12;opacity:.28}
-.rp-diff rect{fill:var(--warn-bg);opacity:.85}
-.rp-diff-line{stroke:var(--warn);stroke-width:.14;opacity:.55}
-.rp-cov-half .rp-cov-fill{fill:var(--chars-bg);stroke:var(--chars);stroke-width:.14;opacity:.85}
-.rp-cov-half .rp-cov-mark{fill:var(--chars);opacity:.65}
-.rp-cov-3q .rp-cov-fill{fill:var(--gear-bg);stroke:var(--gear);stroke-width:.18;opacity:.9}
-.rp-cov-3q .rp-cov-mark{fill:var(--gear);opacity:.78}
+.rp-diff rect{fill:var(--surface-2);opacity:.9}
+.rp-diff-line{stroke:var(--border);stroke-width:.16;opacity:.65}
+.rp-cov-half .rp-cov-fill{fill:var(--chars-bg);stroke:var(--chars);stroke-width:.14;stroke-dasharray:.55 .35;opacity:.88}
+.rp-cov-half .rp-cov-shield{fill:none;stroke:var(--chars);stroke-width:.16}
+.rp-cov-half .rp-cov-mark{fill:var(--chars);opacity:.8}
+.rp-cov-3q .rp-cov-fill{fill:var(--spell-bg);stroke:var(--spell);stroke-width:.12;stroke-dasharray:.3 .3;opacity:.92}
+.rp-cov-3q .rp-cov-hatch{stroke:var(--spell);stroke-width:.14;opacity:.45}
+.rp-cov-3q .rp-cov-bracket{fill:none;stroke:var(--spell);stroke-width:.4;stroke-linecap:square;stroke-linejoin:miter}
+.rp-cov-3q .rp-cov-mark{fill:var(--spell);opacity:.9}
 .rp-sw-bounds{background:transparent;box-shadow:inset 0 0 0 2px var(--border)}
 .rp-sw-wall{background:var(--text);opacity:.82}
-.rp-sw-diff{background:var(--warn-bg);box-shadow:inset 0 0 0 1px var(--warn)}
-.rp-sw-cov-half{background:var(--chars-bg);box-shadow:inset 0 0 0 1px var(--chars)}
-.rp-sw-cov-3q{background:var(--gear-bg);box-shadow:inset 0 0 0 1px var(--gear)}
+.rp-sw-diff{background:repeating-linear-gradient(-45deg,var(--border) 0 1.5px,var(--surface-2) 1.5px 4.5px);box-shadow:inset 0 0 0 1px var(--border)}
+.rp-sw-cov-half{background:linear-gradient(to top,var(--chars) 0 38%,var(--chars-bg) 38% 100%);border:1.5px dashed var(--chars)}
+.rp-sw-cov-3q{background:repeating-linear-gradient(-45deg,var(--spell) 0 1.5px,var(--spell-bg) 1.5px 4.5px);border:2px solid var(--spell);border-right:1px dotted var(--spell)}
 .rp-active{fill:none;stroke:#C9871A;stroke-width:.35}
 .rp-shared{fill:none;stroke:var(--text-2);stroke-width:.15;stroke-dasharray:.5 .35}
 .rp-stack circle{fill:var(--text)}.rp-stack text{fill:var(--surface);font-size:.8px;font-weight:700}
