@@ -45,6 +45,9 @@ export const REACTION_POLICY_LABELS = {
   none: "None (disable all reactions)",
 };
 export const MAX_IMPORT_BYTES = 64 * 1024;
+export const MIN_MAX_ROUNDS = 1;
+export const MAX_MAX_ROUNDS = 50;
+export const DEFAULT_MAX_ROUNDS = 12;
 
 export const ABILITY_KEYS = ["str", "dex", "con", "int", "wis", "cha"];
 export const STANDARD_ARRAY = [15, 14, 13, 12, 10, 8];
@@ -63,8 +66,65 @@ function makeRoom(index) {
     bounds: null,
     terrain: null,
     enemies: [],
-    max_rounds: 12,
+    max_rounds: null,
   };
+}
+
+/** True iff `v` is an integer in [MIN_MAX_ROUNDS, MAX_MAX_ROUNDS] (1..50). */
+export function isValidMaxRounds(v) {
+  return typeof v === "number" && Number.isInteger(v) && v >= MIN_MAX_ROUNDS && v <= MAX_MAX_ROUNDS;
+}
+
+/** Effective round cap for a room: explicit room override > dungeon/table default > 12 (#164). */
+export function effectiveRoomMaxRounds(bstate, room) {
+  if (room && isValidMaxRounds(room.max_rounds)) return room.max_rounds;
+  if (bstate && isValidMaxRounds(bstate.max_rounds)) return bstate.max_rounds;
+  return DEFAULT_MAX_ROUNDS;
+}
+
+/**
+ * Parse and apply the table/dungeon-level default `max_rounds` (integer 1..50, #164).
+ * @returns {{ ok: true, error: null, state: object } | { ok: false, error: string, state: object }}
+ */
+export function setDefaultMaxRounds(bstate, rawValue) {
+  const s = String(rawValue ?? "").trim();
+  if (!/^\d+$/.test(s)) {
+    return { ok: false, error: `Default max rounds must be an integer between ${MIN_MAX_ROUNDS} and ${MAX_MAX_ROUNDS}.`, state: bstate };
+  }
+  const n = Number(s);
+  if (!isValidMaxRounds(n)) {
+    return { ok: false, error: `Default max rounds must be an integer between ${MIN_MAX_ROUNDS} and ${MAX_MAX_ROUNDS}.`, state: bstate };
+  }
+  const next = clone(bstate);
+  next.max_rounds = n;
+  return { ok: true, error: null, state: next };
+}
+
+/**
+ * Parse and apply a per-room `max_rounds` override (blank/null clears back to default; else integer 1..50, #164).
+ * @returns {{ ok: true, error: null, state: object } | { ok: false, error: string, state: object }}
+ */
+export function setRoomMaxRounds(bstate, roomIndex, rawValue) {
+  const idx = Number.isInteger(roomIndex) ? roomIndex : bstate.activeRoom;
+  if (!Array.isArray(bstate.rooms) || idx < 0 || idx >= bstate.rooms.length) {
+    return { ok: false, error: "Invalid room index.", state: bstate };
+  }
+  const s = rawValue === null || rawValue === undefined ? "" : String(rawValue).trim();
+  if (s === "") {
+    const next = clone(bstate);
+    next.rooms[idx].max_rounds = null;
+    return { ok: true, error: null, state: next };
+  }
+  if (!/^\d+$/.test(s)) {
+    return { ok: false, error: `Room ${idx + 1} max rounds must be an integer between ${MIN_MAX_ROUNDS} and ${MAX_MAX_ROUNDS} (or blank for default).`, state: bstate };
+  }
+  const n = Number(s);
+  if (!isValidMaxRounds(n)) {
+    return { ok: false, error: `Room ${idx + 1} max rounds must be an integer between ${MIN_MAX_ROUNDS} and ${MAX_MAX_ROUNDS} (or blank for default).`, state: bstate };
+  }
+  const next = clone(bstate);
+  next.rooms[idx].max_rounds = n;
+  return { ok: true, error: null, state: next };
 }
 
 /**
@@ -99,6 +159,7 @@ export function createBuilderState(catalog = null) {
     seed: 42,
     allow_short_rest: true,
     human_reactions: "manual",
+    max_rounds: DEFAULT_MAX_ROUNDS,
     limits,
     nextPcSeq: party.length + 1,
   };
@@ -294,6 +355,10 @@ export function buildLaunchPayload(bstate) {
   if (!ALLOWED_DRIVERS.includes(bstate.enemy_agent)) {
     errors.push(`Unsupported enemy driver '${bstate.enemy_agent}'.`);
   }
+  const defaultMaxRounds = bstate.max_rounds === undefined || bstate.max_rounds === null ? DEFAULT_MAX_ROUNDS : bstate.max_rounds;
+  if (!isValidMaxRounds(defaultMaxRounds)) {
+    errors.push(`Default max rounds must be an integer between ${MIN_MAX_ROUNDS} and ${MAX_MAX_ROUNDS}.`);
+  }
   const expectedRooms = bstate.mode === "dungeon" ? 3 : 1;
   if (!Array.isArray(bstate.rooms) || bstate.rooms.length !== expectedRooms) {
     errors.push(`Mode '${bstate.mode}' requires ${expectedRooms} room(s).`);
@@ -305,6 +370,9 @@ export function buildLaunchPayload(bstate) {
       }
       if (bstate.party.length + eCnt > limits.max_combatants_per_encounter) {
         errors.push(`Room ${idx + 1} exceeds ${limits.max_combatants_per_encounter} total combatants.`);
+      }
+      if (room.max_rounds !== null && room.max_rounds !== undefined && !isValidMaxRounds(room.max_rounds)) {
+        errors.push(`Room ${idx + 1} max rounds must be an integer between ${MIN_MAX_ROUNDS} and ${MAX_MAX_ROUNDS}.`);
       }
     });
   }
@@ -328,9 +396,11 @@ export function buildLaunchPayload(bstate) {
         map_preset: r.map_preset,
         width_ft: Number(r.width_ft) || 50,
         height_ft: Number(r.height_ft) || 35,
-        max_rounds: Number(r.max_rounds) || 12,
         enemies: r.enemies.map((e) => ({ monster: e.monster, count: Number(e.count) || 1 })),
       };
+      if (r.max_rounds !== null && r.max_rounds !== undefined) {
+        entry.max_rounds = r.max_rounds;
+      }
       if (r.bounds) entry.bounds = clone(r.bounds);
       if (r.terrain) entry.terrain = clone(r.terrain);
       return entry;
@@ -341,6 +411,7 @@ export function buildLaunchPayload(bstate) {
     seed: Number(bstate.seed),
     allow_short_rest: Boolean(bstate.allow_short_rest),
     human_reactions: humanReactions,
+    max_rounds: defaultMaxRounds,
   };
   return { ok: true, errors: [], payload };
 }
@@ -413,26 +484,31 @@ export function builderStateFromDraft(draft, catalog = null) {
     validation: p.validation ? clone(p.validation) : null,
   }));
   const partyIds = new Set(party.map((p) => p.id));
-  const rooms = draft.rooms.map((r, idx) => ({
-    id: String(r.id || `room-${idx + 1}`),
-    name: String(r.name || `Room ${idx + 1}`),
-    map_preset: String(r.map_preset || "open-hall"),
-    width_ft: Number(r.width_ft) || 50,
-    height_ft: Number(r.height_ft) || 35,
-    bounds: r.bounds ? clone(r.bounds) : null,
-    terrain: r.terrain ? clone(r.terrain) : null,
-    max_rounds: Number(r.max_rounds) || 12,
-    enemies: Array.isArray(r.enemies)
-      ? r.enemies.map((e) => ({
-          monster: String(e.monster),
-          name: String(e.name || e.monster),
-          cr: e.cr ?? 0,
-          xp: Number(e.xp) || 0,
-          coverage: String(e.coverage || "partial"),
-          count: Math.max(1, Number(e.count) || 1),
-        }))
-      : [],
-  }));
+  const defaultMaxRounds = isValidMaxRounds(draft.max_rounds) ? draft.max_rounds : DEFAULT_MAX_ROUNDS;
+  const rooms = draft.rooms.map((r, idx) => {
+    const rawCap = r.max_rounds;
+    const roomCap = isValidMaxRounds(rawCap) && rawCap !== defaultMaxRounds ? rawCap : null;
+    return {
+      id: String(r.id || `room-${idx + 1}`),
+      name: String(r.name || `Room ${idx + 1}`),
+      map_preset: String(r.map_preset || "open-hall"),
+      width_ft: Number(r.width_ft) || 50,
+      height_ft: Number(r.height_ft) || 35,
+      bounds: r.bounds ? clone(r.bounds) : null,
+      terrain: r.terrain ? clone(r.terrain) : null,
+      max_rounds: roomCap,
+      enemies: Array.isArray(r.enemies)
+        ? r.enemies.map((e) => ({
+            monster: String(e.monster),
+            name: String(e.name || e.monster),
+            cr: e.cr ?? 0,
+            xp: Number(e.xp) || 0,
+            coverage: String(e.coverage || "partial"),
+            count: Math.max(1, Number(e.count) || 1),
+          }))
+        : [],
+    };
+  });
   const playAs =
     draft.play_as === "party" || draft.play_as === "dm" || partyIds.has(draft.play_as)
       ? draft.play_as
@@ -456,6 +532,7 @@ export function builderStateFromDraft(draft, catalog = null) {
       seed,
       allow_short_rest: draft.allow_short_rest !== undefined ? Boolean(draft.allow_short_rest) : true,
       human_reactions: humanReactions,
+      max_rounds: defaultMaxRounds,
       limits,
       nextPcSeq: party.length + 1,
     },
