@@ -3152,6 +3152,11 @@ def _can_react(combatant: dict[str, Any], rules: RulesStore) -> bool:
     )
 
 
+# Per-combatant reaction policy (#129a): "auto" (default) reacts whenever it helps, "conserve" saves slots on
+# small hits (Shield only), "manual" never casts a reaction spell by itself but keeps Opportunity Attacks and Parry
+# (for human seats that decide their own Shields), "none" never reacts at all.
+REACTION_POLICIES: frozenset[str] = frozenset({"auto", "conserve", "manual", "none"})
+
 # #129a: under reaction_policy "conserve", a slot goes on Shield only for a hit worth at least this share of the
 # target's current HP (or a hit that would drop it). Patrick's call: 25%.
 CONSERVE_SHIELD_HP_FRACTION = 0.25
@@ -3212,6 +3217,8 @@ def _maybe_reactive_shield(
     worth it. The default policy "auto" behaves as before.
     """
     target = state["combatants"][target_id]
+    if str(target.get("reaction_policy") or "auto") == "manual":
+        return None  # no automatic reaction spells; Opportunity Attacks and Parry still happen
     sc = target.get("spellcasting")
     class_knows = isinstance(sc, dict) and "shield" in (sc.get("prepared_spells") or [])
     feat_blocks = [b for b in _feat_spell_blocks(target) if "shield" in _feat_block_spells(b)]
@@ -3283,11 +3290,12 @@ def _maybe_reactive_shield(
         actor_id=target_id,
         spell="shield",
         slot_level=slot_level if slot_level is not None else 1,
-        free_cast=free_block is not None,
         target_ids=[target_id],
         as_reaction=True,
         trigger=trigger,
         trigger_source_id=attacker_id,
+        # Only on a free cast, so default-policy Shield events (and every existing digest) stay the same.
+        **({"free_cast": True} if free_block is not None else {}),
         coverage=str(spell.get("coverage") or "full"),
         unmodeled_clauses=list((spell.get("provenance") or {}).get("unmodeled_clauses") or []),
     )
@@ -3469,6 +3477,15 @@ def step(
                     return _invalid({}, f"Combatant '{cid}' must provide either 'statblock' or 'monster'.", rules)
             except ValueError as exc:
                 return _invalid({}, str(exc), rules)
+            # #129a: the reaction policy comes from the entry, so it lands in initial_state and replays. Only set
+            # when given, so other states keep their shape.
+            if "reaction_policy" in entry:
+                pol = entry.get("reaction_policy")
+                if pol not in REACTION_POLICIES:
+                    return _invalid(
+                        {}, f"Combatant '{cid}' reaction_policy must be one of {sorted(REACTION_POLICIES)}, got {pol!r}.", rules
+                    )
+                comb["reaction_policy"] = pol
 
             if not in_bounds(comb["position"], bounds):
                 pos = comb["position"]

@@ -59,7 +59,8 @@ class TestReactiveShield129a(unittest.TestCase):
         r = self._scimitar(st)
         ev = self._shield(r)
         self.assertIsNotNone(ev)
-        self.assertEqual((ev["slot_level"], ev["free_cast"]), (1, False))
+        self.assertEqual(ev["slot_level"], 1)
+        self.assertNotIn("free_cast", ev, "slot casts keep the old event shape (no digest moves)")
         self.assertEqual(self._slots(r), {"1": 1})
 
     # -- (1) free cast first -----------------------------------------------------------------------------------
@@ -129,9 +130,49 @@ class TestReactiveShield129a(unittest.TestCase):
         self.assertIsNotNone(ac)
         self.assertEqual(talia["spellcasting"]["slots"], {"1": 1})
 
+    def test_manual_policy_casts_no_reaction_spell_but_keeps_opportunity_attacks(self) -> None:
+        st = self._goblin_turn(hp=5, reaction_policy="manual", feat_spellcasting=[copy.deepcopy(_MI_SHIELD)])
+        r = self._scimitar(st)
+        self.assertIsNone(self._shield(r), "no Shield, from a slot or a free cast")
+        self.assertEqual(self._slots(r), {"1": 2})
+        self.assertIsNone(_maybe_reactive_shield(st, "pc-talia", "goblin-1", {}, 0, 0, self.rules, _StepTracker(st),
+                                                 trigger="targeted_by_magic_missile"))
+        # Opportunity Attacks still happen: the goblin walks away from Bram on "manual".
+        st2 = copy.deepcopy(self.start)
+        st2["active_index"] = st2["turn_order"].index("goblin-1")
+        st2["combatants"]["pc-bram"].update(position={"x": 0, "y": 0}, reaction_policy="manual")
+        st2["combatants"]["pc-talia"]["position"] = {"x": 40, "y": 40}
+        st2["combatants"]["goblin-1"]["position"] = {"x": 5, "y": 0}
+        mv = step(st2, {"type": "move", "actor_id": "goblin-1", "to": {"x": 20, "y": 0}}, self.rules, roll_overrides=[15, 4])
+        self.assertTrue(any(e["type"] == "opportunity_attack" for e in mv["events"]), "OA still fires on manual")
+
     def test_none_policy_never_reacts(self) -> None:
         st = self._goblin_turn(hp=5, reaction_policy="none")
         self.assertIsNone(self._shield(self._scimitar(st)))
+
+    # -- the policy comes from the start_encounter entry ------------------------------------------------------
+
+    def test_start_encounter_carries_reaction_policy_from_the_entry(self) -> None:
+        scen = load_scenario("goblin-ambush", self.rules)
+        combatants = copy.deepcopy(scen["combatants"])
+        for c in combatants:
+            if c["id"] == "pc-talia":
+                c["reaction_policy"] = "conserve"
+            if c["id"] == "goblin-1":
+                c["reaction_policy"] = "none"
+        st = step(None, {"type": "start_encounter", "seed": 1, "combatants": combatants}, self.rules)["state"]
+        self.assertEqual(st["combatants"]["pc-talia"]["reaction_policy"], "conserve")
+        self.assertEqual(st["combatants"]["goblin-1"]["reaction_policy"], "none")
+        self.assertNotIn("reaction_policy", st["combatants"]["pc-bram"], "only set when given")
+        for c in combatants:
+            if c["id"] == "pc-bram":
+                c["reaction_policy"] = "manual"
+        manual = step(None, {"type": "start_encounter", "seed": 1, "combatants": combatants}, self.rules)["state"]
+        self.assertEqual(manual["combatants"]["pc-bram"]["reaction_policy"], "manual")
+        combatants[0]["reaction_policy"] = "off"
+        bad = step(None, {"type": "start_encounter", "seed": 1, "combatants": combatants}, self.rules)
+        self.assertEqual(bad["status"], "invalid_intent")
+        self.assertIn("reaction_policy must be one of", bad["error"])
 
     # -- #72 N1 (from #149): Shield behind cover keeps the cover bonus ----------------------------------------
 
