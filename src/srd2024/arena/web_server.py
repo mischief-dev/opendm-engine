@@ -66,6 +66,14 @@ from .builder import (
     validate_pc_spec,
 )
 from .human import HumanDriver, _sanitize_hook_for_hud, build_human_action_menu
+from .llm_seats import (
+    LLMSeatDriver,
+    LLMSeatProfile,
+    SeatMemory,
+    build_llm_profile_registry,
+    is_llm_profile_id,
+    make_llm_driver,
+)
 from .scenarios import load_scenario
 from .gateway_child import (
     BROKER_CHILD_KEY_ENV,
@@ -198,6 +206,9 @@ class TabletopConfig:
     gateway: bool = False
     public_origin: str | None = None
     trace_dir: Path | None = None  # gateway mode: every finished run's trace goes here (#181)
+    llm_profiles: dict[str, LLMSeatProfile] = field(default_factory=dict)
+    seat_agents: dict[str, str] = field(default_factory=dict)
+    seat_personas: dict[str, dict[str, str]] = field(default_factory=dict)
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -560,6 +571,7 @@ class TabletopSession:
         rules: RulesStore,
         nl_driver: BaseLLMDriver | None = None,
         broker: Any = None,
+        llm_http_transport: Any = None,
     ) -> None:
         if not isinstance(config.human_reactions, str) or config.human_reactions not in REACTION_POLICIES:
             raise ValueError(
@@ -573,6 +585,7 @@ class TabletopSession:
         self.gateway_lock: dict[str, Any] | None = None  # why the broker refused the last run, for the UI
         self._last_exc: BaseException | None = None
         self._offline_runs = 0
+        self._llm_http_transport = llm_http_transport
         self._cv = threading.Condition()
         self.status = "builder" if config.builder_mode else "ready"  # builder | ready | running | awaiting_input | short_rest | finished | paused | error
         self._pending: str | None = None
@@ -584,6 +597,8 @@ class TabletopSession:
         self._view: dict[str, Any] | None = None
         self._menu: list[dict[str, Any]] = []
         self._party_entries: dict[str, dict[str, Any]] = {}  # compiled party PCs, for sheets and class labels
+        self._seat_thinking: dict[str, Any] | None = None
+        self._seat_fallbacks: dict[str, dict[str, Any]] = {}
         self._log: list[dict[str, Any]] = []
         self._log_seq = 0
         self._rejections: list[tuple[int, str]] = []
@@ -726,6 +741,173 @@ class TabletopSession:
             show_hud=False,
         )
 
+    def _on_seat_status(self, event: dict[str, Any]) -> None:
+        phase = str(event.get("phase") or "")
+        with self._cv:
+            if phase == "thinking":
+                self._seat_thinking = {
+                    "actor_id": str(event.get("actor_id") or ""),
+                    "actor_name": str(event.get("actor_name") or ""),
+                    "profile_id": str(event.get("profile_id") or ""),
+                    "label": str(event.get("label") or ""),
+                }
+            elif phase == "idle":
+                if self._seat_thinking is None or self._seat_thinking.get("actor_id") == str(event.get("actor_id") or ""):
+                    self._seat_thinking = None
+            elif phase == "fallback":
+                aid = str(event.get("actor_id") or event.get("profile_id") or "seat")
+                prev = self._seat_fallbacks.get(aid)
+                count = int(prev["count"]) + 1 if prev else 1
+                self._seat_fallbacks[aid] = {
+                    "actor_id": str(event.get("actor_id") or ""),
+                    "actor_name": str(event.get("actor_name") or aid),
+                    "profile_id": str(event.get("profile_id") or ""),
+                    "label": str(event.get("label") or ""),
+                    "reason": str(event.get("reason") or "provider error"),
+                    "count": count,
+                }
+            self._cv.notify_all()
+
+    def _clear_seat_activity(self) -> None:
+        self._seat_thinking = None
+        self._seat_fallbacks = {}
+
+    def _make_llm_driver(
+        self,
+        profile: LLMSeatProfile,
+        *,
+        actor_id: str | None = None,
+        persona: str = "",
+        persona_note: str = "",
+        memory: SeatMemory | None = None,
+        seed: int | None = None,
+        base_url: str | None = None,
+        api_key: str | None = None,
+    ) -> LLMSeatDriver:
+        """Single construction seam for live LLM seat drivers (#180, shared with #181 gateway mode)."""
+        eff_base = base_url
+        eff_key = api_key
+        if self.config.gateway:
+            if self._gw_grant is None:
+                raise BrokerError("Gateway run pass missing for live LLM seat.")
+            eff_base = str(self._gw_grant["base_url"])
+            eff_key = str(self._gw_grant["run_bearer"])
+        return make_llm_driver(
+            profile,
+            rules=self.rules,
+            seed=int(self.config.seed if seed is None else seed),
+            actor_id=actor_id,
+            persona=persona,
+            persona_note=persona_note,
+            memory=memory,
+            on_status=self._on_seat_status,
+            output_fn=self._output,
+            base_url=eff_base,
+            api_key=eff_key,
+            http_transport=self._llm_http_transport,
+            reraise_out_of_credits=bool(self.config.gateway),
+        )
+
+    def _lookup_llm_profile(self, spec: Any) -> LLMSeatProfile | None:
+        if not is_llm_profile_id(spec):
+            return None
+        prof = self.config.llm_profiles.get(str(spec))
+        if prof is None:
+            raise ValueError(f"Unknown LLM seat profile {spec!r}.")
+        return prof
+
+    def _resolve_runtime_drivers(
+        self,
+        combatants: list[dict[str, Any]],
+        *,
+        persistent_party: dict[str, LLMSeatDriver] | None = None,
+        seed: int | None = None,
+    ) -> tuple[Any, Any, dict[str, Any] | list[str] | None]:
+        """Resolve `llm:<slug>` profiles and per-PC bindings into runtime drivers for one encounter/room."""
+        cfg = self.config
+        eff_seed = int(cfg.seed if seed is None else seed)
+        present_ids = {str(c["id"]) for c in combatants if isinstance(c, dict) and c.get("id")}
+        party_ids = [
+            str(c["id"])
+            for c in combatants
+            if isinstance(c, dict) and c.get("id") and str(c.get("side") or "party") == "party"
+        ]
+        play_as = str(cfg.play_as or "").strip()
+
+        def _is_human_seat(cid: str, side: str) -> bool:
+            if play_as == "party":
+                return side == "party"
+            if play_as == "dm":
+                return side == "enemy"
+            return bool(play_as and cid == play_as)
+
+        raw_overrides: dict[str, Any] = {}
+        if isinstance(cfg.seat_overrides, dict):
+            raw_overrides.update(cfg.seat_overrides)
+        elif isinstance(cfg.seat_overrides, list):
+            for entry in cfg.seat_overrides:
+                if isinstance(entry, str) and "=" in entry:
+                    cid, _, spec = entry.partition("=")
+                    raw_overrides[cid.strip()] = spec.strip()
+        for cid, agent_spec in (cfg.seat_agents or {}).items():
+            if cid not in raw_overrides:
+                raw_overrides[cid] = agent_spec
+
+        # If party_agent is an LLM profile (or a PC has a persona/override), create per-PC LLMSeatDriver instances
+        # so each companion gets its own persona and cross-room SeatMemory.
+        party_profile = self._lookup_llm_profile(cfg.party_agent)
+        enemy_profile = self._lookup_llm_profile(cfg.enemy_agent)
+
+        resolved_overrides: dict[str, Any] = {}
+        for cid in sorted(present_ids):
+            side = "party" if cid in party_ids else "enemy"
+            if _is_human_seat(cid, side):
+                continue
+            ov = raw_overrides.get(cid)
+            if ov is not None:
+                if ov == "human":
+                    resolved_overrides[cid] = ov
+                    continue
+                prof = self._lookup_llm_profile(ov)
+                if prof is not None:
+                    p_meta = (cfg.seat_personas or {}).get(cid) or {}
+                    if persistent_party is not None and side == "party" and cid in persistent_party:
+                        resolved_overrides[cid] = persistent_party[cid]
+                    else:
+                        drv = self._make_llm_driver(
+                            prof,
+                            actor_id=cid,
+                            persona=str(p_meta.get("persona") or ""),
+                            persona_note=str(p_meta.get("persona_note") or ""),
+                            seed=eff_seed,
+                        )
+                        if persistent_party is not None and side == "party":
+                            persistent_party[cid] = drv
+                        resolved_overrides[cid] = drv
+                else:
+                    resolved_overrides[cid] = ov
+            elif side == "party" and party_profile is not None:
+                p_meta = (cfg.seat_personas or {}).get(cid) or {}
+                if persistent_party is not None and cid in persistent_party:
+                    resolved_overrides[cid] = persistent_party[cid]
+                else:
+                    drv = self._make_llm_driver(
+                        party_profile,
+                        actor_id=cid,
+                        persona=str(p_meta.get("persona") or ""),
+                        persona_note=str(p_meta.get("persona_note") or ""),
+                        seed=eff_seed,
+                    )
+                    if persistent_party is not None:
+                        persistent_party[cid] = drv
+                    resolved_overrides[cid] = drv
+
+        party_agent_out: Any = "heuristic-tactical" if party_profile is not None else cfg.party_agent
+        enemy_agent_out: Any = (
+            self._make_llm_driver(enemy_profile, seed=eff_seed) if enemy_profile is not None else cfg.enemy_agent
+        )
+        return party_agent_out, enemy_agent_out, (resolved_overrides or None)
+
     def _run(self) -> None:
         if self.config.gateway:
             self._run_gateway()
@@ -736,13 +918,28 @@ class TabletopSession:
         """The driver specs of this run that make model calls, keyed 'party', 'enemy' or a combatant id."""
         cfg = self.config
         seats: dict[str, str] = {}
-        for key, spec in (("party", cfg.party_agent), ("enemy", cfg.enemy_agent)):
+
+        def _spec_if_llm(spec: Any) -> str | None:
+            if is_llm_profile_id(spec):
+                prof = cfg.llm_profiles.get(str(spec))
+                return prof.driver_spec if prof is not None else str(spec)
             if is_llm_spec(spec):
-                seats[key] = str(spec)
+                return str(spec)
+            return None
+
+        for key, spec in (("party", cfg.party_agent), ("enemy", cfg.enemy_agent)):
+            resolved = _spec_if_llm(spec)
+            if resolved is not None:
+                seats[key] = resolved
         for raw in cfg.seat_overrides or []:
             cid, _, spec = str(raw).partition("=")
-            if is_llm_spec(spec):
-                seats[cid.strip()] = spec.strip()
+            resolved = _spec_if_llm(spec.strip())
+            if resolved is not None:
+                seats[cid.strip()] = resolved
+        for cid, spec in (cfg.seat_agents or {}).items():
+            resolved = _spec_if_llm(spec)
+            if resolved is not None:
+                seats[str(cid)] = resolved
         return seats
 
     def _run_gateway(self) -> None:
@@ -812,20 +1009,26 @@ class TabletopSession:
             self._run_dungeon()
             return
         resume = self._resume_from
+        combatants: list[dict[str, Any]] = []
         try:
             source = load_session_checkpoint(resume)["scenario"] if resume is not None else cfg.scenario
-            self._set_party_entries(load_scenario(source, self.rules)["combatants"])
+            combatants = list(load_scenario(source, self.rules)["combatants"])
+            self._set_party_entries(combatants)
         except Exception:  # the session reports a bad scenario itself
             self._set_party_entries([])
         while True:
             try:
+                party_agent_run, enemy_agent_run, seat_overrides_run = self._resolve_runtime_drivers(
+                    combatants,
+                    seed=cfg.seed,
+                )
                 result = run_interactive_session(
                     None if resume is not None else cfg.scenario,
                     rules=self.rules,
                     play_as=cfg.play_as,
-                    seat_overrides=cfg.seat_overrides,
-                    party_agent=cfg.party_agent,
-                    enemy_agent=cfg.enemy_agent,
+                    seat_overrides=seat_overrides_run,
+                    party_agent=party_agent_run,
+                    enemy_agent=enemy_agent_run,
                     human_driver=self._new_driver(),
                     output_fn=self._output,
                     seed=cfg.seed,
@@ -841,6 +1044,7 @@ class TabletopSession:
             except Exception as exc:  # surfaced to the browser, never a traceback
                 self._last_exc = exc
                 with self._cv:
+                    self._seat_thinking = None
                     self.status = "error"
                     self.error = scrub_secrets(str(exc) or type(exc).__name__)
                     self._cv.notify_all()
@@ -854,6 +1058,7 @@ class TabletopSession:
                     resume = cfg.save_path
                     continue
                 with self._cv:
+                    self._seat_thinking = None
                     self.status = "paused"
                     self.pause_reason = reason
                     if saved:
@@ -863,6 +1068,7 @@ class TabletopSession:
 
             trace_note = self._write_trace(result)
             with self._cv:
+                self._seat_thinking = None
                 self.transcript = result
                 self.status = "finished"
                 if trace_note:
@@ -902,6 +1108,7 @@ class TabletopSession:
             rests: list[dict[str, Any]] = []
             rooms_cleared = 0
             last_winner = "enemy"
+            persistent_party_drivers: dict[str, LLMSeatDriver] = {}
 
             self._output(
                 f"=== Starting Dungeon: {compiled['name']} ({total_rooms} rooms, Tier {compiled['tier']}) ==="
@@ -927,13 +1134,19 @@ class TabletopSession:
                 self._output(f"\n--- Entering {room['name']} ({r_idx + 1}/{total_rooms}) ---")
                 room_scenario = dungeon_mod.build_room_scenario(compiled, r_idx, party_carryover)
                 room_seed = int(cfg.seed) + r_idx * 1000
+                room_combatants = list(room_scenario.get("combatants") or [])
+                party_agent_run, enemy_agent_run, seat_overrides_run = self._resolve_runtime_drivers(
+                    room_combatants,
+                    persistent_party=persistent_party_drivers,
+                    seed=room_seed,
+                )
                 room_res = run_interactive_session(
                     room_scenario,
                     rules=self.rules,
                     play_as=cfg.play_as,
-                    seat_overrides=cfg.seat_overrides,
-                    party_agent=cfg.party_agent,
-                    enemy_agent=cfg.enemy_agent,
+                    seat_overrides=seat_overrides_run,
+                    party_agent=party_agent_run,
+                    enemy_agent=enemy_agent_run,
                     human_driver=self._new_driver(),
                     output_fn=self._output,
                     seed=room_seed,
@@ -947,6 +1160,7 @@ class TabletopSession:
                 )
                 if room_res.get("status") == "paused":
                     with self._cv:
+                        self._seat_thinking = None
                         self.status = "paused"
                         self.pause_reason = str(room_res.get("reason") or "quit")
                         self._cv.notify_all()
@@ -960,6 +1174,26 @@ class TabletopSession:
                     party_carryover,
                     room_won=room_won,
                 )
+                room_hooks: list[str] = []
+                for act in room_res.get("actions") or []:
+                    if isinstance(act, dict):
+                        room_hooks.extend(str(h) for h in (act.get("narrative_hooks") or []) if str(h).strip())
+                enemy_names = [
+                    str(c.get("name") or "")
+                    for c in (room_res.get("final_state") or {}).get("combatants", {}).values()
+                    if isinstance(c, dict) and c.get("side") == "enemy" and c.get("name")
+                ]
+                room_name_str = str(room.get("name") or f"Room {r_idx + 1}")
+                for pc_id, drv in persistent_party_drivers.items():
+                    drv.memory.record_room_summary(
+                        room_name=room_name_str,
+                        winner=last_winner,
+                        rounds=int(room_res.get("rounds") or 1),
+                        actor_id=pc_id,
+                        party_carryover=party_carryover,
+                        enemy_names=enemy_names,
+                        hooks=room_hooks,
+                    )
                 if not room_won:
                     break
 
@@ -1005,6 +1239,12 @@ class TabletopSession:
                             "per_pc": {},
                         }
                     rests.append(rest_entry)
+                    for pc_id, drv in persistent_party_drivers.items():
+                        drv.memory.record_short_rest(
+                            after_room_name=room_name_str,
+                            rest_record=rest_entry,
+                            actor_id=pc_id,
+                        )
                     with self._cv:
                         self._last_rest_record = copy.deepcopy(rest_entry)
                     if not dungeon_mod._has_conscious_living_pc(party_carryover):
@@ -1051,6 +1291,7 @@ class TabletopSession:
             result["digest"] = dungeon_mod.compute_dungeon_digest(result)
         except KeyboardInterrupt:
             with self._cv:
+                self._seat_thinking = None
                 self.status = "paused"
                 self.pause_reason = "quit"
                 self._cv.notify_all()
@@ -1058,6 +1299,7 @@ class TabletopSession:
         except Exception as exc:
             self._last_exc = exc
             with self._cv:
+                self._seat_thinking = None
                 self.status = "error"
                 self.error = scrub_secrets(str(exc) or type(exc).__name__)
                 self._cv.notify_all()
@@ -1065,6 +1307,7 @@ class TabletopSession:
 
         trace_note = self._write_trace(result)
         with self._cv:
+            self._seat_thinking = None
             self.transcript = result
             self.dungeon_progress = None
             self.status = "finished"
@@ -1236,6 +1479,7 @@ class TabletopSession:
             self.checkpoint_written = False
             self._view = None
             self._menu = []
+            self._clear_seat_activity()
             mark = self._log_seq
             self.status = "running"
             self._thread = threading.Thread(target=self._run, name="srd-web-session", daemon=True)
@@ -1300,8 +1544,11 @@ class TabletopSession:
                 raise ApiError(409, f"A session is already active ({self.status}); finish or quit it first.")
             self.config.builder_mode = False
             self.config.play_as = launch_spec["play_as"]
+            self.config.seat_overrides = None
             self.config.party_agent = launch_spec["party_agent"]
             self.config.enemy_agent = launch_spec["enemy_agent"]
+            self.config.seat_agents = dict(launch_spec.get("seat_agents") or {})
+            self.config.seat_personas = copy.deepcopy(launch_spec.get("seat_personas") or {})
             self.config.seed = int(launch_spec["seed"])
             self.config.allow_short_rest = bool(launch_spec.get("allow_short_rest", True))
             self.config.human_reactions = str(launch_spec.get("human_reactions", "manual"))
@@ -1336,6 +1583,7 @@ class TabletopSession:
             self.checkpoint_written = False
             self._view = None
             self._menu = []
+            self._clear_seat_activity()
             mark = self._log_seq
             build_notice = self._write_build(compiled_spec)
             if build_notice:
@@ -1361,7 +1609,11 @@ class TabletopSession:
                 raise ApiError(409, f"The session is {self.status}; finish or quit before returning to the Builder.")
             if self._last_builder_payload is None:
                 raise ApiError(409, "No custom Builder payload is stored for this session.")
-            draft = normalize_builder_payload(self._last_builder_payload, self.rules)
+            draft = normalize_builder_payload(
+                self._last_builder_payload,
+                self.rules,
+                llm_profiles=self.config.llm_profiles,
+            )
             self.config.builder_mode = True
             self._scenario_name = "Custom Builder"
             self._scenario_id = "builder"
@@ -1382,6 +1634,7 @@ class TabletopSession:
             self._view = None
             self._menu = []
             self._party_entries = {}
+            self._clear_seat_activity()
             mark = self._log_seq
             self.status = "builder"
             return self.snapshot(since=mark), draft
@@ -1391,7 +1644,7 @@ class TabletopSession:
             payload = copy.deepcopy(self._last_builder_payload)
         if payload is None:
             return None
-        return normalize_builder_payload(payload, self.rules)
+        return normalize_builder_payload(payload, self.rules, llm_profiles=self.config.llm_profiles)
 
     def export_build(self) -> tuple[str, dict[str, Any]]:
         """Return `(mode, spec_dict)` for the most recently launched custom build."""
@@ -1490,6 +1743,10 @@ class TabletopSession:
                 "build_written": self.build_written,
                 "checkpoint_written": self.checkpoint_written,
                 "pause_reason": self.pause_reason,
+                "seat_activity": {
+                    "thinking": copy.deepcopy(self._seat_thinking),
+                    "fallbacks": copy.deepcopy(list(self._seat_fallbacks.values())),
+                },
                 "notice": self.notice,
                 "error": self.error,
                 # Gateway mode (#181): the page shows the feedback panel and the run lock from this.
@@ -1820,7 +2077,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, session.party_sheet(cid))
             return
         if method == "GET" and path == "/api/builder/catalog":
-            self._json(200, get_builder_catalog(session.rules))
+            self._json(200, get_builder_catalog(session.rules, llm_profiles=session.config.llm_profiles))
             return
         if method == "GET" and path == "/api/builder/state":
             if query:
@@ -1913,7 +2170,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/builder/launch":
             try:
-                compiled = compile_launch_payload(body, session.rules)
+                compiled = compile_launch_payload(body, session.rules, llm_profiles=session.config.llm_profiles)
             except KeyError as exc:
                 raise ApiError(400, exc.args[0] if exc.args else str(exc)) from None
             except ValueError as exc:
@@ -1923,7 +2180,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/builder/export":
             try:
-                compiled = compile_launch_payload(body, session.rules)
+                compiled = compile_launch_payload(body, session.rules, llm_profiles=session.config.llm_profiles)
             except KeyError as exc:
                 raise ApiError(400, exc.args[0] if exc.args else str(exc)) from None
             except ValueError as exc:
@@ -1943,7 +2200,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/builder/import":
             try:
-                imported = import_builder_json(body, session.rules)
+                imported = import_builder_json(body, session.rules, llm_profiles=session.config.llm_profiles)
             except KeyError as exc:
                 raise ApiError(400, exc.args[0] if exc.args else str(exc)) from None
             except ValueError as exc:
@@ -2070,6 +2327,29 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seat", dest="seats", action="append", default=None, help="Per-seat driver override '<combatant_id>=<driver_spec>' (repeatable).")
     p.add_argument("--party-agent", default="heuristic-tactical", help="AI driver for non-human party seats.")
     p.add_argument("--enemy-agent", default="heuristic-tactical", help="AI driver for non-human enemy seats.")
+    p.add_argument(
+        "--llm-profile",
+        dest="llm_profiles",
+        action="append",
+        default=None,
+        help="Register a server-side live LLM seat profile '<id>=<provider>:<model>[;base=...][;key_env=...][;temp=...][;label=...]' (repeatable).",
+    )
+    p.add_argument(
+        "--allow-local-llm",
+        action="store_true",
+        default=False,
+        help="Allow loopback OpenAI-compatible local LLM seat profiles (e.g. Ollama/vLLM on 127.0.0.1).",
+    )
+    p.add_argument(
+        "--local-llm-base",
+        default=None,
+        help="Loopback base URL for --allow-local-llm (default: http://127.0.0.1:11434/v1).",
+    )
+    p.add_argument(
+        "--local-llm-model",
+        default=None,
+        help="Model name for --allow-local-llm (or omit to auto-discover from <local-llm-base>/models).",
+    )
     p.add_argument("--nl-driver", default=None, help="Optional LLM driver spec for natural-language orders.")
     p.add_argument("--api-base", default=None, help="Optional API base URL for live LLM seat or NL driver.")
     p.add_argument("--api-key-env", default=None, help="Environment variable holding the LLM API key.")
@@ -2141,13 +2421,46 @@ def config_from_args(args: argparse.Namespace) -> TabletopConfig:
             ("--api-key-env", args.api_key_env),
             ("--nl-driver", args.nl_driver),
             ("--save-build", getattr(args, "save_build", None)),
+            ("--local-llm-base", getattr(args, "local_llm_base", None)),
+            ("--local-llm-model", getattr(args, "local_llm_model", None)),
         ):
             if value is not None:
                 raise ValueError(f"{flag} is not allowed with --gateway.")
-        check_gateway_spec(args.party_agent, "--party-agent")
-        check_gateway_spec(args.enemy_agent, "--enemy-agent")
-        for raw in args.seats or []:
-            check_gateway_spec(str(raw).partition("=")[2], "--seat")
+        if bool(getattr(args, "allow_local_llm", False)):
+            raise ValueError("--allow-local-llm is not allowed with --gateway.")
+        llm_profiles = build_llm_profile_registry(
+            profile_specs=getattr(args, "llm_profiles", None),
+            allow_local_llm=False,
+            default_api_base=None,
+            default_api_key_env=None,
+            default_temperature=args.temperature,
+        )
+        for prof in llm_profiles.values():
+            if prof.api_base is not None or prof.api_key_env is not None:
+                raise ValueError(
+                    f"--llm-profile '{prof.id}' endpoints and keys (base=/key_env=) are not allowed with --gateway."
+                )
+            check_gateway_spec(prof.driver_spec, f"--llm-profile {prof.id}")
+        for flag_label, spec_val in (
+            ("--party-agent", args.party_agent),
+            ("--enemy-agent", args.enemy_agent),
+            *(("--seat", str(raw).partition("=")[2]) for raw in args.seats or []),
+        ):
+            if is_llm_profile_id(spec_val):
+                if spec_val not in llm_profiles:
+                    raise ValueError(f"{flag_label} references unknown LLM profile {spec_val!r}.")
+            else:
+                check_gateway_spec(spec_val, flag_label)
+    else:
+        llm_profiles = build_llm_profile_registry(
+            profile_specs=getattr(args, "llm_profiles", None),
+            allow_local_llm=bool(getattr(args, "allow_local_llm", False)),
+            local_llm_base=str(getattr(args, "local_llm_base", None) or "http://127.0.0.1:11434/v1"),
+            local_llm_model=getattr(args, "local_llm_model", None),
+            default_api_base=args.api_base,
+            default_api_key_env=args.api_key_env,
+            default_temperature=args.temperature,
+        )
     if args.max_rounds is not None and args.max_rounds < 1:
         raise ValueError("--max-rounds must be >= 1.")
     if args.max_actions_per_turn < 1:
@@ -2204,6 +2517,7 @@ def config_from_args(args: argparse.Namespace) -> TabletopConfig:
         gateway=gateway,
         public_origin=public_origin,
         trace_dir=Path(trace_dir_raw).expanduser() if trace_dir_raw is not None else None,
+        llm_profiles=llm_profiles,
     )
 
 

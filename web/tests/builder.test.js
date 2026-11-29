@@ -7,6 +7,7 @@ import {
   DEFAULT_MAX_ROUNDS,
   MAX_IMPORT_BYTES,
   MAX_MAX_ROUNDS,
+  MAX_PERSONA_NOTE_CHARS,
   MIN_MAX_ROUNDS,
   POINT_BUY_BUDGET,
   REACTION_POLICIES,
@@ -18,6 +19,7 @@ import {
   addPcWeapon,
   adjustPointBuyScore,
   adjustRoomMonster,
+  allowedDriverIds,
   applyPcBackground,
   applyPcBackgroundAsi,
   applyPcFightingStyle,
@@ -26,8 +28,12 @@ import {
   assignStandardArrayScore,
   buildLaunchPayload,
   builderStateFromDraft,
+  catalogLlmProfiles,
+  catalogPersonas,
   computeLocalBudget,
   createBuilderState,
+  driverChoices,
+  driverLabel,
   effectiveRoomMaxRounds,
   exportFilename,
   isClassProficientWithArmor,
@@ -36,6 +42,7 @@ import {
   isValidMaxRounds,
   monsterQueryString,
   pcClassOptions,
+  personaLabel,
   pointBuyBudgetLabel,
   pointBuySpent,
   removePartyMember,
@@ -43,6 +50,8 @@ import {
   roomCombatantCount,
   setBuilderMode,
   setDefaultMaxRounds,
+  setPcAgent,
+  setPcPersona,
   setPcAbilityMethod,
   setRoomMaxRounds,
   togglePcMastery,
@@ -630,6 +639,71 @@ test("PC drawer ability score display distinguishes base vs final, labels point 
   assert.match(css, /\.bld-ab-step\{[^}]*flex-wrap:nowrap/);
   assert.match(css, /\.bld-armor-row\{[^}]*flex-wrap:wrap/);
   assert.match(css, /\.bld-field \.bld-select[^{]*\{[^}]*width:100%/);
+});
+
+test("builder live LLM seat profiles, per-PC agent/persona/note validation, and draft hydration (#180)", () => {
+  const cat = sampleCatalog();
+  cat.character_options = {
+    drivers: ["greedy", "heuristic-tactical", "random"],
+    llm_profiles: [
+      { id: "llm:rtx3060", label: "Local RTX 3060 (Qwen 2.5 7B)", provider: "openai-compat", model: "qwen2.5:7b", locality: "local" },
+      { id: "bad-profile-no-prefix", label: "Ignored", provider: "openai", model: "gpt-4o", locality: "cloud" },
+    ],
+    personas: [
+      { id: "", label: "Default (tactical)", summary: "Concise." },
+      { id: "stoic-vanguard", label: "Stoic Vanguard", summary: "Protector." },
+      { id: "arcane-scholar", label: "Arcane Scholar", summary: "Formal." },
+    ],
+  };
+
+  assert.equal(catalogLlmProfiles(cat).length, 1);
+  assert.equal(catalogLlmProfiles(cat)[0].id, "llm:rtx3060");
+  assert.equal(catalogPersonas(cat).length, 3);
+  assert.deepEqual(allowedDriverIds(cat), ["heuristic-tactical", "greedy", "random", "llm:rtx3060"]);
+  assert.equal(driverLabel("llm:rtx3060", cat), "Local RTX 3060 (Qwen 2.5 7B)");
+  assert.equal(personaLabel("arcane-scholar", cat), "Arcane Scholar");
+  assert.ok(driverChoices(cat).some((c) => c.id === "llm:rtx3060" && c.kind === "llm" && c.locality === "local"));
+
+  let st = createBuilderState(cat);
+  st = adjustRoomMonster(st, { slug: "goblin-warrior", name: "Goblin Warrior", cr: 0.25, xp: 50, coverage: "full" }, 1).state;
+
+  // Defaults omit agent/persona/persona_note from emitted party entries.
+  const defaultBuilt = buildLaunchPayload(st);
+  assert.equal(defaultBuilt.ok, true);
+  assert.equal("agent" in defaultBuilt.payload.party[0], false);
+  assert.equal("persona" in defaultBuilt.payload.party[0], false);
+
+  // Assign per-PC LLM profile, persona, and voice note on PC 2.
+  const agRes = setPcAgent(st, 1, "llm:rtx3060");
+  assert.equal(agRes.ok, true);
+  st = agRes.state;
+  const perRes = setPcPersona(st, 1, "arcane-scholar", "Calls out AoE lines.");
+  assert.equal(perRes.ok, true);
+  st = perRes.state;
+
+  // Reject unregistered profile IDs and oversize voice notes.
+  assert.equal(setPcAgent(st, 1, "llm:unknown").ok, false);
+  assert.equal(setPcAgent(st, 1, "openai:gpt-4o").ok, false);
+  assert.equal(setPcPersona(st, 1, "bogus-persona").ok, false);
+  assert.equal(setPcPersona(st, 1, "arcane-scholar", "x".repeat(MAX_PERSONA_NOTE_CHARS + 1)).ok, false);
+
+  const built = buildLaunchPayload(st);
+  assert.equal(built.ok, true);
+  assert.equal(built.payload.party[1].agent, "llm:rtx3060");
+  assert.equal(built.payload.party[1].persona, "arcane-scholar");
+  assert.equal(built.payload.party[1].persona_note, "Calls out AoE lines.");
+
+  // Draft hydration preserves registered LLM profiles & personas, and safely clamps when catalog lacks the profile.
+  const hyd = builderStateFromDraft(built.payload, cat);
+  assert.equal(hyd.ok, true);
+  assert.equal(hyd.state.party[1].agent, "llm:rtx3060");
+  assert.equal(hyd.state.party[1].persona, "arcane-scholar");
+  assert.equal(hyd.state.party[1].persona_note, "Calls out AoE lines.");
+
+  const offlineCat = sampleCatalog();
+  const hydOffline = builderStateFromDraft(built.payload, offlineCat);
+  assert.equal(hydOffline.ok, true);
+  assert.equal(hydOffline.state.party[1].agent, "inherit");
 });
 
 test("builder modules obey strict ADR 0001 CSP and stay off the Pages allowlist", () => {
