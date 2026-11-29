@@ -151,7 +151,7 @@ class ExplorationTurnTests(_Base):
 
     def test_dm_hook_emit_records_without_changing_game_state(self):
         s = self.new()
-        emit = {"hook": "arc_stage_changed", "scope": "dm", "payload": {"arc_id": "lamplighter-arc", "from_stage": "setup", "to_stage": "complication", "reason": "door opened"}}
+        emit = {"hook": "arc_stage_changed", "scope": "dm", "payload": {"arc_id": "lamplighter-arc", "from_stage": "setup", "to_stage": "complication", "reason": "door-opened"}}
         res = ex.emit_dm_hook(s, emit)
         self.assertEqual(res["status"], "ok")
         s2 = res["state"]
@@ -548,6 +548,95 @@ class FixRound1Tests(_Base):
                     self.assertTrue(all(o["state"] == "barred" for o in known), p["id"])
                     self.assertNotIn('"locked"', blob)
         self.assertTrue(found)
+
+
+class DMHookBoundaryTests(_Base):
+    """CTO round 2 MF1: DM hook payloads are typed facts only; no text rides along."""
+
+    def _good_arc(self):
+        return {"hook": "arc_stage_changed", "scope": "party", "payload": {"arc_id": "lamplighter-arc", "from_stage": "setup", "to_stage": "complication", "reason": "door-opened"}}
+
+    def _texts(self):
+        mod = self.module
+        out = [mod["hook"]] + [x["text"] for x in mod["secrets"]] + [x["text"] for x in mod["resolutions"] if x.get("text")]
+        out += [x["story"] for k in ("rooms", "cast", "items") for x in mod[k] if x.get("story")]
+        out += [t for o in mod["objects"] for t in (o.get("story") or {}).values()]
+        return out
+
+    def _assert_no_text(self, state):
+        blobs = [json.dumps(ex.player_view(state, p["id"])) for p in state["party"]] + [json.dumps(ex.table_view(state))]
+        for t in self._texts():
+            for b in blobs:
+                self.assertNotIn(t, b)
+
+    def test_cto_repro_is_refused(self):
+        s = self.new()
+        secret = next(x["text"] for x in self.module["secrets"] if x["id"] == "wren-confession")
+        emit = self._good_arc()
+        emit["payload"] = {**emit["payload"], "from_stage": 3, "leak": secret}
+        before = _dump(s)
+        res = ex.emit_dm_hook(s, emit)
+        self.assertEqual(res["status"], "invalid_intent")
+        self.assertEqual(res["error"], ex.DM_HOOK_REFUSED)
+        self.assertTrue(res["dm_error"])
+        self.assertEqual(_dump(res["state"]), before)
+        self.assertNotIn(secret, json.dumps(ex.player_view(res["state"], "bram")))
+        self.assertEqual(ex.player_view(res["state"], "bram")["known_secrets"], [])
+        self.assertEqual(ex.emit_dm_hook(s, self._good_arc())["status"], "ok")
+        for bad in (
+            {"arc_id": "other-arc"},
+            {"to_stage": "nowhere"},
+            {"from_stage": "nowhere"},
+            {"reason": "Wren lit the false lamps"},
+            {"reason": "x" * 65},
+        ):
+            e = self._good_arc()
+            e["payload"].update(bad)
+            self.assertEqual(ex.emit_dm_hook(s, e)["status"], "invalid_intent", bad)
+        e = self._good_arc()
+        del e["payload"]["from_stage"]
+        self.assertEqual(ex.emit_dm_hook(s, e)["status"], "ok")
+        cp = ex.choice_prompt_emit(self.module, "wren-fate")
+        for bad in ({"prompt": cp["payload"]["prompt"] + " " + secret}, {"note": "x"}, {"for_actor_ids": [secret]}):
+            e = copy.deepcopy(cp)
+            e["payload"].update(bad)
+            self.assertEqual(ex.emit_dm_hook(s, e)["status"], "invalid_intent", bad)
+
+    def test_fuzz_party_and_viewer_payloads(self):
+        rng = random.Random(2282)
+        s = self.new()
+        texts = self._texts()
+        junk = [None, 3, 2.5, True, [], {}, "slug", "setup", "Setup", "x" * 5000, ["a", 1], {"k": "v"}]
+        for i in range(500):
+            hook = rng.choice(["arc_stage_changed", "choice_prompt"])
+            base = copy.deepcopy(self._good_arc() if hook == "arc_stage_changed" else ex.choice_prompt_emit(self.module, "wren-fate"))
+            base["scope"] = rng.choice(["party", "viewer", "dm", "everyone"])
+            if base["scope"] == "viewer":
+                base["viewer_ids"] = rng.choice([["bram"], ["talia", "aldric"], ["ghost"], "bram"])
+            pl = base["payload"]
+            for _ in range(rng.randint(0, 3)):
+                op = rng.random()
+                key = rng.choice(list(pl) + ["leak", "note", "text", "story"])
+                t = rng.choice(texts)
+                if op < 0.35:
+                    pl[key] = rng.choice(junk)
+                elif op < 0.7:
+                    cut = rng.randint(0, max(0, len(t) - 12))
+                    val = rng.choice([t, t.upper(), t[cut : cut + 12], "fyi: " + t[cut : cut + 20]])
+                    pl[key] = val if rng.random() < 0.7 else [val]
+                else:
+                    pl.pop(key, None)
+            res = ex.emit_dm_hook(s, base)
+            self.assertIn(res["status"], ("ok", "invalid_intent"))
+            if res["status"] == "invalid_intent":
+                self.assertEqual(_dump(res["state"]), _dump(s))
+                self.assertEqual(res["error"], ex.DM_HOOK_REFUSED)
+                self.assertFalse(str(res.get("dm_error")).startswith("engine_error"), (base, res.get("dm_error")))
+            else:
+                self._assert_no_text(res["state"])
+                if hook == "arc_stage_changed" and rng.random() < 0.5:
+                    s = res["state"]  # keep some accepted hooks in the history
+        self._assert_no_text(s)
 
 
 class AIPlayerTests(_Base):
