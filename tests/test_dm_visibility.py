@@ -9,7 +9,7 @@ import random
 import time
 import unittest
 
-from srd2024.dm.contracts import tile_id
+from srd2024.dm.contracts import TOKEN_NUMERIC_FIELDS, parse_tile_id, tile_id
 from srd2024.dm.module import engine_terrain, load_fixture
 from srd2024.dm.visibility import TABLE_VIEWER, VisibilityService, hp_band, ray_clear
 from srd2024.engine.combat import distance_ft, has_line_of_sight
@@ -327,6 +327,39 @@ class TestLeaks(unittest.TestCase):
         self.assertIn("goblin-a", dm)
         self.assertIn("secret-panel-zz", dm)
 
+    def test_hidden_door_flags_stay_false_across_toggle(self):
+        m = copy.deepcopy(load_fixture())
+        m["objects"][0]["hidden"] = True  # door-guard at 25,30
+        svc = VisibilityService(m, ["pc-a"])
+        svc.update(event_id=1, turn=1, tokens=[pc("pc-a", 15, 30)], object_states={})
+        self.assertTrue(svc.can_see("pc-a", {"x": 25, "y": 30}))
+        for i, st in enumerate(["open", "closed", "open", "closed"], 2):
+            d = svc.update(event_id=i, turn=i, tokens=[pc("pc-a", 15, 30)], object_states={"door-guard": st})
+            for dl in d.values():
+                self.assertNotIn("25,30", [t["id"] for t in dl["tiles_changed"]])
+                self.assertNotIn("door-guard", json.dumps(dl))
+            for v in ("pc-a", TABLE_VIEWER):
+                tile = next(t for t in svc.snapshot(v)["tiles"] if t["id"] == "25,30")
+                self.assertEqual((tile["terrain"], tile["blocks_sight"], tile["blocks_move"]), ("floor", False, False))
+
+    def test_revealed_unseen_door_reads_absent_until_seen(self):
+        svc = VisibilityService(load_fixture(), ["pc-a"])
+        svc.update(event_id=1, turn=1, tokens=[pc("pc-a", 40, 10)], object_states={})
+        self.assertFalse(svc.can_see("pc-a", {"x": 10, "y": 20}))
+        d = svc.reveal(["pc-a"], ["10,20", "10,25"], event_id=2)
+        self.assertEqual(svc.tile_state("pc-a", "10,20"), "remembered")
+        self.assertNotIn("vault-door", json.dumps(d))
+        tile = next(t for t in svc.snapshot("pc-a")["tiles"] if t["id"] == "10,20")
+        self.assertEqual((tile["terrain"], tile["blocks_sight"], tile["blocks_move"]), ("floor", False, False))
+        for i, st in enumerate(["locked", "open", "barred"], 3):
+            d = svc.update(event_id=i, turn=i, tokens=[pc("pc-a", 40, 10)], object_states={"vault-door": st})
+            self.assertNotIn("10,20", json.dumps(d))
+        self.assertNotIn("vault-door", json.dumps(svc.snapshot("pc-a")))
+        # Seen for real: the normal refresh applies.
+        d = svc.update(event_id=9, turn=9, tokens=[pc("pc-a", 15, 30)], object_states={})["pc-a"]
+        self.assertEqual([(t["id"], t["terrain"], t["blocks_sight"]) for t in d["tiles_changed"] if t["id"] == "10,20"], [("10,20", "door", True)])
+        self.assertIn("vault-door", [o["id"] for o in d["objects_appeared"]])
+
     def test_tiles_changed_only_known_tiles_no_hidden_object(self):
         m = copy.deepcopy(load_fixture())
         m["objects"].append({
@@ -342,14 +375,29 @@ class TestLeaks(unittest.TestCase):
             states = {"door-guard": rng.choice(["open", "closed"]), "vault-door": rng.choice(["barred", "open"]), "secret-gate-zz": rng.choice(["up", "down"])}
             toks = [pc("pc-a", rng.choice([15, 20]), 30), pc("pc-b", rng.choice([10, 40, 50]), rng.choice([10, 30])), *GOBLINS]
             d = svc.update(event_id=i, turn=i, tokens=toks, object_states=states)
+            if rng.random() < 0.3:
+                rd = svc.reveal([rng.choice(["pc-a", "pc-b"])], ["40,35", "10,20", "25,30", "10,10"], event_id=i)
+                d = {**d, **{f"reveal-{k}": v for k, v in rd.items()}}
             blob = json.dumps(d)
             self.assertNotIn("secret-gate-zz", blob)
             self.assertNotIn("ZZ-GATE", blob)
-            for v, dl in d.items():
+            for v in ["pc-a", "pc-b", TABLE_VIEWER]:
+                snap = svc.snapshot(v)
+                self.assertNotIn("secret-gate-zz", json.dumps(snap))
+                known_objs = {o["id"] for o in snap["objects"]}
+                for t in snap["tiles"]:
+                    if t["id"] == "40,35":
+                        self.assertEqual((t["terrain"], t["blocks_sight"], t["blocks_move"]), ("floor", False, False))
+                    if t["id"] == "10,20" and "vault-door" not in known_objs:
+                        self.assertEqual((t["terrain"], t["blocks_sight"]), ("floor", False))
+                    if t["id"] == "25,30" and "door-guard" not in known_objs:
+                        self.assertEqual((t["terrain"], t["blocks_sight"]), ("floor", False))
+            for key, dl in d.items():
+                v = key.removeprefix("reveal-")
                 for t in dl["tiles_changed"]:
                     self.assertTrue(t["id"] in before[v] or t["id"] in {n["id"] for n in dl["newly_visible"]}, (v, t["id"]))
                     self.assertEqual(set(t), {"id", "pos", "terrain", "blocks_sight", "blocks_move", "cover", "light", "room_id"})
-                    self.assertNotEqual((t["id"], t["terrain"]), ("40,35", "door"))  # hidden door reads as floor
+                    self.assertNotEqual(t["id"], "40,35")  # the hidden door's cell never changes for a player
                     changed += 1
         self.assertGreater(changed, 0)
 
@@ -362,6 +410,69 @@ class TestLeaks(unittest.TestCase):
         snap = svc.snapshot("pc-a")
         self.assertNotIn("door-guard", json.dumps(snap))
         self.assertEqual(next(t for t in snap["tiles"] if t["id"] == "25,30")["terrain"], "floor")
+
+
+def _payloads_from_walk(seed):
+    m = load_fixture()
+    svc = VisibilityService(m, PARTY)
+    rng = random.Random(seed)
+    free = [(x, y) for x in range(0, 70, 5) for y in range(0, 50, 5) if [x, y] not in m["map"]["walls"]]
+    out = []
+    for i in range(1, 40):
+        toks = [pc(p, *rng.choice(free), hp=rng.randrange(0, 11)) for p in PARTY]
+        toks += [foe(f, *rng.choice(free), hp=rng.randrange(0, 8)) for f in ("goblin-a", "goblin-b", "goblin-c", "goblin-d")]
+        toks.append({**foe("wren", *rng.choice(free), side="neutral"), "temp_hp": 3, "ac": 12})
+        if rng.random() < 0.3:
+            toks = toks[: rng.randrange(len(toks))]
+        states = {"door-guard": rng.choice(["open", "closed"]), "vault-door": rng.choice(["barred", "open"])}
+        out.append(("delta", svc.update(event_id=i, turn=i, tokens=toks, object_states=states)))
+        if i % 5 == 0:
+            out.append(("delta", svc.reveal([rng.choice(PARTY)], [f"{x},{y}" for x, y in rng.sample(free, 6)], event_id=i)))
+        for v in [*PARTY, TABLE_VIEWER]:
+            out.append(("snap", svc.snapshot(v)))
+    return out
+
+
+class TestContractShapes(unittest.TestCase):
+    def test_no_numeric_fields_on_non_party_tokens(self):
+        seen_enemy = seen_party = 0
+        for kind, p in _payloads_from_walk(21):
+            blob = json.loads(json.dumps(p))
+            views = [blob] if kind == "snap" else list(blob.values())
+            for view in views:
+                for key in ("tokens", "tokens_appeared", "tokens_moved"):
+                    for t in view.get(key, []):
+                        self.assertIn(t["hp_band"], ("unhurt", "hurt", "bloodied", "down"))
+                        if t["side"] == "party":
+                            seen_party += 1
+                            self.assertIsInstance(t["hp"], int)
+                            self.assertIsInstance(t["hp_max"], int)
+                        else:
+                            seen_enemy += 1
+                            for f in TOKEN_NUMERIC_FIELDS:
+                                self.assertNotIn(f, t, (t["id"], f))
+        self.assertGreater(seen_enemy, 0)
+        self.assertGreater(seen_party, 0)
+
+    def test_delta_ordering(self):
+        def row_major(ids):
+            keys = [(parse_tile_id(i)["y"], parse_tile_id(i)["x"]) for i in ids]
+            return keys == sorted(keys)
+
+        checked = 0
+        for kind, p in _payloads_from_walk(22):
+            if kind != "delta":
+                continue
+            for d in p.values():
+                checked += 1
+                self.assertTrue(row_major([t["id"] for t in d["newly_visible"]]))
+                self.assertTrue(row_major(d["newly_remembered"]))
+                self.assertTrue(row_major([t["id"] for t in d["tiles_changed"]]))
+                for key in ("tokens_appeared", "tokens_moved", "objects_appeared", "objects_changed"):
+                    ids = [x["id"] for x in d[key]]
+                    self.assertEqual(ids, sorted(ids), key)
+                self.assertEqual(d["tokens_disappeared"], sorted(d["tokens_disappeared"]))
+        self.assertGreater(checked, 20)
 
 
 class TestPersistence(unittest.TestCase):
