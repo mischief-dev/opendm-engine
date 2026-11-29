@@ -551,6 +551,37 @@ class TestKillSwitchAndAudit(GatewayCase):
         self.assertEqual(mode, 0o600)
 
 
+class TestSchemaMigration(unittest.TestCase):
+    def test_a_pre_cached_tokens_database_is_migrated_and_ledgers_calls(self) -> None:
+        """#195 MF2: an existing gateway DB from before calls.cached_tokens gets the column, so record_call works."""
+        from srd2024.gateway.store import Store
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "gateway.sqlite3"
+            con = sqlite3.connect(db)
+            con.executescript("""
+                CREATE TABLE testers (id TEXT PRIMARY KEY, handle TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL,
+                    revoked_at INTEGER);
+                CREATE TABLE calls (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, tester_id TEXT NOT NULL,
+                    ts INTEGER NOT NULL, prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL,
+                    cost_usd REAL NOT NULL, status INTEGER NOT NULL);
+                INSERT INTO calls(run_id, tester_id, ts, prompt_tokens, completion_tokens, cost_usd, status)
+                    VALUES ('r_old', 't_old', 1, 10, 5, 0.01, 200);
+            """)
+            con.commit()
+            con.close()
+            st = Store(db)
+            cols = {r[1] for r in st.q("PRAGMA table_info(calls)")}
+            self.assertIn("cached_tokens", cols)
+            tid = st.create_tester("m", start_tokens=1, token_ttl_days=1)
+            run_id, _ = st.create_run(tid, "encounter", 60, "k")
+            st.record_call(run_id, tid, 100, 20, 0.5, 200, cached_tokens=40)
+            rows = st.q("SELECT run_id, cached_tokens FROM calls ORDER BY id")
+            self.assertEqual([(r["run_id"], r["cached_tokens"]) for r in rows], [("r_old", 0), (run_id, 40)])
+            st.close()
+            Store(db).close()  # idempotent on a second open
+
+
 class TestConfig(unittest.TestCase):
     def test_example_config_loads_and_holds_no_secret(self) -> None:
         from srd2024.gateway.config import load_config
