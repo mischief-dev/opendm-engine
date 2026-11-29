@@ -195,6 +195,19 @@ class TestRootSide(Base):
         h.owners[str(self.tmp / "py")] = (0, 0, stat.S_IFDIR | 0o777)  # a writable dir above the interpreter
         self.expect("E_CODE_PERMS", L.check_code_perms, h, self.app, binaries=[interp])
 
+    def test_a_symlink_under_app_is_refused_even_a_directory_one(self) -> None:
+        """#203 r2 MF2(a): os.walk never descends a symlinked directory, so it must be refused, not skipped."""
+        h = FakeHost(self.tmp)
+        b = [self.app / "bin" / "srd-gateway"]
+        outside = self.tmp / "elsewhere"
+        outside.mkdir()
+        (self.app / "lib").symlink_to(outside, target_is_directory=True)
+        err = self.expect("E_CODE_PERMS", L.check_code_perms, h, self.app, binaries=b)
+        self.assertIn("symlink", err.message)
+        (self.app / "lib").unlink()
+        (self.app / "f.py").symlink_to(outside / "x.py")
+        self.expect("E_CODE_PERMS", L.check_code_perms, h, self.app, binaries=b)
+
     def _config(self, **over: Any) -> Path:
         cfg = {"data_dir": str(L.DATA), "client_ip_header": None,
                "provider": {"auth": "none", "api": "gemini", "model": "gemini-4-neon"}}
@@ -327,22 +340,37 @@ class TestInnerChecks(Base):
         self.assertNotIn("E_FOREIGN_NS", L.inner_checks(h, scan_paths=(self.app,)))
 
 
+TOOLS = {"python": Path("/usr/bin/python3.13"), "setpriv": Path("/usr/bin/setpriv")}
+
+
 class TestOrchestration(Base):
     def _host_for_ns(self, inner_out: tuple[int, str]) -> FakeHost:
-        h = FakeHost(self.tmp, cmd_results={"setpriv": inner_out})
+        h = FakeHost(self.tmp, cmd_results={"/usr/bin/setpriv": inner_out})
         return h
 
-    def _patch_checks(self):
-        return mock.patch.multiple(L, check_manifest=lambda h: None, check_code_perms=lambda h: None,
-                                   check_config=lambda h: None, check_data_dir=lambda h: None,
-                                   check_user=lambda h: None, check_egress_policy=lambda h: None)
+    def setUp(self) -> None:
+        super().setUp()
+        import signal
+
+        saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+        self.addCleanup(lambda: [signal.signal(k, v) for k, v in saved.items()])
+        p = mock.patch.object(L, "resolve_tools", return_value=TOOLS)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _patch_checks(self, **over: Any):
+        kw = dict(check_manifest=lambda h: None, check_code_perms=lambda h, **k: None,
+                  check_config=lambda h: None, check_data_dir=lambda h: None,
+                  check_user=lambda h: None, check_egress_policy=lambda h: None)
+        kw.update(over)
+        return mock.patch.multiple(L, **kw)
 
     def test_self_test_mode_drops_with_setpriv_and_starts_nothing(self) -> None:
         h = self._host_for_ns((0, json.dumps({"failed": []})))
-        with self._patch_checks(), mock.patch.object(L.os, "execvpe") as ex, redirect_stdout(io.StringIO()) as out:
+        with self._patch_checks(), mock.patch.object(L.os, "execve") as ex, redirect_stdout(io.StringIO()) as out:
             self.assertEqual(L.in_namespace(h, "self-test", None), 0)
         ex.assert_not_called()
-        drop = next(c for c in h.cmds if c[0] == "setpriv")
+        drop = next(c for c in h.cmds if c[0] == "/usr/bin/setpriv")
         for flag in ("--reuid=10001", "--regid=10001", "--clear-groups", "--no-new-privs", "--inh-caps=-all",
                      "--bounding-set=-all"):
             self.assertIn(flag, drop)
@@ -356,8 +384,67 @@ class TestOrchestration(Base):
             L.in_namespace(h, "serve", None)
         ex.assert_not_called()
         argv = init.call_args.args[0]
-        self.assertEqual(argv[:len(L.SETPRIV_DROP)], L.SETPRIV_DROP)
+        self.assertEqual(argv[:len(L.drop_prefix(TOOLS))], L.drop_prefix(TOOLS))
+        self.assertEqual(argv[0], "/usr/bin/setpriv", "the exact checked path, never a bare name")
+        self.assertEqual(argv[len(L.drop_prefix(TOOLS))], "/usr/bin/python3.13")
         self.assertEqual(argv[-6:], ["--config", str(L.CONFIG), "serve", "--bind", "0.0.0.0", "--port", "8080"][-6:])
+
+    def test_a_stop_during_the_checks_aborts_and_no_gateway_starts(self) -> None:
+        """#203 r2 MF1: the handlers are in before the checks; a SIGTERM mid-checks means nothing starts."""
+        import signal
+
+        def config_check_with_a_stop(h: Any) -> None:
+            os.kill(os.getpid(), signal.SIGTERM)  # the service is stopped while PID 1 is still checking
+
+        h = self._host_for_ns((0, json.dumps({"failed": []})))
+        with self._patch_checks(check_config=config_check_with_a_stop), \
+                mock.patch.object(L, "run_as_init") as init, mock.patch.object(L.os, "execve") as ex:
+            err = self.expect("E_STOPPED", L.in_namespace, h, "serve", None)
+        init.assert_not_called()
+        ex.assert_not_called()
+        self.assertIn("not started", err.message)
+        rc = None
+        with self._patch_checks(check_config=config_check_with_a_stop), mock.patch.object(L, "run_as_init"), \
+                redirect_stderr(io.StringIO()) as e:
+            rc = L.main(["--in-ns"], h)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("E_STOPPED", e.getvalue())
+
+    def test_a_stop_racing_popen_is_forwarded_right_after_it(self) -> None:
+        import signal
+
+        sent: list[int] = []
+        stop = L.StopState()
+        child = SimpleNamespace(pid=50, send_signal=lambda sig: sent.append(sig))
+
+        def popen(argv: list[str], env: dict[str, str]) -> Any:
+            stop.handler(signal.SIGTERM, None)  # arrives while the child is being spawned
+            return child
+
+        rc = L.run_as_init(["/usr/bin/setpriv", "x"], stop, popen=popen, waitpid=lambda p, f: (50, 0))
+        self.assertEqual(rc, 0)
+        self.assertEqual(sent, [signal.SIGINT])
+
+    def test_the_checked_paths_are_the_execd_paths(self) -> None:
+        """#203 r2 MF2(b): setpriv and the interpreter are resolved once, checked, and exec'd by that exact path."""
+        seen: dict[str, Any] = {}
+        h = self._host_for_ns((0, json.dumps({"failed": []})))
+        with self._patch_checks(check_code_perms=lambda h, **k: seen.update(k)), \
+                mock.patch.object(L, "run_as_init") as init:
+            L.in_namespace(h, "serve", None)
+        self.assertEqual(set(map(str, seen["binaries"])) & {"/usr/bin/setpriv", "/usr/bin/python3.13"},
+                         {"/usr/bin/setpriv", "/usr/bin/python3.13"})
+        argv = init.call_args.args[0]
+        self.assertEqual(argv[0], "/usr/bin/setpriv")
+        self.assertIn("/usr/bin/python3.13", argv)
+        self.assertTrue(all(c[0].startswith("/") for c in h.cmds if "setpriv" in c[0]))
+
+    def test_resolve_tools_returns_absolute_real_paths(self) -> None:
+        mock.patch.stopall()
+        tools = L.resolve_tools()
+        for k in ("python", "setpriv"):
+            self.assertTrue(tools[k].is_absolute(), k)
+            self.assertEqual(str(tools[k]), os.path.realpath(tools[k]))
 
     def test_the_namespace_is_mount_and_pid_with_its_own_proc(self) -> None:
         """#203 MF1: a new PID namespace (and /proc) so no outside process is visible or reachable."""
@@ -396,17 +483,18 @@ class TestOrchestration(Base):
                           ((1, "Traceback ..."), "E_DROP_FAILED"),
                           ((127, ""), "E_DROP_FAILED"),
                           ((0, "null"), "E_DROP_FAILED")):
-            with self.subTest(out=out), self._patch_checks(), mock.patch.object(L.os, "execvpe") as ex:
+            with self.subTest(out=out), self._patch_checks(), mock.patch.object(L, "run_as_init") as init:
                 self.expect(code, L.in_namespace, self._host_for_ns(out), "serve", None)
-                ex.assert_not_called()
+                init.assert_not_called()
 
     def test_cli_mode_passes_args_and_skips_egress(self) -> None:
         h = self._host_for_ns((0, json.dumps({"failed": []})))
         with self._patch_checks(), mock.patch.object(L, "check_egress_policy") as eg, \
-                mock.patch.object(L.os, "execvpe") as ex:
+                mock.patch.object(L.os, "execve") as ex:
             L.in_namespace(h, "cli", ["kill", "on"])
         eg.assert_not_called()
-        self.assertIn("--no-egress", next(c for c in h.cmds if c[0] == "setpriv"))
+        self.assertIn("--no-egress", next(c for c in h.cmds if c[0] == "/usr/bin/setpriv"))
+        self.assertEqual(ex.call_args.args[0], "/usr/bin/setpriv")
         self.assertEqual(ex.call_args.args[1][-2:], ["kill", "on"])
 
     def test_main_refuses_non_root_with_exit_78(self) -> None:

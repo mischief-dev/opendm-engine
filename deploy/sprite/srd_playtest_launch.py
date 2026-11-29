@@ -79,8 +79,8 @@ SUDO_GROUPS = frozenset({"sudo", "admin", "wheel", "root"})
 KEY_ENV_RE = re.compile(r"(KEY|TOKEN|SECRET|PASSW|CREDENTIAL|GEMINI|GOOGLE)", re.I)
 GOOGLE_KEY_RE = re.compile(rb"AIza[0-9A-Za-z_-]{35}")
 MAX_SCAN_BYTES = 64 * 1024 * 1024
-SETPRIV_DROP = ["setpriv", f"--reuid={UID}", f"--regid={GID}", "--clear-groups", "--no-new-privs",
-                "--inh-caps=-all", "--bounding-set=-all", "--"]
+SETPRIV_FLAGS = [f"--reuid={UID}", f"--regid={GID}", "--clear-groups", "--no-new-privs", "--inh-caps=-all",
+                 "--bounding-set=-all", "--"]
 MIN_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "HOME": str(HOME)}
 
 
@@ -174,6 +174,11 @@ class Host:
                 return True
         except OSError:
             return False
+
+    def walk_all(self, path: Path):  # every entry under `path`, files AND directories, symlinks included, not followed
+        for dirpath, dirs, files in os.walk(path, followlinks=False):
+            for name in dirs + files:
+                yield Path(dirpath) / name
 
     def walk_dirs(self, path: Path):  # every directory under `path` (not following symlinks)
         for dirpath, _dirs, _files in os.walk(path, followlinks=False):
@@ -272,26 +277,37 @@ def check_manifest(h: Host, app: Path = APP, manifest: Path = MANIFEST) -> None:
             raise LaunchError("E_CODE_TAMPERED", f"{rel} doesn't match its pinned hash")
 
 
-def exec_binaries() -> list[Path]:
-    """Everything the launcher execs as srdgw: the interpreter (resolved), setpriv and the gateway entry point."""
-    out = [Path(os.path.realpath(sys.executable)), APP / "bin" / "srd-gateway"]
-    sp = shutil.which("setpriv")
-    if sp:
-        out.append(Path(os.path.realpath(sp)))
-    return out
+def resolve_tools() -> dict[str, Path]:
+    """#203 r2 MF2(b): the EXACT absolute paths the launcher execs: resolved once, checked by check_code_perms, and
+    exec'd as-is (never a bare name through PATH)."""
+    sp = shutil.which("setpriv", path=MIN_ENV["PATH"])
+    if not sp:
+        raise LaunchError("E_DROP_FAILED", "setpriv (util-linux) isn't installed")
+    return {"python": Path(os.path.realpath(sys.executable)), "setpriv": Path(os.path.realpath(sp))}
+
+
+def drop_prefix(tools: dict[str, Path]) -> list[str]:
+    return [str(tools["setpriv"]), *SETPRIV_FLAGS]
+
+
+def exec_binaries(tools: dict[str, Path]) -> list[Path]:
+    """Everything the launcher execs as srdgw: the interpreter, setpriv and the gateway entry point."""
+    return [tools["python"], tools["setpriv"], APP / "bin" / "srd-gateway"]
 
 
 def ancestors(path: Path) -> list[Path]:
     return list(reversed(path.parents))  # "/", ..., the parent directory
 
 
-def check_code_perms(h: Host, app: Path = APP, binaries: list[Path] | None = None) -> None:
+def check_code_perms(h: Host, app: Path = APP, binaries: list[Path] | None = None) -> None:  # noqa: C901
     """#203 MF3: every directory under APP, every file in it, every exec'd binary and EVERY directory from / down to
     each of them must be root-owned and not group/other writable (a writable ancestor could swap the code)."""
     paths: list[Path] = []
-    for b in (binaries if binaries is not None else exec_binaries()):
+    for b in (binaries if binaries is not None else exec_binaries(resolve_tools())):
         paths += ancestors(b) + [b]
-    paths += ancestors(app) + list(h.walk_dirs(app)) + list(h.walk(app))
+    # walk_all sees symlinked directories too (os.walk lists them under dirnames and never descends): any symlink
+    # under APP is refused below (#203 r2 MF2(a)).
+    paths += ancestors(app) + [app] + list(h.walk_all(app))
     seen: set[str] = set()
     for p in paths:
         if str(p) in seen:
@@ -490,24 +506,57 @@ INNER_HINTS = {
 # ---------------------------------------------------------------------------------------------------------------
 
 
-def gateway_argv(cli_args: list[str] | None) -> list[str]:
-    base = [sys.executable, "-I", str(APP / "bin" / "srd-gateway"), "--config", str(CONFIG)]
+def gateway_argv(cli_args: list[str] | None, tools: dict[str, Path]) -> list[str]:
+    base = [str(tools["python"]), "-I", str(APP / "bin" / "srd-gateway"), "--config", str(CONFIG)]
     if cli_args is None:
         return base + ["serve", "--bind", "0.0.0.0", "--port", str(PORT)]
     return base + cli_args
 
 
-def in_namespace(h: Host, mode: str, cli_args: list[str] | None) -> int:
+class StopState:
+    """#203 r2 MF1: signal handlers go in FIRST, before any check, because PID 1 drops signals it has no handler for.
+    A stop before the gateway starts aborts the launch; one after is forwarded to it as SIGINT."""
+
+    def __init__(self) -> None:
+        self.pending: int | None = None
+        self.child: Any = None
+
+    def handler(self, signum: int, _frame: Any) -> None:
+        if self.child is None:
+            self.pending = signum
+            return
+        self.forward(signum)
+
+    def forward(self, signum: int) -> None:
+        try:
+            self.child.send_signal(signal.SIGINT if signum == signal.SIGTERM else signum)
+        except OSError:
+            pass
+
+    def install(self) -> StopState:
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(sig, self.handler)
+        return self
+
+    def abort_if_stopped(self) -> None:
+        if self.pending is not None:
+            raise LaunchError("E_STOPPED", f"a stop (signal {self.pending}) arrived during the checks; the gateway "
+                                           "was not started")
+
+
+def in_namespace(h: Host, mode: str, cli_args: list[str] | None, stop: StopState | None = None) -> int:
+    stop = stop or StopState().install()
     check_root(h)
+    tools = resolve_tools()
     check_manifest(h)
-    check_code_perms(h)
+    check_code_perms(h, binaries=exec_binaries(tools))
     check_config(h)
     check_data_dir(h)
     check_user(h)
     if mode != "cli":
         check_egress_policy(h)
     hide_sprite_dir(h)
-    inner = SETPRIV_DROP + [sys.executable, "-I", str(Path(__file__).resolve()), "--inner-check"]
+    inner = drop_prefix(tools) + [str(tools["python"]), "-I", str(Path(__file__).resolve()), "--inner-check"]
     if mode == "cli":
         inner.append("--no-egress")
     rc, out = h.run(inner, timeout=60)
@@ -521,29 +570,26 @@ def in_namespace(h: Host, mode: str, cli_args: list[str] | None) -> int:
     if failed:
         raise LaunchError(failed[0], INNER_HINTS.get(failed[0], "self-test failed"),
                           "All failed checks: " + ", ".join(failed))
+    stop.abort_if_stopped()
     if mode == "self-test":
         print(json.dumps({"ok": True, "checks": "all passed"}))
         return 0
     if mode == "cli":
-        os.execvpe(SETPRIV_DROP[0], SETPRIV_DROP + gateway_argv(cli_args), MIN_ENV)
-    return run_as_init(SETPRIV_DROP + gateway_argv(None))
+        os.execve(str(tools["setpriv"]), drop_prefix(tools) + gateway_argv(cli_args, tools), MIN_ENV)
+    return run_as_init(drop_prefix(tools) + gateway_argv(None, tools), stop)
 
 
-def run_as_init(argv: list[str], popen: Callable[..., Any] = subprocess.Popen,
+def run_as_init(argv: list[str], stop: StopState | None = None, popen: Callable[..., Any] = subprocess.Popen,
                 waitpid: Callable[[int, int], tuple[int, int]] = os.waitpid) -> int:
     """We're PID 1 of the new PID namespace (#203 MF1). PID 1 ignores signals it has no handler for, so the gateway
     can't be PID 1: it runs as our child. We reap orphans, and turn SIGTERM (a service stop, passed on by
     `unshare --kill-child=SIGTERM`) into SIGINT, which the gateway handles by stopping every child (auto-save)."""
+    stop = stop or StopState().install()
+    stop.abort_if_stopped()
     child = popen(argv, env=MIN_ENV)
-
-    def forward(signum: int, _frame: Any) -> None:
-        try:
-            child.send_signal(signal.SIGINT if signum == signal.SIGTERM else signum)
-        except OSError:
-            pass
-
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(sig, forward)
+    stop.child = child
+    if stop.pending is not None:  # a stop that landed between the last check and Popen: forward it now
+        stop.forward(stop.pending)
     while True:
         try:
             pid, status = waitpid(-1, 0)
@@ -560,7 +606,7 @@ def unshare_argv(rest: list[str]) -> list[str]:
     (or reach via /proc/<pid>/root) a process outside it."""
     return ["unshare", "--mount", "--propagation", "private", "--pid", "--fork", "--mount-proc",
             "--kill-child=SIGTERM", "--",
-            sys.executable, "-I", str(Path(__file__).resolve()), "--in-ns", *rest]
+            os.path.realpath(sys.executable), "-I", str(Path(__file__).resolve()), "--in-ns", *rest]
 
 
 def main(argv: list[str], h: Host | None = None) -> int:
