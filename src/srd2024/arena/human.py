@@ -1342,6 +1342,9 @@ def render_tactical_hud(
     legal = observation.get("legal_actions") or {}
     has_heroic_insp = bool(self_data.get("heroic_inspiration", False) or legal.get("can_reroll", False))
     insp_str = " | Heroic Inspiration: Ready" if has_heroic_insp else ""
+    # #129b: whether the engine casts Reactions (Shield) for this seat: "none" = never, "conserve" = only on big hits.
+    pol = self_data.get("reaction_policy")
+    react_str = f" | Reactions: {pol}" if isinstance(pol, str) and pol else ""
 
     lines: list[str] = [
         "=" * 72,
@@ -1359,7 +1362,7 @@ def render_tactical_hud(
         f"YOU: {actor_name} | HP {hp_str} | AC {eff_ac} | Pos {_fmt_pos(pos)} | Move {rem_move}/{speed} ft"
     )
     lines.append(
-        f"     Resources: [{res_str}] | Cond: {cond_str}{conc_str}{slots_str}{cr_str}{insp_str}"
+        f"     Resources: [{res_str}] | Cond: {cond_str}{conc_str}{slots_str}{cr_str}{insp_str}{react_str}"
     )
 
     # Allies
