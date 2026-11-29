@@ -1,0 +1,975 @@
+{
+ "schema": "srd2024.dm.module/1",
+ "id": "lamplighters-vault",
+ "title": "The Lamplighter's Vault",
+ "license": "Original fixture for agent-srd-2024 tests (CC BY 4.0). Rules content: SRD 5.2 (CC BY 4.0).",
+ "description": "A small original test one-shot: a gatehouse, a goblin guardroom, a lever alcove and a barred vault with a prisoner.",
+ "settings": {
+  "shared_memory": true,
+  "sight_range_ft": 120,
+  "max_party": 3,
+  "min_party": 1
+ },
+ "map": {
+  "bounds": {
+   "min_x": 0,
+   "min_y": 0,
+   "max_x": 65,
+   "max_y": 45
+  },
+  "walls": [
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    5
+   ],
+   [
+    0,
+    10
+   ],
+   [
+    0,
+    15
+   ],
+   [
+    0,
+    20
+   ],
+   [
+    0,
+    25
+   ],
+   [
+    0,
+    30
+   ],
+   [
+    0,
+    35
+   ],
+   [
+    0,
+    40
+   ],
+   [
+    0,
+    45
+   ],
+   [
+    5,
+    0
+   ],
+   [
+    5,
+    20
+   ],
+   [
+    5,
+    45
+   ],
+   [
+    10,
+    0
+   ],
+   [
+    10,
+    45
+   ],
+   [
+    15,
+    0
+   ],
+   [
+    15,
+    20
+   ],
+   [
+    15,
+    45
+   ],
+   [
+    20,
+    0
+   ],
+   [
+    20,
+    20
+   ],
+   [
+    20,
+    45
+   ],
+   [
+    25,
+    0
+   ],
+   [
+    25,
+    5
+   ],
+   [
+    25,
+    10
+   ],
+   [
+    25,
+    15
+   ],
+   [
+    25,
+    20
+   ],
+   [
+    25,
+    25
+   ],
+   [
+    25,
+    35
+   ],
+   [
+    25,
+    40
+   ],
+   [
+    25,
+    45
+   ],
+   [
+    30,
+    0
+   ],
+   [
+    30,
+    20
+   ],
+   [
+    30,
+    45
+   ],
+   [
+    35,
+    0
+   ],
+   [
+    35,
+    20
+   ],
+   [
+    35,
+    45
+   ],
+   [
+    40,
+    0
+   ],
+   [
+    40,
+    20
+   ],
+   [
+    40,
+    45
+   ],
+   [
+    45,
+    0
+   ],
+   [
+    45,
+    20
+   ],
+   [
+    45,
+    45
+   ],
+   [
+    50,
+    0
+   ],
+   [
+    50,
+    45
+   ],
+   [
+    55,
+    0
+   ],
+   [
+    55,
+    20
+   ],
+   [
+    55,
+    45
+   ],
+   [
+    60,
+    0
+   ],
+   [
+    60,
+    20
+   ],
+   [
+    60,
+    45
+   ],
+   [
+    65,
+    0
+   ],
+   [
+    65,
+    5
+   ],
+   [
+    65,
+    10
+   ],
+   [
+    65,
+    15
+   ],
+   [
+    65,
+    20
+   ],
+   [
+    65,
+    25
+   ],
+   [
+    65,
+    30
+   ],
+   [
+    65,
+    35
+   ],
+   [
+    65,
+    40
+   ],
+   [
+    65,
+    45
+   ]
+  ]
+ },
+ "rooms": [
+  {
+   "id": "gatehouse",
+   "name": "Gatehouse",
+   "area": [
+    [
+     5,
+     25,
+     20,
+     40
+    ]
+   ],
+   "story": "A squat stone gatehouse. Soot from a hundred lamp-wicks streaks the ceiling. A stair climbs back to the marsh road.",
+   "exits": [
+    {
+     "id": "stair-up",
+     "label": "the stair up to the marsh road",
+     "pos": {
+      "x": 5,
+      "y": 40
+     },
+     "to_room": null,
+     "leaves_module": true
+    }
+   ]
+  },
+  {
+   "id": "guardroom",
+   "name": "Guardroom",
+   "area": [
+    [
+     30,
+     25,
+     60,
+     40
+    ]
+   ],
+   "story": "Overturned stools and a cold brazier. Two goblins have made a nest of stolen lamp-oil casks."
+  },
+  {
+   "id": "alcove",
+   "name": "Lever Alcove",
+   "area": [
+    [
+     30,
+     5,
+     60,
+     15
+    ]
+   ],
+   "story": "A narrow gallery with an iron lever set into the far wall, crusted with rust."
+  },
+  {
+   "id": "vault",
+   "name": "The Vault",
+   "area": [
+    [
+     5,
+     5,
+     20,
+     15
+    ]
+   ],
+   "story": "A low vault lined with shelves of dead lanterns. A woman sits chained beside an iron-strapped chest."
+  }
+ ],
+ "objects": [
+  {
+   "id": "door-guard",
+   "name": "oak door",
+   "kind": "door",
+   "room": "gatehouse",
+   "pos": {
+    "x": 25,
+    "y": 30
+   },
+   "states": [
+    {
+     "id": "closed",
+     "blocks_move": true,
+     "blocks_sight": true
+    },
+    {
+     "id": "open"
+    }
+   ],
+   "start_state": "closed",
+   "actions": [
+    {
+     "id": "open",
+     "from_states": [
+      "closed"
+     ],
+     "resolve": "auto",
+     "cost": {
+      "action": 0
+     },
+     "on_success": {
+      "set_state": "open"
+     }
+    },
+    {
+     "id": "close",
+     "from_states": [
+      "open"
+     ],
+     "resolve": "auto",
+     "cost": {
+      "action": 0
+     },
+     "on_success": {
+      "set_state": "closed"
+     }
+    }
+   ],
+   "story": {
+    "closed": "A plain oak door, warm with lamp-soot.",
+    "open": "The door stands open on the guardroom."
+   }
+  },
+  {
+   "id": "vault-door",
+   "name": "iron-bound door",
+   "kind": "door",
+   "room": "gatehouse",
+   "pos": {
+    "x": 10,
+    "y": 20
+   },
+   "hp": 18,
+   "ac": 15,
+   "damage_threshold": 0,
+   "states": [
+    {
+     "id": "barred",
+     "blocks_move": true,
+     "blocks_sight": true
+    },
+    {
+     "id": "locked",
+     "blocks_move": true,
+     "blocks_sight": true
+    },
+    {
+     "id": "open"
+    },
+    {
+     "id": "broken"
+    }
+   ],
+   "start_state": "barred",
+   "actions": [
+    {
+     "id": "pick",
+     "from_states": [
+      "locked"
+     ],
+     "resolve": "check",
+     "check": {
+      "skill": "sleight_of_hand",
+      "ability": "dex",
+      "dc": 15
+     },
+     "tool": "thieves-tools",
+     "cost": {
+      "action": 1
+     },
+     "on_success": {
+      "set_state": "open"
+     }
+    },
+    {
+     "id": "bash",
+     "from_states": [
+      "locked"
+     ],
+     "resolve": "damage",
+     "damage": {
+      "dice": "1d8",
+      "ability": "str"
+     },
+     "on_break": "broken",
+     "cost": {
+      "action": 1
+     },
+     "on_success": {
+      "noise": true
+     }
+    },
+    {
+     "id": "force",
+     "from_states": [
+      "locked"
+     ],
+     "resolve": "check",
+     "check": {
+      "skill": "athletics",
+      "ability": "str",
+      "dc": 20
+     },
+     "cost": {
+      "action": 1
+     },
+     "on_success": {
+      "set_state": "open",
+      "noise": true
+     }
+    }
+   ],
+   "story": {
+    "barred": "A heavy bar is seated across the iron-bound door, rusted into its hasps.",
+    "locked": "The bar is gone, but the door's lock still holds.",
+    "open": "The door swings inward on the vault.",
+    "broken": "The lock has torn free; the door hangs open."
+   }
+  },
+  {
+   "id": "lever-01",
+   "name": "rusted lever",
+   "kind": "lever",
+   "room": "alcove",
+   "pos": {
+    "x": 60,
+    "y": 5
+   },
+   "states": [
+    {
+     "id": "stuck"
+    },
+    {
+     "id": "up"
+    },
+    {
+     "id": "down"
+    }
+   ],
+   "start_state": "stuck",
+   "actions": [
+    {
+     "id": "pull",
+     "from_states": [
+      "stuck"
+     ],
+     "resolve": "check",
+     "check": {
+      "skill": "athletics",
+      "ability": "str",
+      "dc": 15
+     },
+     "cost": {
+      "action": 1
+     },
+     "on_success": {
+      "set_state": "down",
+      "links": [
+       {
+        "object_id": "vault-door",
+        "from_states": [
+         "barred"
+        ],
+        "set_state": "locked"
+       }
+      ]
+     }
+    },
+    {
+     "id": "pull_free",
+     "from_states": [
+      "up"
+     ],
+     "resolve": "auto",
+     "cost": {
+      "action": 1
+     },
+     "on_success": {
+      "set_state": "down",
+      "links": [
+       {
+        "object_id": "vault-door",
+        "from_states": [
+         "barred"
+        ],
+        "set_state": "locked"
+       }
+      ]
+     }
+    },
+    {
+     "id": "push",
+     "from_states": [
+      "down"
+     ],
+     "resolve": "auto",
+     "cost": {
+      "action": 1
+     },
+     "on_success": {
+      "set_state": "up"
+     }
+    }
+   ],
+   "story": {
+    "stuck": "The lever is frozen in rust.",
+    "down": "The lever rests down. Somewhere a bar has slid back.",
+    "up": "The lever is up."
+   }
+  },
+  {
+   "id": "chest-01",
+   "name": "iron-strapped chest",
+   "kind": "container",
+   "room": "vault",
+   "pos": {
+    "x": 20,
+    "y": 5
+   },
+   "states": [
+    {
+     "id": "closed"
+    },
+    {
+     "id": "open"
+    },
+    {
+     "id": "empty"
+    }
+   ],
+   "start_state": "closed",
+   "contents": [
+    "toll-ledger"
+   ],
+   "actions": [
+    {
+     "id": "open",
+     "from_states": [
+      "closed"
+     ],
+     "resolve": "auto",
+     "cost": {
+      "action": 1
+     },
+     "reuse": "once",
+     "on_success": {
+      "set_state": "empty",
+      "give_items": [
+       "toll-ledger"
+      ],
+      "reveal_secrets": [
+       "ledger-debt",
+       "wren-confession"
+      ]
+     }
+    }
+   ],
+   "story": {
+    "closed": "An iron-strapped chest, unlocked.",
+    "empty": "The chest is empty now."
+   }
+  }
+ ],
+ "items": [
+  {
+   "id": "thieves-tools",
+   "name": "Thieves' Tools"
+  },
+  {
+   "id": "toll-ledger",
+   "name": "toll-keeper's ledger",
+   "story": "A ledger in a cramped hand. Every lamp-tax for ten years has gone to the same smugglers."
+  }
+ ],
+ "secrets": [
+  {
+   "id": "ledger-debt",
+   "text": "The lamplighters' guild has been paying the marsh smugglers to keep the road lamps dark on chosen nights.",
+   "critical": true,
+   "fallback": {
+    "trigger": "choice",
+    "choice": "wren-fate"
+   }
+  },
+  {
+   "id": "wren-confession",
+   "text": "Wren lit the false lamps that drew the last caravan into the mire, and the goblins took her for it.",
+   "critical": true,
+   "fallback": {
+    "trigger": "choice",
+    "choice": "wren-fate"
+   }
+  }
+ ],
+ "cast": [
+  {
+   "id": "goblin-a",
+   "name": "Goblin Lamp-Thief",
+   "monster": "goblin-warrior",
+   "side": "enemy",
+   "room": "guardroom",
+   "pos": {
+    "x": 50,
+    "y": 30
+   }
+  },
+  {
+   "id": "goblin-b",
+   "name": "Goblin Oil-Hoarder",
+   "monster": "goblin-warrior",
+   "side": "enemy",
+   "room": "guardroom",
+   "pos": {
+    "x": 55,
+    "y": 40
+   }
+  },
+  {
+   "id": "wren",
+   "name": "Wren",
+   "monster": "commoner",
+   "side": "neutral",
+   "room": "vault",
+   "pos": {
+    "x": 5,
+    "y": 5
+   },
+   "story": "A wiry lamplighter in a soot-black coat, chained to the wall. Frightened, guilty, quick to bargain.",
+   "talk_reveals": [
+    "wren-confession",
+    "ledger-debt"
+   ]
+  }
+ ],
+ "encounters": [
+  {
+   "id": "guardroom-fight",
+   "room": "guardroom",
+   "trigger": {
+    "type": "enter_room",
+    "room": "guardroom"
+   },
+   "cast_ids": [
+    "goblin-a",
+    "goblin-b"
+   ],
+   "max_rounds": 10
+  }
+ ],
+ "hook": "For a month the lamps on the marsh road have gone dark on the same nights caravans vanished. The lamplighters' old gatehouse below the road is shut, but light moves inside it. The guild wants it opened and wants no questions asked.",
+ "arc": {
+  "id": "lamplighter-arc",
+  "start_stage": "setup",
+  "stages": [
+   {
+    "id": "setup",
+    "name": "Setup"
+   },
+   {
+    "id": "complication",
+    "name": "Complication"
+   },
+   {
+    "id": "choice",
+    "name": "Choice"
+   },
+   {
+    "id": "resolved",
+    "name": "Resolved"
+   }
+  ]
+ },
+ "choices": [
+  {
+   "id": "wren-fate",
+   "room": "vault",
+   "prompt": "Wren begs to be freed. What do you do with her?",
+   "options": [
+    {
+     "id": "free",
+     "label": "Free Wren",
+     "resolution": "wren-freed"
+    },
+    {
+     "id": "hand-over",
+     "label": "Take Wren to the road watch",
+     "resolution": "wren-handed-over"
+    },
+    {
+     "id": "leave",
+     "label": "Leave her chained",
+     "resolution": "wren-left"
+    }
+   ]
+  }
+ ],
+ "resolutions": [
+  {
+   "id": "wren-freed",
+   "outcome": "choice",
+   "text": "Wren slips away into the reeds. The ledger goes to whoever the party trusts."
+  },
+  {
+   "id": "wren-handed-over",
+   "outcome": "choice",
+   "text": "The road watch takes Wren and the ledger. The guild's lamps will be watched now."
+  },
+  {
+   "id": "wren-left",
+   "outcome": "choice",
+   "text": "The vault door closes on Wren. The ledger leaves with the party."
+  },
+  {
+   "id": "retreated",
+   "outcome": "retreat",
+   "text": "The party climbs back to the marsh road. The vault keeps its secrets."
+  },
+  {
+   "id": "party-fell",
+   "outcome": "defeat",
+   "text": "The lamps stay dark."
+  }
+ ],
+ "prefabs": [
+  {
+   "id": "bram",
+   "name": "Bram",
+   "spec": {
+    "name": "Bram Ironhand",
+    "species": "human",
+    "subspecies": null,
+    "size": "Medium",
+    "background": "soldier",
+    "background_asi": {
+     "str": 2,
+     "con": 1
+    },
+    "origin_feat": "savage-attacker",
+    "extra_origin_feat": "alert",
+    "class": "fighter",
+    "subclass": null,
+    "level": 1,
+    "ability_method": "point_buy",
+    "base_abilities": {
+     "str": 15,
+     "dex": 14,
+     "con": 14,
+     "int": 8,
+     "wis": 12,
+     "cha": 8
+    },
+    "asi_choices": [],
+    "fighting_style": "defense",
+    "skill_proficiencies": [
+     "athletics",
+     "intimidation",
+     "perception",
+     "survival",
+     "acrobatics"
+    ],
+    "equipment": {
+     "armor": "chain-mail",
+     "shield": true,
+     "weapons": [
+      "longsword",
+      "shortbow",
+      "javelin"
+     ]
+    },
+    "weapon_mastery_weapons": [
+     "longsword",
+     "shortbow",
+     "javelin"
+    ],
+    "cantrips": [],
+    "prepared_spells": [],
+    "hp_method": "fixed"
+   },
+   "items": [
+    "thieves-tools"
+   ]
+  },
+  {
+   "id": "talia",
+   "name": "Talia",
+   "spec": {
+    "name": "Talia Spark",
+    "species": "elf",
+    "subspecies": "elven-lineage-high-elf",
+    "size": "Medium",
+    "background": "sage",
+    "background_asi": {
+     "int": 2,
+     "con": 1
+    },
+    "origin_feat": "magic-initiate",
+    "class": "wizard",
+    "subclass": null,
+    "level": 1,
+    "ability_method": "standard_array",
+    "base_abilities": {
+     "str": 8,
+     "dex": 14,
+     "con": 13,
+     "int": 15,
+     "wis": 12,
+     "cha": 10
+    },
+    "asi_choices": [],
+    "skill_proficiencies": [
+     "arcana",
+     "history",
+     "investigation",
+     "insight"
+    ],
+    "equipment": {
+     "armor": null,
+     "shield": false,
+     "weapons": [
+      "quarterstaff",
+      "dagger"
+     ]
+    },
+    "cantrips": [
+     "fire-bolt",
+     "ray-of-frost",
+     "acid-splash"
+    ],
+    "prepared_spells": [
+     "shield",
+     "magic-missile",
+     "mage-armor",
+     "burning-hands"
+    ],
+    "hp_method": "fixed"
+   }
+  },
+  {
+   "id": "aldric",
+   "name": "Aldric",
+   "spec": {
+    "name": "Aldric",
+    "species": "human",
+    "subspecies": null,
+    "size": "Medium",
+    "background": "acolyte",
+    "background_asi": {
+     "cha": 2,
+     "wis": 1
+    },
+    "origin_feat": "magic-initiate",
+    "extra_origin_feat": "alert",
+    "class": "paladin",
+    "subclass": null,
+    "level": 1,
+    "ability_method": "manual",
+    "base_abilities": {
+     "str": 15,
+     "dex": 11,
+     "con": 12,
+     "int": 9,
+     "wis": 12,
+     "cha": 13
+    },
+    "asi_choices": [],
+    "skill_proficiencies": [
+     "insight",
+     "religion",
+     "athletics",
+     "persuasion",
+     "perception"
+    ],
+    "equipment": {
+     "armor": "chain-mail",
+     "shield": true,
+     "weapons": [
+      "longsword",
+      "javelin"
+     ]
+    },
+    "weapon_mastery_weapons": [
+     "longsword",
+     "javelin"
+    ],
+    "cantrips": [],
+    "prepared_spells": [
+     "bless",
+     "divine-smite"
+    ],
+    "hp_method": "fixed",
+    "hp_rolls": []
+   }
+  }
+ ],
+ "start": {
+  "room": "gatehouse",
+  "positions": [
+   {
+    "x": 10,
+    "y": 30
+   },
+   {
+    "x": 15,
+    "y": 35
+   },
+   {
+    "x": 10,
+    "y": 35
+   }
+  ]
+ },
+ "endings": {
+  "on_retreat": "retreated",
+  "on_defeat": "party-fell"
+ }
+}
