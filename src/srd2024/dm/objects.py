@@ -39,7 +39,7 @@ from typing import Any, Callable
 
 from srd2024.dm.contracts import ObjectIntent, ObjectRejection, ObjectResult, ObjectView
 from srd2024.dm.module import V1_RESOLVED_KINDS, object_state_flags
-from srd2024.engine.dice import DeterministicRNG, roll_dice_expr
+from srd2024.engine.dice import DeterministicRNG, parse_dice_expr, roll_dice_expr
 
 REACH_FT = 5
 ID_ECHO_MAX = 64  # rejections echo at most this many characters of the requested ids
@@ -129,11 +129,13 @@ def _pos_dict(raw: Any) -> dict[str, int] | None:
 
 
 def _objects_by_id(module: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {o["id"]: o for o in module.get("objects") or [] if isinstance(o, dict) and isinstance(o.get("id"), str)}
+    objs = module.get("objects") if isinstance(module, dict) else None
+    return {o["id"]: o for o in objs if isinstance(o, dict) and isinstance(o.get("id"), str)} if isinstance(objs, list) else {}
 
 
 def _action(obj: dict[str, Any], action_id: str) -> dict[str, Any] | None:
-    for act in obj.get("actions") or []:
+    actions = obj.get("actions")
+    for act in actions if isinstance(actions, list) else []:
         if isinstance(act, dict) and act.get("id") == action_id:
             return act
     return None
@@ -148,14 +150,140 @@ def _uses_limit(act: dict[str, Any]) -> int | None:
     return None
 
 
+COST_KEYS = ("action", "movement_ft")
+MAX_DICE = 100  # a definition may roll at most this many dice
+MAX_SIDES = 1000
+
+
 def _cost(act: dict[str, Any]) -> dict[str, int]:
+    """The action's cost with every key present. Call only after `_definition_ok`."""
     raw = act.get("cost", {"action": 1})
-    if not isinstance(raw, dict):
-        raw = {"action": 1}
-    return {
-        "action": int(raw["action"]) if _is_int(raw.get("action")) else 0,
-        "movement_ft": int(raw["movement_ft"]) if _is_int(raw.get("movement_ft")) else 0,
-    }
+    return {k: int(raw.get(k, 0)) for k in COST_KEYS}
+
+
+def _dice_ok(expr: Any) -> bool:
+    if not isinstance(expr, str) or not expr.strip() or len(expr) > 64:
+        return False
+    try:
+        terms, _flat = parse_dice_expr(expr)
+    except ValueError:
+        return False
+    return bool(terms) and sum(c for _s, c, _d in terms) <= MAX_DICE and all(
+        1 <= d <= MAX_SIDES for _s, _c, d in terms
+    )
+
+
+def _states_ok(obj: dict[str, Any]) -> list[str] | None:
+    states = obj.get("states")
+    if not isinstance(states, list) or not states:
+        return None
+    ids: list[str] = []
+    for st in states:
+        if not isinstance(st, dict) or not isinstance(st.get("id"), str):
+            return None
+        for flag in ("blocks_move", "blocks_sight"):
+            if not isinstance(st.get(flag, False), bool):
+                return None
+        ids.append(st["id"])
+    return ids
+
+
+def _ost_ok(ost: Any) -> bool:
+    return (
+        isinstance(ost, dict)
+        and isinstance(ost.get("state"), str)
+        and (ost.get("hp") is None or _is_int(ost.get("hp")))
+        and isinstance(ost.get("uses", {}), dict)
+        and all(_is_int(v) and v >= 0 for v in (ost.get("uses") or {}).values())
+    )
+
+
+def _str_list(v: Any) -> bool:
+    return v is None or (isinstance(v, list) and all(isinstance(x, str) for x in v))
+
+
+def _definition_ok(objs: dict[str, dict[str, Any]], obj: dict[str, Any], act: dict[str, Any], state: dict[str, Any]) -> bool:
+    """Fail closed: every definition field this action will read is well formed.
+
+    Checked before any RNG draw, so a malformed module or state is a `bad_action`
+    rejection with no draws and no state change, never an exception.
+    """
+    state_ids = _states_ok(obj)
+    if state_ids is None:
+        return False
+    frm = act.get("from_states")
+    if not isinstance(frm, list) or not frm or not all(isinstance(x, str) for x in frm):
+        return False
+    if act.get("tool") is not None and not isinstance(act.get("tool"), str):
+        return False
+    reuse = act.get("reuse", "unlimited")
+    if not (reuse in ("unlimited", "once") if isinstance(reuse, str) else (_is_int(reuse) and reuse >= 1)):
+        return False
+    cost = act.get("cost", {"action": 1})
+    if not isinstance(cost, dict) or any(k not in COST_KEYS or not _is_int(v) or v < 0 for k, v in cost.items()):
+        return False
+    mode = act.get("resolve", "auto")
+    if mode == "check":
+        chk = act.get("check")
+        if not isinstance(chk, dict) or not _is_int(chk.get("dc")):
+            return False
+        skill, ability = chk.get("skill"), chk.get("ability")
+        if not isinstance(skill, str) or (skill not in _SKILL_ABILITY and skill not in _ABILITIES):
+            return False
+        if ability is not None and ability not in _ABILITIES:
+            return False
+    elif mode == "damage":
+        dmg = act.get("damage")
+        if not isinstance(dmg, dict) or not _dice_ok(dmg.get("dice")):
+            return False
+        if dmg.get("ability") is not None and dmg.get("ability") not in _ABILITIES:
+            return False
+        if not _is_int(obj.get("hp")) or obj["hp"] < 1:
+            return False
+        thr = obj.get("damage_threshold", 0)
+        if not _is_int(thr) or thr < 0:
+            return False
+        if act.get("on_break") not in state_ids:
+            return False
+    elif mode != "auto":
+        return False
+    for key in ("on_success", "on_failure"):
+        br = act.get(key)
+        if br is None:
+            continue
+        if not isinstance(br, dict):
+            return False
+        if br.get("set_state") is not None and br.get("set_state") not in state_ids:
+            return False
+        if not _str_list(br.get("reveal_secrets")) or not _str_list(br.get("give_items")):
+            return False
+        if not isinstance(br.get("noise", False), bool):
+            return False
+        links = br.get("links")
+        if links is None:
+            continue
+        if not isinstance(links, list):
+            return False
+        for link in links:
+            if not isinstance(link, dict) or not isinstance(link.get("object_id"), str):
+                return False
+            tgt = objs.get(link["object_id"])
+            tgt_ids = _states_ok(tgt) if isinstance(tgt, dict) else None
+            if tgt_ids is None or link.get("set_state") not in tgt_ids or not _str_list(link.get("from_states")):
+                return False
+            if link["object_id"] in state["objects"] and not _ost_ok(state["objects"][link["object_id"]]):
+                return False
+    return True
+
+
+def _obj_state_ok(state: dict[str, Any]) -> bool:
+    items = state.get("items")
+    return (
+        isinstance(state.get("objects"), dict)
+        and isinstance(state.get("secrets_revealed"), list)
+        and isinstance(items, dict)
+        and all(isinstance(v, list) and all(isinstance(x, str) for x in v) for v in items.values())
+    )
 
 
 def _hidden(obj: dict[str, Any], ost: dict[str, Any] | None) -> bool:
@@ -310,8 +438,10 @@ def _check_roll(act: dict[str, Any], actor: dict[str, Any], rng: DeterministicRN
         ability = skill if skill in _ABILITIES else _SKILL_ABILITY.get(str(skill), "str")
     abilities = actor.get("abilities") if isinstance(actor.get("abilities"), dict) else {}
     modifier = _mod(abilities.get(ability, 10))
-    skills = {_slug(s) for s in actor.get("skills") or [] if isinstance(s, str)}
-    tools = {_slug(t) for t in actor.get("tool_proficiencies") or [] if isinstance(t, str)}
+    raw_skills = actor.get("skills") if isinstance(actor.get("skills"), list) else []
+    raw_tools = actor.get("tool_proficiencies") if isinstance(actor.get("tool_proficiencies"), list) else []
+    skills = {_slug(s) for s in raw_skills if isinstance(s, str)}
+    tools = {_slug(t) for t in raw_tools if isinstance(t, str)}
     tool = act.get("tool")
     proficient = (isinstance(skill, str) and skill not in _ABILITIES and _slug(skill) in skills) or (
         isinstance(tool, str) and _slug(tool) in tools
@@ -338,10 +468,7 @@ def _damage_roll(act: dict[str, Any], actor: dict[str, Any], rng: DeterministicR
     ability = dmg.get("ability") if dmg.get("ability") in _ABILITIES else "str"
     abilities = actor.get("abilities") if isinstance(actor.get("abilities"), dict) else {}
     modifier = _mod(abilities.get(ability, 10))
-    try:
-        rolled = roll_dice_expr(str(dmg.get("dice") or "1d4"), rng)
-    except ValueError:
-        rolled = roll_dice_expr("1d4", rng)
+    rolled = roll_dice_expr(str(dmg["dice"]), rng)  # validated by _definition_ok; never substituted
     modifier += int(rolled["modifier"])
     total = max(1, sum(int(r) for r in rolled["rolls"]) + modifier)
     return {"kind": "damage", "skill": ability, "rolls": list(rolled["rolls"]), "modifier": modifier, "total": total}
@@ -359,16 +486,22 @@ def resolve_object(
     rng: DeterministicRNG,
     event_id: int,
     in_combat: bool = False,
+    known: Callable[[str], bool] | None = None,
 ) -> tuple[ObjectResult | ObjectRejection, dict[str, Any]]:
     """Validate and resolve one object intent. Returns `(result_or_rejection, new_state)`.
 
     Pure: inputs are never mutated (only `rng` advances, and only on success of
     validation). A rejection returns a deep copy of `obj_state`, unchanged.
+
+    `known(oid)` says whether the actor's party has already seen the object. An object
+    out of sight that the party doesn't know is answered as `unknown_object`, exactly
+    like a missing id, so a player can't probe for objects; `not_visible` is only for
+    known objects. With `known=None`, every out-of-sight object is `unknown_object`.
     """
     state = copy.deepcopy(obj_state if isinstance(obj_state, dict) else {})
-    state.setdefault("objects", {})
-    state.setdefault("secrets_revealed", [])
-    state.setdefault("items", {})
+    for key, empty in (("objects", {}), ("secrets_revealed", []), ("items", {})):
+        if key not in state:
+            state[key] = empty
     it = intent if isinstance(intent, dict) else {}
     actor = actor if isinstance(actor, dict) else {}
     actor_id = str(actor.get("id") or "")
@@ -377,6 +510,9 @@ def resolve_object(
     def reject(reason: str) -> tuple[ObjectRejection, dict[str, Any]]:
         return _reject(event_id, req_actor if isinstance(req_actor, str) else actor_id, req_obj, req_action, reason), state
 
+    # A malformed object state fails closed before anything else reads it.
+    if not _obj_state_ok(state):
+        return reject("bad_action")
     # 0. The intent must be for the acting actor.
     if req_actor is not None and req_actor != actor_id:
         return reject("not_your_turn")
@@ -386,8 +522,10 @@ def resolve_object(
     if obj is None or obj.get("kind") not in V1_RESOLVED_KINDS:
         return reject("unknown_object")
     ost = state["objects"].get(req_obj)
-    if not isinstance(ost, dict):
+    if ost is None:
         ost = {"state": str(obj.get("start_state")), "hp": obj.get("hp") if _is_int(obj.get("hp")) else None, "uses": {}}
+    if not isinstance(ost, dict):
+        ost = {}
     if _hidden(obj, ost):
         return reject("unknown_object")
     pos = _pos_dict(obj.get("pos"))
@@ -395,7 +533,7 @@ def resolve_object(
         return reject("unknown_object")
     # 2. Visible.
     if not can_see(dict(pos)):
-        return reject("not_visible")
+        return reject("not_visible" if known is not None and known(req_obj) is True else "unknown_object")
     # 3. Within reach (Chebyshev, the engine's distance_ft).
     apos = _pos_dict(actor_pos)
     if apos is None or max(abs(apos["x"] - pos["x"]), abs(apos["y"] - pos["y"])) > REACH_FT:
@@ -403,6 +541,9 @@ def resolve_object(
     # 4. The action exists.
     act = _action(obj, req_action) if isinstance(req_action, str) else None
     if act is None:
+        return reject("bad_action")
+    # 4b. Fail closed on any malformed definition or object state the action reads.
+    if not _ost_ok(ost) or not _definition_ok(objs, obj, act, state):
         return reject("bad_action")
     # 5. Allowed from the current state.
     cur = str(ost.get("state"))
@@ -422,11 +563,10 @@ def resolve_object(
     # 8. Action economy.
     costs = _cost(act)
     budget = budget if isinstance(budget, dict) else {}
-    have_action = budget.get("action") if _is_int(budget.get("action")) else 0
-    if costs["action"] > have_action:
-        return reject("insufficient_actions")
-    if costs["movement_ft"] and _is_int(budget.get("movement_ft")) and costs["movement_ft"] > budget["movement_ft"]:
-        return reject("insufficient_actions")
+    for key, need in costs.items():
+        have = budget.get(key)
+        if need > 0 and (not _is_int(have) or have < need):
+            return reject("insufficient_actions")
     # 9. Exploration only in v1.
     if in_combat:
         return reject("in_combat")
