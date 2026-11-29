@@ -41,6 +41,9 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="${PYTHON:-python3}"
+# Where an org-only Sprite redirects an anonymous browser (#211; confirmed live: https://sprites.dev/auth/sprite?return_url=...).
+# The host is matched exactly after URL parsing, and the path must start with /auth/.
+SPRITES_AUTH_HOST="sprites.dev"
 FAILS=0
 CHECKS=0
 LAST_STATUS=""
@@ -305,7 +308,7 @@ PY
     echo "== layer 1 (app kill switch) on $name"
     echo "DRY kill on:  ${sx[*]} $gw_cmd kill on   # expect /healthz 503, children 'gone', a kill_on audit entry"
     echo "== layer 2 (URL back to org-only) on $name"
-    echo "DRY url-auth: sprite config update -o $org -s $name --url-auth sprite   # expect anonymous 401 or 403"
+    echo "DRY url-auth: sprite config update -o $org -s $name --url-auth sprite   # expect anonymous: plain 302 to https://sprites.dev/auth/..., JSON 401 or 403"
     echo "== layer 3 (connector: full PUT of the reviewed deny policy) for $conn"
     echo "DRY kill:     curl --config <0600 file with the token> -X PUT -H 'Content-Type: application/json' --data @$kill_policy $api   (full PUT, then GET and diff)"
     echo "DRY verify:   ${sx[*]} curl -X POST $gw_base$GEN   # expect 403"
@@ -453,8 +456,42 @@ PY
 
   echo "== layer 2 (URL back to org-only) on $name"
   sprite config update -o "$org" -s "$name" --url-auth sprite >/dev/null 2>&1
-  anon_refused() { local s; s="$(http_status "$url/healthz")"; if [ "$s" = 401 ] || [ "$s" = 403 ]; then echo refused; else echo "${s:-empty}"; fi; }
-  check "url-auth sprite: an anonymous request gets 401 or 403" "got @LAST@" wait_eq 30 refused anon_refused
+  # #211: an org-only Sprite answers an anonymous request in two ways, and both must hold. A plain request gets a 302
+  # whose Location host is exactly the sprites.dev auth host (parsed, not a substring match; never the app host),
+  # with no app content in the body. A request with Accept: application/json gets 401 or 403. Any other answer,
+  # including any 2xx, fails.
+  anon_refused() {
+    local body plain json
+    body="$(mktemp "${TMPDIR:-/tmp}/srd-drill-anon.XXXXXX")"
+    plain="$(curl -s -o "$body" -w '%{http_code} %{redirect_url}' --max-time 10 "$url/healthz" 2>/dev/null || true)"
+    json="$(http_status "$url/healthz" -H 'Accept: application/json')"
+    "$PY" - "$plain" "$json" "$body" "$url" "$SPRITES_AUTH_HOST" <<'PY'
+import sys
+from urllib.parse import urlsplit
+plain, json_status, body_path, app_url, auth_host = sys.argv[1:6]
+code, _, location = plain.partition(" ")
+try:
+    body = open(body_path, "rb").read(65536).decode("utf-8", "replace")
+except OSError:
+    body = ""
+app_host = (urlsplit(app_url).hostname or "").lower()
+loc = urlsplit(location.strip())
+host = (loc.hostname or "").lower()
+if code != "302":
+    print(f"plain:{code or 'empty'}")
+elif (loc.scheme != "https" or host != auth_host or loc.port not in (None, 443) or host == app_host
+      or not loc.path.startswith("/auth/")):
+    print(f"plain:302->{loc.scheme or 'no-scheme'}://{host or 'no-host'}{loc.path}")
+elif any(m in body for m in ('"ok"', "srd-web", "tabletop", "srd-gateway")):
+    print("plain:302-with-app-content")
+elif json_status not in ("401", "403"):
+    print(f"json:{json_status or 'empty'}")
+else:
+    print("refused")
+PY
+    rm -f "$body"
+  }
+  check "url-auth sprite: an anonymous request gets 401 or 403 (JSON) and a 302 to the sprites.dev login (plain)" "got @LAST@" wait_eq 30 refused anon_refused
   abort_if_failed
 
   echo "== layer 3 (connector: full PUT of the reviewed deny policy) for $conn"
