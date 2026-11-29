@@ -464,6 +464,73 @@ class TestKillSwitchAndAudit(GatewayCase):
         self.gw.set_kill(False)
         self.assertEqual(self.req("GET", "/echo", cookie=a)[0], 200, "back after kill off")
 
+    def test_cli_kill_on_then_off_resumes_a_running_gateway(self) -> None:
+        """#192: `srd-gateway kill on|off` runs in another process; off must actually resume, without a restart."""
+        from srd2024.gateway.server import main as cli
+
+        cookie = self.join("alice")
+        self.assertEqual(self.req("GET", "/echo", cookie=cookie)[0], 200)
+        cfg_path = Path(self.tmp.name) / "gw.json"
+        cfg_path.write_text(json.dumps({
+            "public_origin": ORIGIN, "data_dir": str(self.config.data_dir), "srd_web_cmd": ["true"],
+            "provider": {"base_url": "https://provider.example.test/v1", "model": "gemini-4-neon",
+                         "api_key_env": "UNUSED", "pricing": {"input_per_mtok": 3, "output_per_mtok": 15}}}))
+        self.assertEqual(cli(["--config", str(cfg_path), "kill", "on"]), 0)
+        self.assertEqual(self.req("GET", "/echo", cookie=cookie)[0], 503)
+        self.assertEqual(self.gw.children.live_count(), 0)
+        self.assertEqual(cli(["--config", str(cfg_path), "kill", "off"]), 0)
+        self.assertEqual(self.req("GET", "/echo", cookie=cookie)[0], 200, "resumed, no restart")
+        events = [json.loads(x)["event"] for x in (self.config.data_dir / "audit.jsonl").read_text().splitlines()]
+        self.assertIn("kill_on", events)
+        self.assertIn("kill_off", events)
+
+    def test_admin_kill_over_an_active_file_kill_survives_kill_off(self) -> None:
+        """#193 MF1 (a): file kill engaged, then set_kill(True), then the file goes: still killed."""
+        self.config.effective_kill_file.touch()
+        self.assertEqual(self.req("GET", "/healthz")[0], 503)  # engaged as a file kill
+        self.gw.set_kill(True)
+        self.config.effective_kill_file.unlink()
+        self.assertEqual(self.req("GET", "/healthz")[0], 503)
+        self.assertEqual(self.gw._kill_source, "admin")
+
+    def test_a_file_engage_during_an_admin_kill_keeps_source_admin(self) -> None:
+        """#193 MF1 (b)."""
+        self.gw.set_kill(True)
+        self.gw._engage_kill("kill_file")
+        self.assertEqual(self.gw._kill_source, "admin")
+        self.config.effective_kill_file.unlink()
+        self.assertTrue(self.gw.killed())
+
+    def test_a_check_between_admin_latch_and_file_touch_cant_make_it_a_file_kill(self) -> None:
+        """#193 MF1 (c): a request or housekeeping tick racing set_kill(True) sees an admin kill, not a file kill."""
+        from unittest import mock
+
+        kf = self.config.effective_kill_file
+        real_touch = Path.touch
+        seen: list[bool] = []
+
+        def touch_with_a_check_first(path: Path, *a: Any, **k: Any) -> None:
+            if path == kf:
+                seen.append(self.gw.killed())  # the "request in between"
+                real_touch(path, *a, **k)
+                seen.append(self.gw.killed())  # the next housekeeping tick, file now present
+            else:
+                real_touch(path, *a, **k)
+
+        with mock.patch.object(Path, "touch", touch_with_a_check_first):
+            self.gw.set_kill(True)
+        self.assertEqual(seen, [True, True])
+        self.assertEqual(self.gw._kill_source, "admin")
+        kf.unlink()
+        self.assertEqual(self.req("GET", "/healthz")[0], 503, "kill off can't clear an admin kill")
+
+    def test_an_in_process_kill_stays_latched_when_the_file_goes(self) -> None:
+        self.gw.set_kill(True)
+        self.config.effective_kill_file.unlink()
+        self.assertEqual(self.req("GET", "/healthz")[0], 503)
+        self.gw.set_kill(False)
+        self.assertEqual(self.req("GET", "/healthz")[0], 200)
+
     def test_audit_log_has_events_and_no_secrets(self) -> None:
         code = self.gw.store.create_invite("alice", 7)
         _, headers, _ = self.req("GET", f"/i/{code}")
