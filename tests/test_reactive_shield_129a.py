@@ -169,10 +169,12 @@ class TestReactiveShield129a(unittest.TestCase):
                 c["reaction_policy"] = "manual"
         manual = step(None, {"type": "start_encounter", "seed": 1, "combatants": combatants}, self.rules)["state"]
         self.assertEqual(manual["combatants"]["pc-bram"]["reaction_policy"], "manual")
-        combatants[0]["reaction_policy"] = "off"
-        bad = step(None, {"type": "start_encounter", "seed": 1, "combatants": combatants}, self.rules)
-        self.assertEqual(bad["status"], "invalid_intent")
-        self.assertIn("reaction_policy must be one of", bad["error"])
+        for bad_value in ("off", [], {}, ["auto"], {"policy": "auto"}, 1, None):
+            with self.subTest(reaction_policy=bad_value):
+                combatants[0]["reaction_policy"] = bad_value
+                bad = step(None, {"type": "start_encounter", "seed": 1, "combatants": combatants}, self.rules)
+                self.assertEqual(bad["status"], "invalid_intent")
+                self.assertIn("reaction_policy must be one of", bad["error"])
 
     # -- #72 N1 (from #149): Shield behind cover keeps the cover bonus ----------------------------------------
 
