@@ -194,6 +194,46 @@ class TestGatewayDrill(unittest.TestCase):
                     self.assertEqual(self._run(args, env=env).returncode, 2)
             self.assertFalse(log.exists())
 
+    def test_gateway_url_must_name_this_connection_anchored(self) -> None:
+        gw = "https://api.sprites.dev/v1/gateway/"
+        ok = [("conn_abc123", gw + "google/conn_abc123/v1beta/openai/chat/completions"),
+              ("conn_abc123", gw + "custom_api/conn_abc123/v1beta/openai/chat/completions"),
+              ("conn_abc123", gw + "conn_abc123/v1beta/openai/chat/completions")]
+        bad = [("gateway", gw + "google/conn_abc123/v1beta/openai/chat/completions"),
+               ("v1", gw + "google/conn_abc123/v1beta/openai/chat/completions"),
+               ("custom_api", gw + "custom_api/conn_abc123/v1beta/openai/chat/completions"),
+               ("google", gw + "google/conn_abc123/v1"),
+               ("conn_abc", gw + "google/conn_abc123/v1"),
+               ("conn_abc123", gw + "a/b/conn_abc123/v1"),
+               ("conn_abc123", gw + "google/conn_other/conn_abc123/v1"),
+               ("conn_abc123", "https://evil.example/v1/gateway/google/conn_abc123/v1")]
+        for conn, url in ok + bad:
+            args = ["sprite", "--sprite", "srdtest-dryrun", "--org", "admin-mischief-dev", "--connection", conn, "--gateway-url", url]
+            with self.subTest(conn=conn, url=url):
+                self.assertEqual(self._run(args).returncode, 0 if (conn, url) in ok else 2)
+
+    def test_the_real_children_probe(self) -> None:
+        """The exact probe the drill runs inside the Sprite (CHILDREN_PROBE), run for real here."""
+        import re
+
+        m = re.search(r"^CHILDREN_PROBE='(.*)'$", DRILL.read_text(encoding="utf-8"), re.MULTILINE)
+        assert m is not None
+        probe = m.group(1)
+        self.assertIsNone(re.search(r"[s]rd-web --gateway", probe), "the probe's own command line must not match it")
+        if not shutil.which("pgrep"):
+            self.skipTest("pgrep not installed")
+        decoy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "srd-web --gateway"])
+        try:
+            out = subprocess.run(["/bin/sh", "-c", probe], capture_output=True, text=True, timeout=30).stdout.strip()
+            self.assertEqual(out, "alive", "a running srd-web --gateway child is seen")
+        finally:
+            decoy.kill()
+            decoy.wait()
+        with tempfile.TemporaryDirectory() as empty:
+            out = subprocess.run(["/bin/sh", "-c", probe], capture_output=True, text=True, timeout=30,
+                                 env={"PATH": empty}).stdout.strip()
+        self.assertEqual(out, "error: pgrep not found", "a missing pgrep is an error, never 'gone'")
+
     def test_kill_policy_must_be_exactly_the_reviewed_file(self) -> None:
         """A copy of the script in a scratch repo, with a weakened kill file: refused before any call."""
         weak_kills = {

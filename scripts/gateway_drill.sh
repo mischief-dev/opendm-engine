@@ -176,6 +176,10 @@ EOF
 # ---------------------------------------------------------------------------------------------------------------
 # sprite: layers 1-3 against a Sprite (dry run by default); layer 4 is printed only
 # ---------------------------------------------------------------------------------------------------------------
+# Inside the Sprite: are any srd-web children left? The bracket keeps pgrep from matching this probe's own
+# `sh -c` command line. A missing pgrep is an error, never "gone".
+CHILDREN_PROBE='if ! command -v pgrep >/dev/null 2>&1; then echo "error: pgrep not found"; elif pgrep -f "[s]rd-web --gateway" >/dev/null; then echo alive; else echo gone; fi'
+
 # The reviewed kill policy (docs/hosting/connector-policy-kill.json, #194), exactly. Live mode refuses any other.
 KILL_POLICY_SHAPE='{"allow_all": false, "name_prefix": "srd-killed-nomatch", "sprite_labels": ["srd-killed=nomatch"], "blocked_endpoints": ["/*"]}'
 
@@ -201,10 +205,16 @@ run_sprite() {
   # Guards (both modes): only the two playtest Sprites, only the playtest org, and a gateway URL for this connector.
   case "$name" in srd-playtest-live | srdtest-dryrun) ;; *) echo "--sprite must be srd-playtest-live or srdtest-dryrun" >&2; exit 2 ;; esac
   [ "$org" = admin-mischief-dev ] || { echo "--org must be admin-mischief-dev" >&2; exit 2; }
-  [[ "$conn" =~ ^[A-Za-z0-9_-]{1,80}$ ]] || { echo "--connection must be the connector id (e.g. conn_...)" >&2; exit 2; }
+  # Connector ids look like conn_<id> (Sprites docs). Requiring the prefix keeps the id from colliding with a
+  # provider slug or path word (custom_api, google, gateway, v1) in the anchored URL check below.
+  [[ "$conn" =~ ^conn_[A-Za-z0-9_-]{1,76}$ ]] || { echo "--connection must be the connector id (conn_...)" >&2; exit 2; }
   [[ "$gateway_url" =~ ^https://api\.sprites\.dev/v1/gateway/[A-Za-z0-9_./-]+$ ]] ||
     { echo "--gateway-url must be the connector's https://api.sprites.dev/v1/gateway/... chat-completions URL" >&2; exit 2; }
-  [[ "$gateway_url" == *"/$conn/"* ]] || { echo "--gateway-url must be for --connection $conn" >&2; exit 2; }
+  # Anchored: the connection id must be the first gateway path segment, or the second after one provider slug
+  # (the documented form is /v1/gateway/<provider>/<connection_id>/...). A substring match would accept
+  # --connection v1 or gateway for a URL naming another connector.
+  [[ "$gateway_url" =~ ^https://api\.sprites\.dev/v1/gateway/([a-z0-9_-]+/)?${conn}(/|$) ]] ||
+    { echo "--gateway-url must be for --connection $conn" >&2; exit 2; }
   [[ "$gw_cmd" =~ ^[A-Za-z0-9_./-]+$ ]] || { echo "--gw-cmd must be a plain command" >&2; exit 2; }
   [[ "$inner_port" =~ ^[0-9]{1,5}$ ]] || { echo "--port must be a number" >&2; exit 2; }
   [[ "$put_path" == generic || "$put_path" == custom_api ]] || { echo "--put-path must be generic or custom_api" >&2; exit 2; }
@@ -243,7 +253,7 @@ PY
       --data '{"model":"x","messages":[]}' "$gateway_url" 2>/dev/null
   }
   # Each answer below must be an explicit token: a failed exec or an empty reply never counts as a pass.
-  children_state() { "${sx[@]}" sh -c 'if pgrep -f "srd-web --gateway" >/dev/null; then echo alive; else echo gone; fi' 2>/dev/null; }
+  children_state() { "${sx[@]}" sh -c "$CHILDREN_PROBE" 2>/dev/null; }
   kill_file_state() { "${sx[@]}" sudo sh -c "if [ -e '$data_dir/KILL' ]; then echo present; else echo gone; fi" 2>/dev/null; }
   audit_kills() { # "yes" only when the audit log really holds a kill_on entry
     local n
