@@ -98,6 +98,13 @@
 .tt-sheet-dl dt{font-weight:600}
 .tt-sheet-dl dd{margin:0;overflow-wrap:anywhere}
 .tt-finish{margin:12px 0}
+.tt-feedback{margin:12px 0;display:grid;gap:10px}
+.tt-fb-rating{border:0;margin:0;padding:0}
+.tt-fb-rating legend{font-weight:600;margin-bottom:4px}
+.tt-fb-scale{gap:12px}
+.tt-fb-pt{display:inline-flex;align-items:center;gap:4px}
+.tt-fb-text,.tt-fb-answer{width:100%;box-sizing:border-box;font:inherit}
+.tt-fb-q{margin:4px 0 0}
 .tt-finish-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}
 .tt-finish-head h2{margin:0 0 4px}
 .tt-finish-head p{margin:0}
