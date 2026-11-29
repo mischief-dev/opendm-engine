@@ -22,6 +22,13 @@ Security model (local-only, single user):
 - `--save` and `--out-trace` paths are fixed at launch and keep the CLI's
   overwrite rule (`--force`).
 
+Gateway mode (`--gateway --public-origin https://<host>`, #181) is for the
+hosted playtest. One srd-web child runs per tester behind an authenticating
+gateway. The child still binds 127.0.0.1 only. The public origin joins the
+Host/Origin allowlist. The bearer token comes from `SRD_WEB_TOKEN`, which only
+the gateway holds and injects, so the page carries no `#token`. The server
+never prints that token. The token check is unchanged.
+
 Strictly Python 3.11+ stdlib.
 """
 
@@ -60,6 +67,17 @@ from .builder import (
 )
 from .human import HumanDriver, _sanitize_hook_for_hud, build_human_action_menu
 from .scenarios import load_scenario
+from .gateway_child import (
+    BROKER_CHILD_KEY_ENV,
+    BROKER_URL_ENV,
+    RUN_BEARER_ENV,
+    RUN_ID_RE,
+    BrokerClient,
+    BrokerError,
+    BrokerRefused,
+    check_gateway_spec,
+    is_llm_spec,
+)
 from .session import REACTION_POLICIES, load_session_checkpoint, run_interactive_session, save_session_checkpoint
 
 BIND_HOST = "127.0.0.1"
@@ -70,6 +88,15 @@ MAX_LOG_LINES = 20000
 MAX_LOG_LINE_CHARS = 2000
 MAX_LOG_PER_RESPONSE = 2000
 DEFAULT_WAIT_S = 20.0
+GATEWAY_TOKEN_ENV = "SRD_WEB_TOKEN"
+_GATEWAY_LOCK_TEXT = {
+    "feedback_required": "Share feedback on your last AI run to unlock the next one.",
+    "no_tokens": "You have no AI runs left for now. Offline play is still open.",
+    "cap_reached": "Today's AI budget is used up. Offline play is still open.",
+    "rate_limited": "Slow down a little, then try again.",
+    "paused": "The playtest is paused right now.",
+}
+_GATEWAY_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,256}$")
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WEB_ROOT = REPO_ROOT / "web"
@@ -83,6 +110,8 @@ STATIC_FILES: dict[str, str] = {
     "/tabletop-model.js": "tabletop/tabletop-model.js",
     "/builder-model.js": "tabletop/builder-model.js",
     "/builder-view.js": "tabletop/builder-view.js",
+    "/feedback-model.js": "tabletop/feedback-model.js",
+    "/feedback-view.js": "tabletop/feedback-view.js",
     "/tabletop.css": "tabletop/tabletop.css",
     "/styles.css": "styles.css",
     "/lib/board-view.js": "lib/board-view.js",
@@ -166,7 +195,34 @@ class TabletopConfig:
     dungeon: str | dict[str, Any] | None = None
     allow_short_rest: bool = True
     human_reactions: str = "manual"
+    gateway: bool = False
+    public_origin: str | None = None
+    trace_dir: Path | None = None  # gateway mode: every finished run's trace goes here (#181)
     extra: dict[str, Any] = field(default_factory=dict)
+
+
+def normalize_public_origin(raw: str) -> tuple[str, str]:
+    """Validate a `--public-origin` value and return `(origin, host)` (#181).
+
+    The value must be an `https://host[:port]` origin with no path, query, fragment
+    or credentials. `host` is the Host header value a browser sends for it.
+    """
+    if not isinstance(raw, str) or not raw or raw != raw.strip():
+        raise ValueError("--public-origin must be an https:// origin such as https://play.example.")
+    parts = urlsplit(raw)
+    if parts.scheme != "https":
+        raise ValueError("--public-origin must use https://.")
+    if parts.path not in ("", "/") or parts.query or parts.fragment or "@" in parts.netloc:
+        raise ValueError("--public-origin must be a bare origin: no path, query, fragment or credentials.")
+    try:
+        port = parts.port
+    except ValueError:
+        raise ValueError("--public-origin has an invalid port.") from None
+    hostname = (parts.hostname or "").lower()
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", hostname) or ".." in hostname:
+        raise ValueError("--public-origin must name a DNS host.")
+    host = hostname if port in (None, 443) else f"{hostname}:{port}"
+    return f"https://{host}", host
 
 
 def _clean_text(value: Any, *, label: str) -> str:
@@ -503,6 +559,7 @@ class TabletopSession:
         *,
         rules: RulesStore,
         nl_driver: BaseLLMDriver | None = None,
+        broker: Any = None,
     ) -> None:
         if not isinstance(config.human_reactions, str) or config.human_reactions not in REACTION_POLICIES:
             raise ValueError(
@@ -511,6 +568,11 @@ class TabletopSession:
         self.config = config
         self.rules = rules
         self.nl_driver = nl_driver
+        self.broker = broker  # gateway mode: the playtest broker client (gateway_child.BrokerClient)
+        self._gw_grant: dict[str, Any] | None = None  # the open run pass, kept across a save-and-resume
+        self.gateway_lock: dict[str, Any] | None = None  # why the broker refused the last run, for the UI
+        self._last_exc: BaseException | None = None
+        self._offline_runs = 0
         self._cv = threading.Condition()
         self.status = "builder" if config.builder_mode else "ready"  # builder | ready | running | awaiting_input | short_rest | finished | paused | error
         self._pending: str | None = None
@@ -665,6 +727,86 @@ class TabletopSession:
         )
 
     def _run(self) -> None:
+        if self.config.gateway:
+            self._run_gateway()
+        else:
+            self._run_body()
+
+    def _llm_seats(self) -> dict[str, str]:
+        """The driver specs of this run that make model calls, keyed 'party', 'enemy' or a combatant id."""
+        cfg = self.config
+        seats: dict[str, str] = {}
+        for key, spec in (("party", cfg.party_agent), ("enemy", cfg.enemy_agent)):
+            if is_llm_spec(spec):
+                seats[key] = str(spec)
+        for raw in cfg.seat_overrides or []:
+            cid, _, spec = str(raw).partition("=")
+            if is_llm_spec(spec):
+                seats[cid.strip()] = spec.strip()
+        return seats
+
+    def _run_gateway(self) -> None:
+        """One run behind the playtest gateway (#181): an LLM run first gets a run pass from the broker, offline runs don't.
+
+        The pass's bearer is only in this process's environment while its run plays. A paused run keeps its pass so
+        Resume continues it. Any other end reports `/runs/<id>/end` to the broker.
+        """
+        cfg = self.config
+        seats = self._llm_seats()
+        self._last_exc = None
+        with self._cv:
+            self.gateway_lock = None
+        grant = self._gw_grant if self._resume_from is not None else None
+        if self._gw_grant is not None and grant is None:
+            self._end_gateway_run({"outcome": "abandoned"})
+        if seats and grant is None:
+            try:
+                if self.broker is None:
+                    raise BrokerError("No playtest broker is configured.")
+                grant = self.broker.open_run("dungeon" if cfg.dungeon is not None else "encounter", seats)
+            except BrokerRefused as refused:
+                with self._cv:
+                    self.gateway_lock = {"status": refused.status, "reason": refused.reason}
+                    self.status = "error"
+                    self.error = _GATEWAY_LOCK_TEXT.get(refused.reason, "The playtest gateway did not start this run.")
+                    self._cv.notify_all()
+                return
+            except BrokerError as exc:
+                with self._cv:
+                    self.status = "error"
+                    self.error = str(exc)
+                    self._cv.notify_all()
+                return
+            self._gw_grant = grant
+        saved = (cfg.api_base, cfg.api_key_env)
+        if grant is not None:
+            os.environ[RUN_BEARER_ENV] = grant["run_bearer"]
+            cfg.api_base, cfg.api_key_env = grant["base_url"], RUN_BEARER_ENV
+        try:
+            self._run_body()
+        finally:
+            cfg.api_base, cfg.api_key_env = saved
+            os.environ.pop(RUN_BEARER_ENV, None)
+        if grant is None or self.status == "paused":
+            return
+        if self.status == "finished":
+            body: dict[str, Any] = {"outcome": "finished"}
+            if self.trace_written:
+                body["trace_file"] = f"{grant['run_id']}.trace.json"
+        else:
+            reason = getattr(self._last_exc, "reason", None)
+            body = {"outcome": "aborted", "reason": "cap_reached" if reason == "out_of_credits" else "error"}
+            if reason == "out_of_credits":
+                with self._cv:
+                    self.error = "This run stopped: the AI budget for it ran out."
+        self._end_gateway_run(body)
+
+    def _end_gateway_run(self, body: dict[str, Any]) -> None:
+        grant, self._gw_grant = self._gw_grant, None
+        if grant is not None and self.broker is not None:
+            self.broker.end_run(grant["run_id"], body)
+
+    def _run_body(self) -> None:
         cfg = self.config
         if cfg.dungeon is not None:
             self._run_dungeon()
@@ -697,6 +839,7 @@ class TabletopSession:
                     temperature=cfg.temperature,
                 )
             except Exception as exc:  # surfaced to the browser, never a traceback
+                self._last_exc = exc
                 with self._cv:
                     self.status = "error"
                     self.error = scrub_secrets(str(exc) or type(exc).__name__)
@@ -913,6 +1056,7 @@ class TabletopSession:
                 self._cv.notify_all()
             return
         except Exception as exc:
+            self._last_exc = exc
             with self._cv:
                 self.status = "error"
                 self.error = scrub_secrets(str(exc) or type(exc).__name__)
@@ -970,7 +1114,35 @@ class TabletopSession:
             suffix += 1
         return candidate
 
+    def _gateway_trace_path(self) -> Path:
+        """`<trace-dir>/<run_id>.trace.json` for a broker run, else the next free `offline-<n>.trace.json`."""
+        base = self.config.trace_dir
+        assert base is not None
+        grant = self._gw_grant
+        if grant is not None and RUN_ID_RE.fullmatch(str(grant.get("run_id"))):
+            return base / f"{grant['run_id']}.trace.json"
+        while True:
+            self._offline_runs += 1
+            candidate = base / f"offline-{self._offline_runs}.trace.json"
+            if not candidate.exists():
+                return candidate
+
     def _write_trace(self, transcript: dict[str, Any]) -> str | None:
+        if self.config.gateway and self.config.trace_dir is not None:
+            if transcript.get("kind") == "dungeon_trace":
+                from srd2024.arena import dungeon as dungeon_mod
+
+                dungeon_mod.scrub_dungeon_trace(transcript)
+            path = self._gateway_trace_path()
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(transcript, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            except OSError:
+                return "Trace not written. Use Export to download it."
+            self.trace_written = True
+            self.trace_autosaved = True
+            self.trace_path = path.name
+            return None
         path = self.config.out_trace
         autosave = False
         if path is None:
@@ -1320,6 +1492,8 @@ class TabletopSession:
                 "pause_reason": self.pause_reason,
                 "notice": self.notice,
                 "error": self.error,
+                # Gateway mode (#181): the page shows the feedback panel and the run lock from this.
+                "gateway": {"lock": copy.deepcopy(self.gateway_lock)} if self.config.gateway else None,
             }
 
     def trace(self) -> dict[str, Any]:
@@ -1451,9 +1625,20 @@ class TabletopServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 
-    def __init__(self, session: TabletopSession, *, host: str = BIND_HOST, port: int = 0, token: str | None = None) -> None:
+    def __init__(
+        self,
+        session: TabletopSession,
+        *,
+        host: str = BIND_HOST,
+        port: int = 0,
+        token: str | None = None,
+        public_origin: str | None = None,
+    ) -> None:
         if host != BIND_HOST:
             raise ValueError(f"srd-web only binds {BIND_HOST}; refusing host {host!r}.")
+        self.gateway = public_origin is not None
+        if self.gateway and (token is None or not _GATEWAY_TOKEN_RE.fullmatch(token)):
+            raise ValueError("Gateway mode needs a gateway-issued token of 32+ URL-safe characters.")
         self.session = session
         self.token = token or secrets.token_urlsafe(32)
         self.static = load_static_files()
@@ -1464,6 +1649,10 @@ class TabletopServer(ThreadingHTTPServer):
         self.port = bound
         self.allowed_hosts = {f"127.0.0.1:{bound}", f"localhost:{bound}"}
         self.allowed_origins = {f"http://{h}" for h in self.allowed_hosts}
+        if public_origin is not None:
+            origin, public_host = normalize_public_origin(public_origin)
+            self.allowed_hosts.add(public_host)
+            self.allowed_origins.add(origin)
 
     @property
     def url(self) -> str:
@@ -1505,6 +1694,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _check_origin(self, *, require: bool) -> None:
         host = self.headers.get("Host", "")
+        if self.server.gateway:
+            host = host.lower()  # DNS names are case-insensitive; the gateway's public host may arrive in any case
         if host not in self.server.allowed_hosts:
             raise ApiError(403, "Host not allowed.")
         origin = self.headers.get("Origin")
@@ -1578,6 +1769,11 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             parts = urlsplit(self.path)
             path = parts.path
+            if self.server.gateway and path == "/healthz" and method in ("GET", "HEAD"):
+                # The gateway's readiness probe needs no token and returns no data.
+                self._check_origin(require=False)
+                self._json(200, {"ok": True})
+                return
             if method in ("GET", "HEAD") and not path.startswith("/api/"):
                 self._check_origin(require=False)
                 if path not in self.server.static:
@@ -1894,6 +2090,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", default=False, help="Allow overwriting an existing --save, --out-trace, or --save-build file.")
     p.add_argument("--host", default=BIND_HOST, help="Only 127.0.0.1 is accepted.")
     p.add_argument("--port", type=int, default=0, help="Port on 127.0.0.1 (default 0: pick a free port).")
+    p.add_argument(
+        "--gateway",
+        action="store_true",
+        default=False,
+        help=f"Run as one tester's child behind the hosted-playtest gateway: the bearer comes from ${GATEWAY_TOKEN_ENV} and is never printed (#181).",
+    )
+    p.add_argument(
+        "--public-origin",
+        default=None,
+        help="The gateway's public https:// origin, added to the Host/Origin allowlist (needs --gateway).",
+    )
+    p.add_argument(
+        "--trace-dir",
+        default=None,
+        help="Gateway mode: write each finished run's trace here, as <run_id>.trace.json or offline-<n>.trace.json.",
+    )
     return p
 
 
@@ -1907,6 +2119,35 @@ def config_from_args(args: argparse.Namespace) -> TabletopConfig:
     builder_mode = bool(getattr(args, "builder", False)) or (
         args.scenario is None and args.resume_path is None and getattr(args, "dungeon", None) is None
     )
+    gateway = bool(getattr(args, "gateway", False))
+    public_origin = getattr(args, "public_origin", None)
+    if public_origin is not None and not gateway:
+        raise ValueError("--public-origin needs --gateway.")
+    trace_dir_raw = getattr(args, "trace_dir", None)
+    if trace_dir_raw is not None and not gateway:
+        raise ValueError("--trace-dir needs --gateway.")
+    if gateway:
+        if public_origin is None:
+            raise ValueError("--gateway needs --public-origin https://<host>.")
+        public_origin = normalize_public_origin(public_origin)[0]
+        if trace_dir_raw is None:
+            raise ValueError("--gateway needs --trace-dir.")
+        if args.save_path is None:
+            raise ValueError("--gateway needs --save.")
+        # The gateway owns LLM access: seats get a per-run pass from its broker, never a key or endpoint of their own.
+        for flag, value in (
+            ("--out-trace", args.out_trace),
+            ("--api-base", args.api_base),
+            ("--api-key-env", args.api_key_env),
+            ("--nl-driver", args.nl_driver),
+            ("--save-build", getattr(args, "save_build", None)),
+        ):
+            if value is not None:
+                raise ValueError(f"{flag} is not allowed with --gateway.")
+        check_gateway_spec(args.party_agent, "--party-agent")
+        check_gateway_spec(args.enemy_agent, "--enemy-agent")
+        for raw in args.seats or []:
+            check_gateway_spec(str(raw).partition("=")[2], "--seat")
     if args.max_rounds is not None and args.max_rounds < 1:
         raise ValueError("--max-rounds must be >= 1.")
     if args.max_actions_per_turn < 1:
@@ -1918,7 +2159,14 @@ def config_from_args(args: argparse.Namespace) -> TabletopConfig:
     save_build = Path(args.save_build).expanduser() if getattr(args, "save_build", None) else None
     resume_path = Path(args.resume_path).expanduser() if args.resume_path else None
     output_paths = [("--save", save_path), ("--out-trace", out_trace), ("--save-build", save_build)]
+    # After an idle reap the gateway respawns a child with `--resume X --save X`: saving over the checkpoint it
+    # resumes from is the point, so that one pair needs no --force.
+    gateway_resave = (
+        gateway and save_path is not None and resume_path is not None and save_path.resolve() == resume_path.resolve()
+    )
     for label, path in output_paths:
+        if label == "--save" and gateway_resave:
+            continue
         if path is not None and path.exists() and not args.force:
             raise FileExistsError(f"Refusing to overwrite '{path}' ({label}). Pass --force to replace it.")
     resolved_outputs: dict[Path, str] = {}
@@ -1953,6 +2201,9 @@ def config_from_args(args: argparse.Namespace) -> TabletopConfig:
         builder_mode=builder_mode,
         dungeon=getattr(args, "dungeon", None) if not builder_mode else None,
         human_reactions=getattr(args, "human_reactions", "manual"),
+        gateway=gateway,
+        public_origin=public_origin,
+        trace_dir=Path(trace_dir_raw).expanduser() if trace_dir_raw is not None else None,
     )
 
 
@@ -1981,20 +2232,39 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = config_from_args(args)
         rules = load_rules_store(args.rules)
-        session = TabletopSession(config, rules=rules, nl_driver=build_nl_driver(config, rules))
-        server = TabletopServer(session, port=args.port)
+        token = None
+        broker = None
+        if config.gateway:
+            # Take the secrets out of the environment so nothing this process starts inherits them.
+            token = os.environ.pop(GATEWAY_TOKEN_ENV, "").strip()
+            if not _GATEWAY_TOKEN_RE.fullmatch(token):
+                raise ValueError(f"--gateway needs ${GATEWAY_TOKEN_ENV}: 32+ URL-safe characters, set by the gateway.")
+            broker = BrokerClient(os.environ.get(BROKER_URL_ENV, ""), os.environ.pop(BROKER_CHILD_KEY_ENV, "").strip())
+        session = TabletopSession(config, rules=rules, nl_driver=build_nl_driver(config, rules), broker=broker)
+        server = TabletopServer(session, port=args.port, token=token, public_origin=config.public_origin)
     except (ValueError, FileExistsError, FileNotFoundError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
-    print("srd-web: local 5e 2024 (SRD 5.2) tabletop on 127.0.0.1 only. Open this URL (it carries this launch's token):")
-    print(server.url, flush=True)
-    print("Press Ctrl-C to stop. A running session pauses (and saves when --save was given).", file=sys.stderr, flush=True)
+    if config.gateway:
+        # Never print the token. The gateway already knows it and the port it chose.
+        print(f"srd-web: gateway child on 127.0.0.1:{server.port} for {config.public_origin}", flush=True)
+        import signal
+
+        def _on_sigterm(_signum: int, _frame: Any) -> None:
+            # The gateway's stop: unwind like Ctrl-C, so a running session pauses and saves to --save.
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGTERM, _on_sigterm)
+    else:
+        print("srd-web: local 5e 2024 (SRD 5.2) tabletop on 127.0.0.1 only. Open this URL (it carries this launch's token):")
+        print(server.url, flush=True)
+        print("Press Ctrl-C to stop. A running session pauses (and saves when --save was given).", file=sys.stderr, flush=True)
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         pass
     finally:
-        session.shutdown()
+        session.shutdown(timeout=4.0 if config.gateway else 5.0)
         server.server_close()
     return 0
 
