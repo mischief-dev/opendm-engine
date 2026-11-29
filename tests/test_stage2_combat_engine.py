@@ -1253,6 +1253,22 @@ class TestMonstersAndTurnEconomy(unittest.TestCase):
         self.assertNotIn("unconscious", _condition_names(pc_woke))
         self.assertIn("prone", _condition_names(pc_woke))
 
+        # #162: the turn's movement was set while Unconscious (speed 0). After the nat-20 revive it comes back,
+        # so Stand Up is offered and legal, costing half speed.
+        self.assertEqual(pc_woke["movement_remaining_ft"], 30)
+        from srd2024.arena.runner import build_observation
+        from srd2024.arena import load_scenario
+        obs = build_observation(r_ds_nat20["state"], "pc-1", load_scenario("goblin-ambush", self.rules), {}, [], {},
+                                self.rules)
+        self.assertTrue(obs["legal_actions"]["can_stand_up"])
+        r_stand = step(r_ds_nat20["state"], {"type": "move", "actor_id": "pc-1", "to": pc_woke["position"],
+                                              "stand_up": True}, self.rules)
+        self.assertEqual(r_stand["status"], "ok", r_stand.get("error"))
+        stood = r_stand["state"]["combatants"]["pc-1"]
+        self.assertNotIn("prone", _condition_names(stood))
+        self.assertEqual(stood["movement_remaining_ft"], 15)
+        self.assertEqual([e["movement_cost_ft"] for e in r_stand["events"] if e["type"] == "stood_up"], [15])
+
 
 if __name__ == "__main__":
     unittest.main()
