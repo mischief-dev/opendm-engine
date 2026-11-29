@@ -137,6 +137,8 @@ class Gateway:
     def _engage_kill(self, source: str) -> None:
         with self._kill_lock:
             if self._killed:
+                if source == "admin":  # an admin kill upgrades a file kill and is never downgraded (#193 MF1)
+                    self._kill_source = "admin"
                 return
             self._killed = True
             self._kill_source = source
@@ -147,8 +149,17 @@ class Gateway:
     def set_kill(self, on: bool) -> None:
         kf = self.config.effective_kill_file
         if on:
+            # Latch as admin BEFORE touching the file, so a request or housekeeping tick in between can't engage it
+            # as a file kill that `kill off` would then clear (#193 MF1).
+            with self._kill_lock:
+                was = self._killed
+                self._killed = True
+                self._kill_source = "admin"
             kf.touch()
-            self._engage_kill("admin")
+            if not was:
+                self.audit.write("kill_on", source="admin")
+                n = self.children.stop_all(reason="kill")
+                self.audit.write("kill_children", stopped=n)
         else:
             kf.unlink(missing_ok=True)
             with self._kill_lock:

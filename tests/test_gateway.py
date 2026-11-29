@@ -484,6 +484,46 @@ class TestKillSwitchAndAudit(GatewayCase):
         self.assertIn("kill_on", events)
         self.assertIn("kill_off", events)
 
+    def test_admin_kill_over_an_active_file_kill_survives_kill_off(self) -> None:
+        """#193 MF1 (a): file kill engaged, then set_kill(True), then the file goes: still killed."""
+        self.config.effective_kill_file.touch()
+        self.assertEqual(self.req("GET", "/healthz")[0], 503)  # engaged as a file kill
+        self.gw.set_kill(True)
+        self.config.effective_kill_file.unlink()
+        self.assertEqual(self.req("GET", "/healthz")[0], 503)
+        self.assertEqual(self.gw._kill_source, "admin")
+
+    def test_a_file_engage_during_an_admin_kill_keeps_source_admin(self) -> None:
+        """#193 MF1 (b)."""
+        self.gw.set_kill(True)
+        self.gw._engage_kill("kill_file")
+        self.assertEqual(self.gw._kill_source, "admin")
+        self.config.effective_kill_file.unlink()
+        self.assertTrue(self.gw.killed())
+
+    def test_a_check_between_admin_latch_and_file_touch_cant_make_it_a_file_kill(self) -> None:
+        """#193 MF1 (c): a request or housekeeping tick racing set_kill(True) sees an admin kill, not a file kill."""
+        from unittest import mock
+
+        kf = self.config.effective_kill_file
+        real_touch = Path.touch
+        seen: list[bool] = []
+
+        def touch_with_a_check_first(path: Path, *a: Any, **k: Any) -> None:
+            if path == kf:
+                seen.append(self.gw.killed())  # the "request in between"
+                real_touch(path, *a, **k)
+                seen.append(self.gw.killed())  # the next housekeeping tick, file now present
+            else:
+                real_touch(path, *a, **k)
+
+        with mock.patch.object(Path, "touch", touch_with_a_check_first):
+            self.gw.set_kill(True)
+        self.assertEqual(seen, [True, True])
+        self.assertEqual(self.gw._kill_source, "admin")
+        kf.unlink()
+        self.assertEqual(self.req("GET", "/healthz")[0], 503, "kill off can't clear an admin kill")
+
     def test_an_in_process_kill_stays_latched_when_the_file_goes(self) -> None:
         self.gw.set_kill(True)
         self.config.effective_kill_file.unlink()
