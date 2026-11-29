@@ -159,6 +159,19 @@ class ValidatorTests(unittest.TestCase):
         del self._obj("vault-door")["hp"]
         self.assertProblem("needs objects.vault-door.hp")
 
+    def test_damage_dice_must_parse(self) -> None:
+        bash = next(a for a in self._obj("vault-door")["actions"] if a["id"] == "bash")
+        bash["damage"]["dice"] = "banana"
+        self.assertProblem("damage.dice")
+
+    def test_give_items_needs_contents(self) -> None:
+        del self._obj("chest-01")["contents"]
+        self.assertProblem("is not in objects.chest-01.contents")
+
+    def test_links_must_be_a_list(self) -> None:
+        self._obj("lever-01")["actions"][0]["on_success"]["links"] = "vault-door"
+        self.assertProblem("links must be a list")
+
     def test_choice_option_names_a_missing_resolution(self) -> None:
         self.raw["choices"][0]["options"][0]["resolution"] = "nowhere"
         self.assertProblem("is not a resolution")
