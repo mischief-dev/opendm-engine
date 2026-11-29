@@ -1387,6 +1387,8 @@ def get_builder_catalog(rules: RulesStore) -> dict[str, Any]:
 # Launch Payload Compiler (Single Encounter or 3-Room Dungeon)
 # ----------------------------------------------------------------------
 
+BUILDER_DEFAULT_MAX_ROUNDS = 12  # the builder's per-room round cap when nothing sets one (#164)
+
 _LAUNCH_KEYS: frozenset[str] = frozenset(
     {
         "mode",
@@ -1399,6 +1401,7 @@ _LAUNCH_KEYS: frozenset[str] = frozenset(
         "seed",
         "allow_short_rest",
         "human_reactions",
+        "max_rounds",  # #164: default round cap for rooms that don't set their own
     }
 )
 _ROOM_KEYS: frozenset[str] = frozenset(
@@ -1506,6 +1509,11 @@ def compile_launch_payload(
     if play_as not in ("party", "dm") and play_as not in seen_pc_ids:
         raise ValueError(f"'play_as' must be 'party', 'dm', or a party PC id (got {play_as!r}).")
 
+    # #164: a room's own max_rounds wins, then this payload-level default, then BUILDER_DEFAULT_MAX_ROUNDS.
+    default_max_rounds = body.get("max_rounds", BUILDER_DEFAULT_MAX_ROUNDS)
+    if not _is_int(default_max_rounds) or not (1 <= default_max_rounds <= 50):
+        raise ValueError("'max_rounds' must be an integer between 1 and 50.")
+
     raw_rooms = body.get("rooms")
     expected_rooms = 1 if mode == "encounter" else MAX_DUNGEON_ROOMS
     if not isinstance(raw_rooms, list) or len(raw_rooms) != expected_rooms:
@@ -1523,7 +1531,7 @@ def compile_launch_payload(
 
         room_name = str(room.get("name") or f"Room {r_idx + 1}").strip()[:80]
         room_id = _slugify_id(str(room.get("id") or f"room-{r_idx + 1}"), f"room-{r_idx + 1}")
-        max_rounds = room.get("max_rounds", 12)
+        max_rounds = room.get("max_rounds", default_max_rounds)
         if not _is_int(max_rounds) or not (1 <= max_rounds <= 50):
             raise ValueError(f"rooms[{r_idx}].max_rounds must be an integer between 1 and 50.")
 
@@ -1651,6 +1659,7 @@ def compile_launch_payload(
         "tier": tier,
         "party_level": party_level,
         "allow_short_rest_between_rooms": allow_short_rest,
+        **({"max_rounds": default_max_rounds} if "max_rounds" in body else {}),
         "party": compiled_party,
         "rooms": compiled_rooms,
     }
@@ -1825,12 +1834,12 @@ def normalize_builder_payload(
                 "height_ft": height_ft,
                 "bounds": out_bounds,
                 "terrain": out_terrain,
-                "max_rounds": int(raw_room.get("max_rounds", 12)),
+                "max_rounds": int(raw_room.get("max_rounds", body.get("max_rounds", BUILDER_DEFAULT_MAX_ROUNDS))),
                 "enemies": enemies,
             }
         )
 
-    return {
+    draft: dict[str, Any] = {
         "mode": mode,
         "name": str(spec_obj["name"]),
         "party": party_rows,
@@ -1842,6 +1851,9 @@ def normalize_builder_payload(
         "allow_short_rest": bool(compiled["allow_short_rest"]),
         "human_reactions": str(compiled.get("human_reactions", "manual")),
     }
+    if "max_rounds" in body:  # #164: the payload-level default round cap survives a save/load round trip
+        draft["max_rounds"] = int(body["max_rounds"])
+    return draft
 
 
 def _import_party_entries(raw_party: Any, rules: RulesStore) -> list[dict[str, Any]]:
@@ -1914,12 +1926,15 @@ def import_builder_json(
         allow_short_rest = raw.get("allow_short_rest_between_rooms", raw.get("allow_short_rest", True))
         if not isinstance(allow_short_rest, bool):
             raise KeyError("'allow_short_rest_between_rooms' must be a boolean.")
+        dungeon_max_rounds = raw.get("max_rounds", BUILDER_DEFAULT_MAX_ROUNDS)  # #164: rooms that don't set one
+        if not _is_int(dungeon_max_rounds) or not (1 <= dungeon_max_rounds <= 50):
+            raise ValueError("'max_rounds' must be an integer between 1 and 50.")
 
         room_rows: list[dict[str, Any]] = []
         for idx, room in enumerate(raw_rooms):
             if not isinstance(room, dict):
                 raise ValueError(f"rooms[{idx}] must be an object.")
-            max_rounds = room.get("max_rounds", 12)
+            max_rounds = room.get("max_rounds", dungeon_max_rounds)
             if not _is_int(max_rounds) or not (1 <= max_rounds <= 50):
                 raise ValueError(f"rooms[{idx}].max_rounds must be an integer between 1 and 50.")
 
@@ -1981,6 +1996,7 @@ def import_builder_json(
                 "seed": 42,
                 "allow_short_rest": allow_short_rest,
                 "human_reactions": "manual",
+                **({"max_rounds": int(dungeon_max_rounds)} if "max_rounds" in raw else {}),
             },
         }
 

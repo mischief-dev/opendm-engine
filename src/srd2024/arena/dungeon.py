@@ -404,7 +404,7 @@ def list_builtin_dungeons() -> list[dict[str, Any]]:
             {
                 "id": r["id"],
                 "name": r["name"],
-                "max_rounds": int(r.get("max_rounds", 10)),
+                "max_rounds": int(r.get("max_rounds", raw.get("max_rounds", DEFAULT_ROOM_MAX_ROUNDS))),
                 "enemy_summary": [_summarize_enemy_entry(e) for e in r["enemies"]],
             }
             for r in raw["rooms"]
@@ -437,6 +437,20 @@ def _parse_pos(raw_pos: Any, label: str) -> dict[str, int]:
         raise ValueError(f"{label} position coordinates must be integers.") from exc
 
 
+DEFAULT_ROOM_MAX_ROUNDS = 10
+
+
+def _validated_max_rounds(value: Any, where: str) -> int | None:
+    """A `max_rounds` value from a dungeon or room definition (#164): None when absent, else an int >= 1."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{where} max_rounds must be an integer, got {value!r}.")
+    if value < 1:
+        raise ValueError(f"{where} max_rounds must be >= 1, got {value}.")
+    return value
+
+
 def _compile_raw_dungeon(
     raw: dict[str, Any],
     rules: RulesStore,
@@ -460,6 +474,8 @@ def _compile_raw_dungeon(
         raise ValueError(f"Dungeon '{dungeon_id}' must define a non-empty 'party' list.")
     if not isinstance(rooms_raw, list) or not rooms_raw:
         raise ValueError(f"Dungeon '{dungeon_id}' must define a non-empty 'rooms' list.")
+    # #164: round cap per room. A room's own `max_rounds` wins, then the dungeon-level `max_rounds`, then the default.
+    dungeon_max_rounds = _validated_max_rounds(raw.get("max_rounds"), f"Dungeon '{dungeon_id}'")
 
     compiled_party: list[dict[str, Any]] = []
     party_ids: list[str] = []
@@ -521,9 +537,8 @@ def _compile_raw_dungeon(
             raise ValueError(f"Dungeon '{dungeon_id}' has duplicate room id '{rid}'.")
         seen_room_ids.add(rid)
 
-        max_rounds = int(rraw.get("max_rounds") or 10)
-        if max_rounds < 1:
-            raise ValueError(f"Room '{rid}' max_rounds must be >= 1, got {max_rounds}.")
+        room_max_rounds = _validated_max_rounds(rraw.get("max_rounds"), f"Room '{rid}'")
+        max_rounds = next(v for v in (room_max_rounds, dungeon_max_rounds, DEFAULT_ROOM_MAX_ROUNDS) if v is not None)
 
         bounds = validate_bounds(rraw.get("bounds"))
         terrain = validate_terrain(rraw.get("terrain"))
@@ -646,6 +661,7 @@ def _compile_raw_dungeon(
         "tier": tier,
         "party_level": party_level,
         "allow_short_rest_between_rooms": bool(raw.get("allow_short_rest_between_rooms", True)),
+        **({"max_rounds": dungeon_max_rounds} if dungeon_max_rounds is not None else {}),
         "party": compiled_party,
         "party_ids": party_ids,
         "rooms": compiled_rooms,
