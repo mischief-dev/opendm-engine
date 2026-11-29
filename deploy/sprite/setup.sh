@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # H1 (#189): one-time setup INSIDE the live Sprite `srd-playtest-live`, run as root by Infra Ops, only after the
-# CTO's sign-off and Patrick's approval. Apply the egress policy (deploy/sprite/network-policy.json) from outside
-# FIRST: setup checks it before installing anything, and the final self-test needs it.
+# CTO's sign-off and Patrick's approval. Create the connector (Gate 1) and apply the egress policy
+# (deploy/sprite/network-policy.json) from outside FIRST, and record the policy's API read-back in the run log:
+# setup proves egress closed before installing anything, and the final self-test needs it.
 #
 #   sudo bash setup.sh <app.tar> <gateway.json> <commit-sha>
 #
@@ -15,7 +16,8 @@
 #   /usr/local/sbin/srd-playtest-launch    the launcher, only if its SHA-256 matches LAUNCHER.sha256 (hash pin)
 #   /usr/local/bin/srdgw                   the operator CLI wrapper (runs the launcher in --cli mode)
 # and creates user srdgw (uid/gid 10001, no shell, no sudo) and /srv/srd-playtest/data (srdgw 0700). Then it runs
-# `srd-playtest-launch --self-test` and, only if that passes, registers the `srd-gateway` service.
+# `srd-playtest-launch --self-test`. It installs only: it never creates or starts the `srd-gateway` service. That is
+# its own operator step, once --self-test passes and the deploy is ready to serve (#207 F4; docs/hosting.md 4.8).
 #
 # It refuses to continue on any mismatch. Set DRY_RUN=1 to print every command instead of running it (tests).
 set -euo pipefail
@@ -59,8 +61,9 @@ ok = (p.get("auth") == "none" and not p.get("api_key_env") and not p.get("api_ke
 sys.exit(0 if ok else 1)
 PY
 
-# 2b. The egress policy must already be applied (from outside) BEFORE setup: the self-test at the end checks it,
-#     and setup needs no network (everything was pushed with `sprite file push`). (#203 MF4)
+# 2b. Egress must already be closed (policy applied from outside) BEFORE setup installs anything: the self-test at
+#     the end checks it, and setup needs no network (everything was pushed with `sprite file push`). (#203 MF4)
+#     The launcher uses /.sprite/policy/network.json if present, else a mandatory behavioural probe (#207).
 if [ "$DRY_RUN" = 1 ]; then
   run python3 "$HERE/srd_playtest_launch.py" --check-egress-policy
 else
@@ -102,8 +105,7 @@ run install -d -o srdgw -g srdgw -m 0700 /srv/srd-playtest "$DATA"
 run install -o root -g root -m 0755 "$HERE/srd_playtest_launch.py" "$LAUNCHER"
 run sh -c "printf '%s\n' '#!/bin/sh' '# Operator CLI for the playtest gateway (#189): runs as srdgw inside the hardened launcher.' 'exec /usr/bin/sudo -n $LAUNCHER --cli -- \"\$@\"' > '$WRAPPER' && chown root:root '$WRAPPER' && chmod 0755 '$WRAPPER'"
 
-# 7. Self-test, then the service, only if every check passes.
+# 7. Self-test. setup installs only; the `srd-gateway` service is created and started as its own step (#207 F4).
 run sudo -n "$LAUNCHER" --self-test
-run sprite-env services delete srd-gateway || true
-run sprite-env services create srd-gateway --cmd /usr/bin/sudo --args "-n,$LAUNCHER" --http-port 8080 --no-stream
-echo "setup: done (commit $SHA). The URL stays url-auth sprite until the CTO and Patrick sign off." >&2
+echo "setup: installed (commit $SHA). No service was created: that's its own step (docs/hosting.md 4.8), after" \
+  "--self-test passes and only once the deploy is ready to serve. The URL stays url-auth sprite." >&2

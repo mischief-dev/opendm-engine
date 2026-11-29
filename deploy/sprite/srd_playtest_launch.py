@@ -18,7 +18,10 @@ Steps, in order:
 3. Root-side checks: app code matches the install manifest; every app file and directory, every exec'd binary and
    every directory from / down to them is root-owned and not group/other writable (E_CODE_TAMPERED, E_CODE_PERMS); config is root:srdgw 0640, provider.auth "none", no key fields
    (E_CONFIG); data dir is srdgw 0700 (E_DATA_PERMS); user srdgw is uid/gid 10001 with no sudo-capable group
-   (E_USER); the Sprite's egress policy allows exactly api.sprites.dev (E_EGRESS_POLICY).
+   (E_USER); egress proven closed before anything starts: /.sprite/policy/network.json, if present, allows exactly
+   api.sprites.dev (E_EGRESS_POLICY); if it's absent (ENOENT only; Sprites 0.0.5 doesn't expose it), a mandatory
+   behavioural probe (example.com and generativelanguage.googleapis.com REFUSED/NXDOMAIN, raw-IP connect fails,
+   api.sprites.dev resolves). Any other read error refuses. The proof path used is printed (#207).
 4. Hide /.sprite (the management socket, policies and logs) under an empty read-only tmpfs, in this namespace
    only; refuse if /.sprite is missing or can't be listed first (E_HIDE_FAILED).
 5. Drop to srdgw with setpriv (no supplementary groups, no_new_privs, empty inheritable and bounding capability
@@ -72,6 +75,9 @@ EGRESS_CANARY = "example.com"
 # A raw-IP connect the egress policy must block ("Raw IP connections are blocked unless the IP was resolved from an
 # allowed domain", Sprites docs). Public anycast resolver; any reachable answer means egress is open.
 EGRESS_RAW_IP = ("1.1.1.1", 443)
+# With no policy file to read (#207), the root-side probe also asks for the provider's own host: the key lives in the
+# connector, so the gateway must never reach Google directly.
+EGRESS_PROBE_CANARIES = (EGRESS_CANARY, "generativelanguage.googleapis.com")
 DNS_REFUSED, DNS_NXDOMAIN = 5, 3
 PORT = 8080
 EX_CONFIG = 78
@@ -365,13 +371,37 @@ def check_user(h: Host) -> None:
         raise LaunchError("E_USER", f"{USER} must not be in {sorted(set(groups) & SUDO_GROUPS)}")
 
 
-def check_egress_policy(h: Host, path: Path = NETWORK_POLICY) -> None:
-    """The policy file is read-only inside the Sprite and set from outside (docs). It must allow exactly
-    api.sprites.dev: no `include: defaults`, no wildcard, nothing else."""
+def check_egress_policy(h: Host, path: Path = NETWORK_POLICY) -> str:
+    """Prove the Sprite's egress is closed to all but api.sprites.dev, before anything is installed or started.
+
+    Returns the proof path used, "policy-file" or "probe", so the caller can print it.
+
+    - The policy file is present: it must allow exactly api.sprites.dev. That means no `include: defaults`, no
+      wildcard and nothing else; a mismatch or bad JSON is E_EGRESS_POLICY. The file is read-only inside the Sprite
+      and set from outside (docs).
+    - The file is absent (ENOENT only: Sprites 0.0.5 doesn't expose it, #207): the behavioural probe is mandatory.
+      Every canary must answer REFUSED/NXDOMAIN, a raw-IP connect must fail, and api.sprites.dev must resolve
+      (E_EGRESS_OPEN, E_EGRESS_UNPROVEN, E_EGRESS_BLOCKED). A probe can't prove "only api.sprites.dev": that
+      exactness comes from the operator's API read-back of the policy, recorded in the run log before setup.
+    - Any other read error (EACCES, a dangling symlink, ...) refuses: we don't know what we couldn't read.
+    """
     try:
-        pol = json.loads(h.read_bytes(path, limit=1 << 20))
-    except (OSError, ValueError) as exc:
-        raise LaunchError("E_EGRESS_POLICY", f"can't read the Sprite network policy {path}: {exc}",
+        raw = h.read_bytes(path, limit=1 << 20)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT and not h.exists(path):
+            failed = egress_probe(h, EGRESS_PROBE_CANARIES)
+            if failed:
+                raise LaunchError(failed[0], f"{path} is absent and the egress probe failed: {', '.join(failed)}. "
+                                  + INNER_HINTS.get(failed[0], ""),
+                                  "Apply deploy/sprite/network-policy.json from outside and read it back (README).")
+            return "probe"
+        name = errno.errorcode.get(exc.errno or 0, "unknown error")
+        raise LaunchError("E_EGRESS_POLICY", f"can't read the Sprite network policy {path} ({name}): {exc}",
+                          "Only a missing file (ENOENT) falls back to the egress probe; anything else refuses.") from exc
+    try:
+        pol = json.loads(raw)
+    except ValueError as exc:
+        raise LaunchError("E_EGRESS_POLICY", f"the Sprite network policy {path} isn't valid JSON: {exc}",
                           "Apply deploy/sprite/network-policy.json from outside (see README).") from exc
     rules = pol.get("rules") if isinstance(pol, dict) else None
     want = [{"action": "allow", "domain": ALLOWED_EGRESS}]
@@ -379,6 +409,14 @@ def check_egress_policy(h: Host, path: Path = NETWORK_POLICY) -> None:
             dict(sorted(w.items())) for w in want] or len(rules) != 1:
         raise LaunchError("E_EGRESS_POLICY", f"the network policy must allow only {ALLOWED_EGRESS}; got {rules!r}"[:300],
                           "An empty rule list means unrestricted (docs). Apply deploy/sprite/network-policy.json.")
+    return "policy-file"
+
+
+EGRESS_PROOF_TEXT = {
+    "policy-file": f"egress proof: policy file {NETWORK_POLICY} allows exactly {ALLOWED_EGRESS}",
+    "probe": f"egress proof: behavioural probe ({NETWORK_POLICY} absent); exactness rests on the operator's API "
+             "read-back in the run log",
+}
 
 
 def hide_sprite_dir(h: Host, sprite_dir: Path = SPRITE_DIR) -> None:
@@ -452,12 +490,19 @@ def inner_checks(h: Host, *, egress: bool = True, scan_paths: tuple[Path, ...] =
 def egress_checks(h: Host) -> list[str]:
     """#203 MF2: egress is closed only on POSITIVE proof: the canary's DNS answer is REFUSED or NXDOMAIN (a timeout or
     SERVFAIL proves nothing) AND a raw-IP connect fails. The allowed domain must still resolve."""
+    return egress_probe(h, (EGRESS_CANARY,))
+
+
+def egress_probe(h: Host, canaries: tuple[str, ...]) -> list[str]:
+    """The failed codes, in order: an answer for a canary or a raw-IP connect is E_EGRESS_OPEN; no definite
+    REFUSED/NXDOMAIN (timeout, SERVFAIL) is E_EGRESS_UNPROVEN; api.sprites.dev not resolving is E_EGRESS_BLOCKED."""
     out: list[str] = []
-    rcode = h.dns_rcode(EGRESS_CANARY)
-    if rcode == 0:
-        out.append("E_EGRESS_OPEN")
-    elif rcode not in (DNS_REFUSED, DNS_NXDOMAIN):
-        out.append("E_EGRESS_UNPROVEN")
+    for name in canaries:
+        rcode = h.dns_rcode(name)
+        if rcode == 0:
+            out.append("E_EGRESS_OPEN")
+        elif rcode not in (DNS_REFUSED, DNS_NXDOMAIN):
+            out.append("E_EGRESS_UNPROVEN")
     if h.tcp_connect(*EGRESS_RAW_IP):
         out.append("E_EGRESS_OPEN")
     if not h.resolves(ALLOWED_EGRESS):
@@ -553,8 +598,10 @@ def in_namespace(h: Host, mode: str, cli_args: list[str] | None, stop: StopState
     check_config(h)
     check_data_dir(h)
     check_user(h)
+    egress_proof = None
     if mode != "cli":
-        check_egress_policy(h)
+        egress_proof = check_egress_policy(h)
+        print(f"srd-playtest-launch: {EGRESS_PROOF_TEXT[egress_proof]}", file=sys.stderr)
     hide_sprite_dir(h)
     inner = drop_prefix(tools) + [str(tools["python"]), "-I", str(Path(__file__).resolve()), "--inner-check"]
     if mode == "cli":
@@ -572,7 +619,7 @@ def in_namespace(h: Host, mode: str, cli_args: list[str] | None, stop: StopState
                           "All failed checks: " + ", ".join(failed))
     stop.abort_if_stopped()
     if mode == "self-test":
-        print(json.dumps({"ok": True, "checks": "all passed"}))
+        print(json.dumps({"ok": True, "checks": "all passed", "egress_proof": egress_proof}))
         return 0
     if mode == "cli":
         os.execve(str(tools["setpriv"]), drop_prefix(tools) + gateway_argv(cli_args, tools), MIN_ENV)
@@ -616,10 +663,11 @@ def main(argv: list[str], h: Host | None = None) -> int:
         return 0
     if argv[:1] == ["--check-egress-policy"]:  # setup.sh's precondition (#203 MF4)
         try:
-            check_egress_policy(h)
+            proof = check_egress_policy(h)
         except LaunchError as exc:
             print(f"srd-playtest-launch: [{exc.code}]: {exc.message}\n  {exc.hint}", file=sys.stderr)
             return EX_CONFIG
+        print(f"srd-playtest-launch: {EGRESS_PROOF_TEXT[proof]}")
         return 0
     if argv[:1] == ["--inner-check"]:
         failed = inner_checks(h, egress="--no-egress" not in argv)
