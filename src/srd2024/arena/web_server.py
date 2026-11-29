@@ -31,6 +31,7 @@ import argparse
 import copy
 import hmac
 import json
+import os
 import re
 import secrets
 import sys
@@ -941,7 +942,8 @@ class TabletopSession:
             return path.name
 
     def _next_auto_trace_path(self, transcript: dict[str, Any]) -> Path:
-        base_dir = self.config.auto_trace_dir or DEFAULT_AUTO_TRACE_DIR
+        env_dir = os.environ.get("SRD_AUTO_TRACE_DIR", "").strip()
+        base_dir = self.config.auto_trace_dir or (Path(env_dir) if env_dir else DEFAULT_AUTO_TRACE_DIR)
         dg = transcript.get("dungeon") or {}
         raw_id = str(dg.get("id") or self._scenario_id or "dungeon")
         safe_id = re.sub(r"[^A-Za-z0-9._-]", "-", raw_id).strip("-") or "dungeon"
