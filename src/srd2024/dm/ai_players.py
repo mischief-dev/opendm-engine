@@ -8,11 +8,12 @@ so an AI seat knows exactly what that player would know. In order of preference 
 
 1. answers an open choice it may answer with the first option;
 2. uses a visible object that has an available action (never an undo action such as
-   close or push), walking next to it first; it also walks back to a remembered object
-   that a party-scoped `object_used` hook says changed out of sight;
+   close or push), walking next to it first;
 3. walks toward the nearest frontier tile (a known open tile next to an unknown tile),
    up to EXPLORATION_MOVE_FT per turn, pathing over tiles it knows are open;
-4. waits.
+4. with no frontier left, walks back to look at a remembered closed door that is out of
+   sight (it may have changed, e.g. a lever elsewhere unbarred it);
+5. waits.
 
 Combat reuses `arena.agents.HeuristicTacticalDriver` through `arena.runner.build_observation`.
 That observation is built from the full combat state (the runner's partial-observability
@@ -115,19 +116,10 @@ def candidate_exploration_intents(view: dict[str, Any], viewer_id: str) -> list[
     blocked = {_xy(t["pos"]) for t in view["map"]["tokens"] if t["id"] != viewer_id}
     open_.add(here)
     visible = {k for k, v in view["map"]["visibility"].items() if v == "visible"}
-    # Objects the party heard change out of sight (object_used hooks name the new state).
-    heard: dict[str, str] = {}
-    for h in view.get("hooks") or []:
-        res = (h.get("payload") or {}).get("result") if h.get("hook") == "object_used" else None
-        if isinstance(res, dict):
-            heard[str(res.get("object_id"))] = str(res.get("state_after"))
-            for le in res.get("linked_effects") or []:
-                heard[str(le.get("object_id"))] = str(le.get("state_after"))
     for obj in view["map"]["objects"]:
         in_view = f"{obj['pos']['x']},{obj['pos']['y']}" in visible
         acts = [a for a in obj.get("actions") or [] if a not in UNDO_ACTIONS]
-        stale = not in_view and obj["id"] in heard and heard[obj["id"]] != obj.get("state")
-        if not stale and (not acts or not in_view):
+        if not acts or not in_view:
             continue
         op = _xy(obj["pos"])
         if in_view and max(abs(op[0] - here[0]), abs(op[1] - here[1])) <= 5:
@@ -151,6 +143,19 @@ def candidate_exploration_intents(view: dict[str, Any], viewer_id: str) -> list[
     mv = _move_along(viewer_id, p) if p else None
     if mv:
         out.append(mv)
+    elif not any(i["type"] in ("move", "interact") for i in out):
+        # Nothing new to see or use: go back and look at a remembered blocking door, which
+        # may have changed out of sight (a lever elsewhere). Only the view's tiles are used.
+        blocking = {_xy(t["pos"]) for t in view["map"]["tiles"] if t.get("terrain") == "door" and t["blocks_move"]}
+        doors = [o for o in view["map"]["objects"] if o.get("kind") == "door" and _xy(o["pos"]) in blocking and f"{o['pos']['x']},{o['pos']['y']}" not in visible]
+        goals: set[tuple[int, int]] = set()
+        for o in doors:
+            op = _xy(o["pos"])
+            goals |= {(op[0] + dx, op[1] + dy) for dx in (-5, 0, 5) for dy in (-5, 0, 5) if dx or dy}
+        p = _path(here, goals & open_ - blocked, open_, blocked) if goals else None
+        mv = _move_along(viewer_id, p) if p else None
+        if mv:
+            out.append(mv)
     out.append({"type": "wait", "actor_id": viewer_id})
     return out
 

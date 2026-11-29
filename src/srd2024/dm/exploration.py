@@ -45,7 +45,7 @@ import json
 from typing import Any
 
 from srd2024.arena.dungeon import build_room_scenario, extract_party_carryover, init_party_carryover
-from srd2024.arena.runner import _cannot_act, _resolve_winner
+from srd2024.arena.runner import _cannot_act
 from srd2024.engine import combat
 from srd2024.engine.character import compile_character
 from srd2024.engine.combat import distance_ft, movement_path_cost
@@ -54,7 +54,7 @@ from srd2024.engine.store import RulesStore, strip_prefix
 
 from . import ai_players
 from . import objects as _objects
-from .contracts import EXPLORATION_MOVE_FT, HOOK_TYPES, TALK_TEXT_MAX, tile_id
+from .contracts import EXPLORATION_MOVE_FT, HOOK_TYPES, TALK_TEXT_MAX, player_object_result, tile_id
 from .module import engine_terrain, room_cells, room_of, validate_module
 from .visibility import VisibilityService
 
@@ -84,9 +84,22 @@ def _inventory(obj_state: dict[str, Any], actor_id: str) -> list[str]:
 class IntentError(ValueError):
     """An intent the engine refuses. The step returns invalid_intent with state unchanged."""
 
-    def __init__(self, message: str, *, rejection: dict[str, Any] | None = None) -> None:
+    def __init__(self, message: str, *, rejection: dict[str, Any] | None = None, dm_detail: str | None = None) -> None:
         super().__init__(message)
         self.rejection = rejection
+        self.dm_detail = dm_detail  # DM scope: may name creatures or objects; never shown to a player
+
+
+NOT_YOUR_TURN = "It isn't your turn."
+
+
+def _player_combat_error(ctx: "_Ctx", intent: dict[str, Any]) -> str:
+    """A player-safe reason for a refused combat intent: no other creature's id or name."""
+    cs = _cstate(ctx.st) or {}
+    order = cs.get("turn_order") or []
+    if order and intent.get("actor_id") is not None and intent.get("actor_id") != order[int(cs.get("active_index", 0)) % len(order)]:
+        return NOT_YOUR_TURN
+    return "The engine refused that combat action."
 
 
 def _canon(obj: Any) -> str:
@@ -458,7 +471,9 @@ def _cast_pos(ctx: _Ctx, cid: str) -> dict[str, int]:
 
 
 def _room_entries(ctx: _Ctx, event_id: int, actor_ids: list[str], *, how: str) -> None:
-    """scene_enter on first entry, choice_prompt for a module choice room, then enter_room triggers."""
+    """scene_enter on first entry, enter_room secret fallbacks, then enter_room encounters.
+
+    The engine never emits choice_prompt (MF6): the DM layer does, through emit_dm_hook."""
     by_room: dict[str, list[str]] = {}
     for pid in actor_ids:
         if pid in ctx.st["departed"]:
@@ -476,11 +491,11 @@ def _room_entries(ctx: _Ctx, event_id: int, actor_ids: list[str], *, how: str) -
             event_id,
             {"room_id": rid, "room_name": room["name"], "entered_by": who, "how": how, "visible_tile_ids": tiles, "visible_object_ids": objs, "visible_cast_ids": cast, "first_visit": True},
         )
-        for ch in ctx.module.get("choices") or []:
-            if ch.get("room") == rid and ch["id"] not in ctx.st["choices"] and ctx.st["open_choice"] is None:
-                ctx.st["choices"][ch["id"]] = {"status": "open", "option_id": None, "by": None}
-                ctx.st["open_choice"] = ch["id"]
-                ctx.hook("choice_prompt", event_id, _choice_payload(ch))
+    rooms_now = {room_of(ctx.module, ctx.st["positions"][p]) for p in actor_ids if p not in ctx.st["departed"]}
+    for sec in ctx.module.get("secrets") or []:
+        fb = sec.get("fallback") or {}
+        if fb.get("trigger") == "enter_room" and fb.get("room") in rooms_now:
+            _reveal_secrets(ctx, event_id, [sec["id"]], actor_ids[0], "scene", fb["room"])
     if ctx.st["mode"] != "exploration":
         return
     for enc in ctx.module.get("encounters") or []:
@@ -504,8 +519,15 @@ def _choice_payload(ch: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _resolution_by_outcome(ctx: _Ctx, outcome: str) -> str | None:
-    return next((r["id"] for r in ctx.module.get("resolutions") or [] if r.get("outcome") == outcome), None)
+def choice_prompt_emit(module: dict[str, Any], choice_id: str, *, scope: str = "party") -> dict[str, Any]:
+    """The `DMHookEmit` a DM layer sends to open a module choice (prompt and options as written)."""
+    ch = next(c for c in module["choices"] if c["id"] == choice_id)
+    return {"hook": "choice_prompt", "scope": scope, "payload": _choice_payload(ch)}
+
+
+def _ending(ctx: _Ctx, key: str) -> str:
+    """`module["endings"][key]` (MF4): on_retreat or on_defeat."""
+    return str(ctx.module["endings"][key])
 
 
 def _end_session(ctx: _Ctx, resolution_id: str | None, outcome: str, facts: dict[str, Any]) -> None:
@@ -586,7 +608,7 @@ def _start_combat(ctx: _Ctx, enc: dict[str, Any], trigger: str) -> None:
     start = build_start_encounter(ctx.st, enc["id"])
     res = combat.step(None, start, ctx.rules)
     if res.get("status") != "ok":
-        raise IntentError(f"combat start failed: {res.get('error')}")
+        raise IntentError("The engine couldn't start that encounter.", dm_detail=str(res.get("error")))
     ctx.st["encounters"][enc["id"]] = "active"
     ctx.st["mode"] = "combat"
     ctx.st["combat"] = {
@@ -609,11 +631,18 @@ def _start_combat(ctx: _Ctx, enc: dict[str, Any], trigger: str) -> None:
     _combat_settle(ctx)
 
 
-def _combat_over(cstate: dict[str, Any], max_rounds: int) -> str | None:
-    if cstate.get("status") == "ended" or _resolve_winner(cstate) in ("party", "enemy"):
-        w = _resolve_winner(cstate)
-        return w if w in ("party", "enemy") else "enemy"
-    if int(cstate.get("round", 1)) > max_rounds:
+def _combat_over(cb: dict[str, Any]) -> str | None:
+    """"party", "enemy" or "timeout" once the fight is over, else None.
+
+    Only the engine ends an encounter: its status must be "ended", and the winner comes from
+    its own `encounter_ended.winner_side`. A party that is all at 0 HP but still rolling death
+    saves is NOT over (the engine counts dying PCs as standing). The `max_rounds` timeout is
+    ours and goes to `endings.on_defeat`.
+    """
+    cstate = cb["state"]
+    if cstate.get("status") == "ended":
+        return "party" if cb.get("winner_side") == "party" else "enemy"
+    if int(cstate.get("round", 1)) > int(cb["max_rounds"]):
         return "timeout"
     return None
 
@@ -622,14 +651,14 @@ def _combat_settle(ctx: _Ctx) -> None:
     """Auto-end turns of combatants that can't act, then close the encounter if it is over."""
     cb = ctx.st["combat"]
     for _ in range(MAX_COMBAT_AUTO_SKIPS):
-        if _combat_over(cb["state"], cb["max_rounds"]):
+        if _combat_over(cb):
             break
         cs = cb["state"]
         active = cs["turn_order"][int(cs["active_index"]) % len(cs["turn_order"])]
         if not _cannot_act(cs["combatants"][active], ctx.rules):
             break
         _apply_combat_step(ctx, {"type": "end_turn", "actor_id": active}, auto=True)
-    outcome = _combat_over(cb["state"], cb["max_rounds"])
+    outcome = _combat_over(cb)
     if outcome:
         _end_combat(ctx, outcome)
 
@@ -639,8 +668,11 @@ def _apply_combat_step(ctx: _Ctx, intent: dict[str, Any], *, auto: bool = False)
     before = cb["state"]
     res = combat.step(before, intent, ctx.rules)
     if res.get("status") != "ok":
-        raise IntentError(str(res.get("error") or "combat intent refused"))
+        raise IntentError(_player_combat_error(ctx, intent), dm_detail=str(res.get("error") or ""))
     cb["state"] = res["state"]
+    for cev in res.get("events") or []:
+        if cev.get("type") == "encounter_ended":
+            cb["winner_side"] = cev.get("winner_side")
     _wrap_combat_events(ctx, res, intent.get("actor_id"))
     diff = res.get("state_diff") or {}
     party = set(cb["party_ids"])
@@ -679,12 +711,17 @@ def _end_combat(ctx: _Ctx, outcome: str) -> None:
         ctx.st["combat"] = None
         ctx.update_vis()
         _party_status(ctx, ev["event_id"])
+        enc = next(e for e in ctx.module["encounters"] if e["id"] == enc_id)
+        if enc.get("on_victory"):
+            res = next(r for r in ctx.module["resolutions"] if r["id"] == enc["on_victory"])
+            _end_session(ctx, res["id"], res["outcome"], {"encounter_id": enc_id})
+            return
         _fix_active(ctx)
         _room_entries(ctx, ev["event_id"], ctx.party_ids, how="enter")
         return
     ctx.st["combat"] = None
     ctx.update_vis()
-    _end_session(ctx, _resolution_by_outcome(ctx, "defeat"), "defeat", {"encounter_id": enc_id, "reason": "max_rounds" if outcome == "timeout" else "party_down"})
+    _end_session(ctx, _ending(ctx, "on_defeat"), "defeat", {"encounter_id": enc_id, "reason": "max_rounds" if outcome == "timeout" else "party_down"})
 
 
 def _combat_retreat(ctx: _Ctx, intent: dict[str, Any]) -> None:
@@ -801,6 +838,7 @@ def _do_interact(ctx: _Ctx, actor: str, intent: dict[str, Any]) -> None:
     if tool is not None:
         obj_intent["tool"] = tool
     rng = DeterministicRNG.from_dict(ctx.st["rng"])
+    seen_ids = {o["id"] for o in ctx.vis.snapshot(actor)["objects"]}
     actor_rec = _objects.actor_from_combatant({"statblock": ctx.st["statblocks"][actor]}, actor)
     result, new_obj = _objects.resolve_object(
         ctx.module,
@@ -809,6 +847,7 @@ def _do_interact(ctx: _Ctx, actor: str, intent: dict[str, Any]) -> None:
         actor=actor_rec,
         actor_pos=dict(ctx.st["positions"][actor]),
         can_see=lambda pos: ctx.vis.can_see(actor, pos),
+        known=lambda oid: oid in seen_ids,  # objects this actor's memory group has seen
         budget={"action": 1},
         rng=rng,
         event_id=ctx.st["event_id"] + 1,
@@ -821,16 +860,12 @@ def _do_interact(ctx: _Ctx, actor: str, intent: dict[str, Any]) -> None:
     _advance(ctx)
     ev = ctx.event("object_result", actor, {"result": result})
     ctx.update_vis()
-    seen = {o["id"] for o in ctx.vis.table_snapshot()["objects"]}
-    party_result = copy.deepcopy(result)
-    party_result["event_id"] = ev["event_id"]
-    party_result["linked_effects"] = [le for le in result.get("linked_effects") or [] if le.get("object_id") in seen]
-    shared = bool(ctx.module["settings"].get("shared_memory", True))
-    if not shared:
-        party_result["secrets_revealed"] = []
-    ctx.hook("object_used", ev["event_id"], {"result": party_result})
-    if party_result != {**result, "event_id": ev["event_id"]}:
-        ctx.hook("object_used", ev["event_id"], {"result": {**copy.deepcopy(result), "event_id": ev["event_id"]}}, scope="dm")
+    full = {**copy.deepcopy(result), "event_id": ev["event_id"]}
+    player = player_object_result(full)  # no DC, object HP or linked effects (MF1)
+    if not ctx.module["settings"].get("shared_memory", True):
+        player["secrets_revealed"] = []  # revealed to the actor only, through a viewer hook
+    ctx.hook("object_used", ev["event_id"], {"result": player})
+    ctx.hook("object_used", ev["event_id"], {"result": copy.deepcopy(player), "result_dm": full}, scope="dm")
     _reveal_secrets(ctx, ev["event_id"], list(result.get("secrets_revealed") or []), actor, "object", obj_id)
     if result.get("success"):
         for enc in ctx.module.get("encounters") or []:
@@ -872,7 +907,7 @@ def _do_choose(ctx: _Ctx, actor: str, intent: dict[str, Any]) -> None:
     if ctx.st["open_choice"] != chid:
         raise IntentError("there is no open choice with that id")
     ch = next(c for c in ctx.module["choices"] if c["id"] == chid)
-    allowed = ch.get("for_actor_ids") or []
+    allowed = ctx.st["choices"][chid].get("for_actor_ids") or []
     if allowed and actor not in allowed:
         raise IntentError("this choice is not yours to make")
     opt = next((o for o in ch["options"] if o["id"] == opt_id), None)
@@ -912,7 +947,7 @@ def _do_retreat(ctx: _Ctx, actor: str, intent: dict[str, Any]) -> None:
     ctx.update_vis()
     ctx.hook("retreat", ev["event_id"], {"actor_ids": [actor], "via_exit": exit_id, "from_room": from_room, "complete": complete})
     if complete:
-        _end_session(ctx, _resolution_by_outcome(ctx, "retreat"), "retreat", {"exit_id": exit_id})
+        _end_session(ctx, _ending(ctx, "on_retreat"), "retreat", {"exit_id": exit_id})
     else:
         _advance(ctx)
 
@@ -982,14 +1017,16 @@ def step_exploration(state: dict[str, Any], intent: dict[str, Any], rules: Rules
             if not isinstance(actor, str) or actor not in ctx.party_ids:
                 raise IntentError("actor_id must name a party member")
             if actor != active_actor(state):
-                raise IntentError(f"it is {active_actor(state)}'s turn")
+                raise IntentError(NOT_YOUR_TURN)
             if not ctx.conscious(actor):
                 raise IntentError("that party member can't act")
             _HANDLERS[itype](ctx, actor, intent)
         ctx.st["log"].append({"kind": "intent", "intent": copy.deepcopy(intent)})
         return _result("ok", None, ctx.finish(), ctx)
     except IntentError as exc:
-        extra = {"rejection": exc.rejection} if exc.rejection is not None else {}
+        extra: dict[str, Any] = {"rejection": exc.rejection} if exc.rejection is not None else {}
+        if exc.dm_detail:
+            extra["dm_error"] = exc.dm_detail  # DM scope only
         return _result("invalid_intent", str(exc), state, None, **extra)
     except Exception as exc:  # noqa: BLE001 - a bad intent must never crash the session
         return _result("invalid_intent", f"engine_error: {type(exc).__name__}", state, None)
@@ -998,8 +1035,11 @@ def step_exploration(state: dict[str, Any], intent: dict[str, Any], rules: Rules
 def emit_dm_hook(state: dict[str, Any], emit: dict[str, Any]) -> dict[str, Any]:
     """Validate and record a DM-layer hook (`arc_stage_changed` or `choice_prompt`).
 
-    It gets the next event id and lands in the hooks list and the trace log. No game state
-    changes: a DM `choice_prompt` is narration-side and does not open an engine choice.
+    It gets the next event id and lands in the hooks list and the trace log.
+    `arc_stage_changed` changes no game state. `choice_prompt` (MF6) must name a module
+    choice with exactly that choice's options; it opens the choice (PlayerView.open_choice,
+    `choose` is then accepted) and fires that choice's secret fallbacks (MF3). Refused while
+    another choice is open, after the choice was answered, and when the session has ended.
     """
     try:
         if not isinstance(state, dict) or state.get("schema") != SESSION_SCHEMA:
@@ -1028,17 +1068,40 @@ def emit_dm_hook(state: dict[str, Any], emit: dict[str, Any]) -> dict[str, Any]:
                 if not isinstance(payload.get(k), str):
                     raise IntentError(f"arc_stage_changed payload needs string {k}")
         else:
-            if not isinstance(payload.get("choice_id"), str) or not isinstance(payload.get("prompt"), str):
-                raise IntentError("choice_prompt payload needs choice_id and prompt")
-            opts = payload.get("options")
-            if not isinstance(opts, list) or len(opts) < 2 or not all(isinstance(o, dict) and isinstance(o.get("id"), str) and isinstance(o.get("label"), str) for o in opts):
-                raise IntentError("choice_prompt payload needs at least two {id, label} options")
+            if scope == "dm":
+                raise IntentError("choice_prompt is for players: scope party or viewer")
+            if state["mode"] == "ended":
+                raise IntentError("the session has ended")
+            chid = payload.get("choice_id")
+            ch = next((c for c in state["module"].get("choices") or [] if c["id"] == chid), None) if isinstance(chid, str) else None
+            if ch is None:
+                raise IntentError("choice_prompt must name a module choice")
+            if not isinstance(payload.get("prompt"), str):
+                raise IntentError("choice_prompt payload needs a prompt")
+            if payload.get("options") != [{"id": o["id"], "label": o["label"]} for o in ch["options"]]:
+                raise IntentError("choice_prompt options must match the module choice")
+            fa = payload.get("for_actor_ids", [])
+            if not isinstance(fa, list) or any(v not in party_ids for v in fa):
+                raise IntentError("for_actor_ids must name party members")
+            if state["choices"].get(chid, {}).get("status") == "answered":
+                raise IntentError("that choice was already made")
+            if state.get("open_choice") not in (None, chid):
+                raise IntentError("another choice is open")
         st = copy.deepcopy(state)
         ctx = _Ctx(st, None)  # type: ignore[arg-type]
         cs = _cstate(st)
         turn = cs["round"] if cs is not None else st["turn"]
         ev = ctx.event("dm_hook", None, {"hook": hook, "scope": scope}, turn=int(turn))
         ctx.hook(hook, ev["event_id"], copy.deepcopy(payload), scope=scope, viewer_ids=viewer_ids)
+        if hook == "choice_prompt":
+            chid = payload["choice_id"]
+            st["choices"][chid] = {"status": "open", "option_id": None, "by": None, "for_actor_ids": list(payload.get("for_actor_ids") or []), "prompt": dict(_choice_payload(next(c for c in st["module"]["choices"] if c["id"] == chid)), prompt=payload["prompt"], for_actor_ids=list(payload.get("for_actor_ids") or []))}
+            st["open_choice"] = chid
+            lead = (ctx.present_party() or ctx.party_ids)[0]
+            for sec in st["module"].get("secrets") or []:
+                fb = sec.get("fallback") or {}
+                if fb.get("trigger") == "choice" and fb.get("choice") == chid:
+                    _reveal_secrets(ctx, ev["event_id"], [sec["id"]], lead, "scene", chid)
         st["dm_hooks"].append({"event_id": ev["event_id"], "hook": hook, "scope": scope})
         st["log"].append({"kind": "dm_hook", "emit": copy.deepcopy(emit)})
         return _result("ok", None, ctx.finish(), ctx)
@@ -1073,8 +1136,7 @@ def player_view(state: dict[str, Any], viewer_id: str) -> dict[str, Any]:
     known = sorted(sid for sid, rec in state["secrets"].items() if viewer_id in rec["revealed_to"])
     open_choice = None
     if state.get("open_choice"):
-        ch = next(c for c in state["module"]["choices"] if c["id"] == state["open_choice"])
-        open_choice = _choice_payload(ch)
+        open_choice = copy.deepcopy(state["choices"][state["open_choice"]]["prompt"])
     hooks = [
         copy.deepcopy(h)
         for h in state["hooks"]
@@ -1309,6 +1371,17 @@ def play_fixture_script(rules: RulesStore, *, seed: int = FIXTURE_SEED, module: 
     wren = state["cast"]["wren"]["pos"]
     walk_to(adjacent(wren))
     lead_turn(lambda: {"type": "talk", "actor_id": lead, "target_id": "wren", "text": "Who chained you here, and why?"})
+    # --- DM stub --------------------------------------------------------------------
+    # The engine never prompts a choice itself (MF6). Here the script plays the DM layer:
+    # the party stands in the choice's room, so it emits the module's choice_prompt
+    # through emit_dm_hook, which opens the choice and lets `choose` through.
+    choice = next(c for c in mod["choices"] if c["id"] == "wren-fate")
+    assert room_of(mod, state["positions"][lead]) == choice["room"]
+    dm = emit_dm_hook(state, choice_prompt_emit(mod, "wren-fate"))
+    if dm["status"] != "ok":
+        raise RuntimeError(f"DM stub choice_prompt refused: {dm['error']}")
+    state = dm["state"]
+    # ---------------------------------------------------------------------------------
     lead_turn(lambda: {"type": "choose", "actor_id": lead, "choice_id": "wren-fate", "option_id": "hand-over"})
     return build_trace(state)
 
@@ -1320,6 +1393,7 @@ __all__ = [
     "new_session",
     "step_exploration",
     "emit_dm_hook",
+    "choice_prompt_emit",
     "active_actor",
     "build_start_encounter",
     "player_view",
