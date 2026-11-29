@@ -52,7 +52,7 @@ Each hook's payload has a stable set of fact keys, `contracts.hook_fact_keys(hoo
 `screen_exploration_intent` is the pre-resolution gate. It never draws from the RNG and never writes the state it is given.
 
 - `interact`: when `actor_id` and `object.actor_id` are both present and differ, the gate returns the existing `bad_action` rejection (`"You can't do that with it."`) and stops. No die is rolled, and the session state and the RNG index stay as they were. Omitting `object.actor_id` is not this rejection.
-- `scout`: `toward` is an id and `toward_kind` is `exit` or `room`. The id has to be an exit id or a room id of that kind. A missing or unknown kind, an unknown id, or a kind that doesn't match the id (a room id sent as `exit`, an exit id sent as `room`) is `bad_action` with `"You can't look that way."` The sentence is the same in every case, so it doesn't reveal which kind the id actually is.
+- `scout`: `toward` is an id. `toward_kind` (`exit` or `room`) is optional, so a builder or a committed trace that sends only `toward` still validates. When `toward_kind` is present, the id must be of that kind (an id that is both an exit and a room matches either). When it is absent, the id must resolve to exactly one of those kinds. A mismatch, an unknown id, or an absent kind whose id is both or neither is `bad_action` with `"You can't look that way."` The sentence is the same in every case, so it doesn't reveal which kind the id actually is.
 
 While `mode == "combat"`, the existing combat intent vocabulary (`engine/combat.py` `step()`) applies unchanged. The engine starts combat when a module encounter triggers (`encounter_start`), and goes back to exploration when the encounter ends.
 

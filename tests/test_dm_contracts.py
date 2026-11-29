@@ -373,52 +373,51 @@ class IntentGateTests(unittest.TestCase):
         self.assertIsNone(C.screen_exploration_intent(state, omitted, module=self.module))
         self.assertEqual(state["rng"]["draw_index"], 3)
 
-    def test_scout_kind_matches_the_id_or_is_bad_action(self) -> None:
-        state = self._state()
-        before = copy.deepcopy(state)
-        self.assertIsNone(
-            C.screen_exploration_intent(
-                state, {"type": "scout", "actor_id": "bram", "toward": "stair-up", "toward_kind": "exit"}, module=self.module
-            )
-        )
-        self.assertIsNone(
-            C.screen_exploration_intent(
-                state, {"type": "scout", "actor_id": "bram", "toward": "vault", "toward_kind": "room"}, module=self.module
-            )
-        )
-        mismatch = {"type": "scout", "actor_id": "bram", "toward": "vault", "toward_kind": "exit"}
-        unknown = {"type": "scout", "actor_id": "bram", "toward": "no-such", "toward_kind": "room"}
-        swapped = {"type": "scout", "actor_id": "bram", "toward": "stair-up", "toward_kind": "room"}
-        missing = {"type": "scout", "actor_id": "bram", "toward": "stair-up"}
-        details = []
-        for intent in (mismatch, unknown, swapped, missing):
-            out = C.screen_exploration_intent(state, intent, module=self.module, event_id=1)
-            self.assertIsNotNone(out)
-            assert out is not None
-            self.assertEqual(out["reason"], "bad_action")
-            self.assertEqual(out["detail"], C.SCOUT_BAD_ACTION_DETAIL)
-            self.assertNotIn("vault", out["detail"])
-            self.assertNotIn("stair-up", out["detail"])
-            self.assertNotIn("room", out["detail"].lower())
-            self.assertNotIn("exit", out["detail"].lower())
-            details.append(out["detail"])
-        self.assertEqual(len(set(details)), 1)
-        self.assertEqual(state, before)
+    def _scout(self, toward: str, kind: str | None = None, *, module: dict | None = None) -> dict | None:
+        intent: dict = {"type": "scout", "actor_id": "bram", "toward": toward}
+        if kind is not None:
+            intent["toward_kind"] = kind
+        return C.screen_exploration_intent(self._state(), intent, module=self.module if module is None else module, event_id=1)
 
-    def test_an_id_that_is_both_a_room_and_an_exit_follows_toward_kind(self) -> None:
-        module = {"rooms": [{"id": "hall", "exits": [{"id": "hall"}]}, {"id": "cell", "exits": []}]}
-        self.assertIsNone(
-            C.screen_exploration_intent({}, {"type": "scout", "actor_id": "bram", "toward": "hall", "toward_kind": "exit"}, module=module)
-        )
-        self.assertIsNone(
-            C.screen_exploration_intent({}, {"type": "scout", "actor_id": "bram", "toward": "hall", "toward_kind": "room"}, module=module)
-        )
-        out = C.screen_exploration_intent(
-            {}, {"type": "scout", "actor_id": "bram", "toward": "cell", "toward_kind": "exit"}, module=module
-        )
+    def _assert_scout_bad(self, out: dict | None) -> None:
         self.assertIsNotNone(out)
         assert out is not None
         self.assertEqual(out["reason"], "bad_action")
+        self.assertEqual(out["detail"], C.SCOUT_BAD_ACTION_DETAIL)
+        for word in ("room", "exit", "vault", "stair-up", "hall", "no-such"):
+            self.assertNotIn(word, out["detail"].lower())
+
+    def test_explicit_toward_kind_match(self) -> None:
+        self.assertIsNone(self._scout("stair-up", "exit"))
+        self.assertIsNone(self._scout("vault", "room"))
+        both = {"rooms": [{"id": "hall", "exits": [{"id": "hall"}]}]}
+        self.assertIsNone(self._scout("hall", "exit", module=both))
+        self.assertIsNone(self._scout("hall", "room", module=both))
+
+    def test_explicit_toward_kind_mismatch(self) -> None:
+        state = self._state()
+        before = copy.deepcopy(state)
+        self._assert_scout_bad(C.screen_exploration_intent(
+            state, {"type": "scout", "actor_id": "bram", "toward": "vault", "toward_kind": "exit"}, module=self.module, event_id=1
+        ))
+        self._assert_scout_bad(self._scout("stair-up", "room"))
+        self.assertEqual(state, before)
+
+    def test_absent_toward_kind_unambiguous_id(self) -> None:
+        self.assertIsNone(self._scout("stair-up"))
+        self.assertIsNone(self._scout("vault"))
+
+    def test_absent_toward_kind_ambiguous_id(self) -> None:
+        both = {"rooms": [{"id": "hall", "exits": [{"id": "hall"}]}]}
+        self._assert_scout_bad(self._scout("hall", module=both))
+
+    def test_unknown_scout_id(self) -> None:
+        unknown = self._scout("no-such")
+        explicit = self._scout("no-such", "room")
+        self._assert_scout_bad(unknown)
+        self._assert_scout_bad(explicit)
+        assert unknown is not None and explicit is not None
+        self.assertEqual(unknown["detail"], explicit["detail"])
 
     def test_fuzzed_intents_never_crash_or_change_state(self) -> None:
         from srd2024.engine.dice import DeterministicRNG
