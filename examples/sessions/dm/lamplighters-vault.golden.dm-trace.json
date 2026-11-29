@@ -1,7 +1,7 @@
 {
  "final": {
-  "digest": "7eed1146c6b21be60ab0d5b5f9c056427c30a369844c423ac7be0c05da37811e",
-  "event_id": 126,
+  "digest": "1f86e7e7e8de6e047a8ebac0d0077197e4865d16c3e209b7d3d889a37c4cc328",
+  "event_id": 127,
   "mode": "ended",
   "resolution": {
    "outcome": "choice",
@@ -11,7 +11,7 @@
  },
  "kind": "dm_exploration",
  "module_id": "lamplighters-vault",
- "module_sha256": "ed6940743d4e9dc8519ff26cf6fbf3fb1904adbb9070435d05ee440c9992610f",
+ "module_sha256": "d8f83fc1b79f259686302904d56c911486c575a10462d7434e3931b85de043d4",
  "party": [
   {
    "policy": "heuristic",
@@ -827,6 +827,32 @@
     "type": "talk"
    },
    "kind": "intent"
+  },
+  {
+   "emit": {
+    "hook": "choice_prompt",
+    "payload": {
+     "choice_id": "wren-fate",
+     "for_actor_ids": [],
+     "options": [
+      {
+       "id": "free",
+       "label": "Free Wren"
+      },
+      {
+       "id": "hand-over",
+       "label": "Take Wren to the road watch"
+      },
+      {
+       "id": "leave",
+       "label": "Leave her chained"
+      }
+     ],
+     "prompt": "Wren begs to be freed. What do you do with her?"
+    },
+    "scope": "party"
+   },
+   "kind": "dm_hook"
   },
   {
    "intent": {

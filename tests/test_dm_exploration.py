@@ -595,7 +595,7 @@ class IntentEvalTests(_Base):
         ("start", {"type": "move", "actor_id": "bram", "to": {"x": 60, "y": 30}}, "invalid_intent", "blocked"),
         ("start", {"type": "move", "actor_id": "talia", "to": {"x": 20, "y": 30}}, "invalid_intent", "turn"),
         ("start", {"type": "interact", "actor_id": "bram", "object": {"actor_id": "bram", "object_id": "door-guard", "action": "open"}}, "invalid_intent", "out_of_reach"),
-        ("start", {"type": "interact", "actor_id": "bram", "object": {"actor_id": "bram", "object_id": "chest-01", "action": "open"}}, "invalid_intent", "not_visible"),
+        ("start", {"type": "interact", "actor_id": "bram", "object": {"actor_id": "bram", "object_id": "chest-01", "action": "open"}}, "invalid_intent", "unknown_object"),  # never seen
         ("start", {"type": "interact", "actor_id": "bram", "object": {"actor_id": "bram", "object_id": "nope", "action": "open"}}, "invalid_intent", "unknown_object"),
         ("near", {"type": "interact", "actor_id": "bram", "object": {"actor_id": "bram", "object_id": "vault-door", "action": "pick"}}, "invalid_intent", "barred"),
         ("near", {"type": "interact", "actor_id": "bram", "object": {"actor_id": "bram", "object_id": "vault-door", "action": "fly"}}, "invalid_intent", "bad_action"),

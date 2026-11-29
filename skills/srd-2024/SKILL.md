@@ -331,18 +331,22 @@ The AI DM work (#219) adds a non-combat layer around the combat engine in `src/s
   - `talk`: to a cast member in view and in the same room. Text is at most 500 chars, recorded verbatim and never interpreted.
   - `interact`: an ObjectIntent, with a budget of one action.
   - `scout`: `toward` an exit or room id. It reports only what line of sight shows.
-  - `choose`: answer the open choice.
+  - `choose`: answer the open choice. Refused when no choice is open.
   - `retreat`: through a `leaves_module` exit. The actor walks there first if it's within 30 ft.
   - `wait`.
-- **Refusals:** a malformed intent, the wrong actor, or an object rejection returns `status: "invalid_intent"`. The state is unchanged and the turn isn't used. Object rejections also carry `rejection`, whose `reason` is an ObjectRejectionReason such as `out_of_reach`, `barred` or `missing_tool`.
+- **Refusals:** a malformed intent, the wrong actor, or an object rejection returns `status: "invalid_intent"`. The state is unchanged and the turn isn't used. Object rejections also carry `rejection`, whose `reason` is an ObjectRejectionReason such as `out_of_reach`, `barred` or `missing_tool`. An object the party has never seen answers `unknown_object`. `error` never names another creature or object (a wrong turn is "It isn't your turn."); DM-only detail goes in `dm_error`.
 - **Encounters:** an `enter_room` encounter starts when a party member's move ends inside its room. Line of sight doesn't trigger it.
   - In combat, send normal combat intents (`attack`, `move`, `cast_spell`, `end_turn`, ...). Combatants who can't act are auto-ended.
   - A party win returns to exploration. HP, conditions and resources carry over, and dead enemies are removed.
-  - A wipe or a `max_rounds` timeout ends the session with the module's defeat resolution.
+  - The fight ends only when the engine reports the encounter `ended` (its `winner_side`). PCs all at 0 HP keep rolling death saves on their turns until then.
+  - A wipe or a `max_rounds` timeout ends the session with `endings.on_defeat`; a full retreat uses `endings.on_retreat`. An encounter's `on_victory`, when set, ends the session with that resolution.
   - `retreat` in combat is refused in v1.
 - **Events and hooks:** one monotonic `event_id` counter covers exploration, combat (wrapped as `mode: "combat"`) and DM hook emits.
   - Exploration event types: `session_started`, `moved`, `talked`, `object_result`, `scouted`, `choice_made`, `retreated`, `waited`, `mode_changed`, `dm_hook`.
   - Hooks carry ids only. Story, secret and resolution text stay in the module.
+  - `object_used` at party scope carries `contracts.player_object_result` (no DC, object HP or linked effects). A DM-scope copy adds `result_dm`. A linked object's change reaches a player only through that viewer's own VisibilityDelta.
+  - The engine never emits `choice_prompt`. The DM layer sends it with `emit_dm_hook`; it must name a module choice with exactly its options (`choice_prompt_emit(module, choice_id)` builds one). That opens the choice and fires `fallback: {trigger: "choice"}` secrets.
+  - Secret fallbacks reveal a not-yet-revealed secret to the party with `source: "scene"`: `enter_room` when a party member is in that room, `choice` when its prompt is accepted. They never fire twice.
 - **AI seats:** in `srd2024.dm.ai_players`. Only `policy: "heuristic"` runs; `"llm"` is refused.
   - Exploration choices read only the seat's PlayerView. Combat uses the arena heuristic driver.
   - `run_ai_turns(state, rules, max_steps)` steps until a human seat is up or the session ends.

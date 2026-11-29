@@ -838,6 +838,7 @@ def _do_interact(ctx: _Ctx, actor: str, intent: dict[str, Any]) -> None:
     if tool is not None:
         obj_intent["tool"] = tool
     rng = DeterministicRNG.from_dict(ctx.st["rng"])
+    seen_ids = {o["id"] for o in ctx.vis.snapshot(actor)["objects"]}
     actor_rec = _objects.actor_from_combatant({"statblock": ctx.st["statblocks"][actor]}, actor)
     result, new_obj = _objects.resolve_object(
         ctx.module,
@@ -846,6 +847,7 @@ def _do_interact(ctx: _Ctx, actor: str, intent: dict[str, Any]) -> None:
         actor=actor_rec,
         actor_pos=dict(ctx.st["positions"][actor]),
         can_see=lambda pos: ctx.vis.can_see(actor, pos),
+        known=lambda oid: oid in seen_ids,  # objects this actor's memory group has seen
         budget={"action": 1},
         rng=rng,
         event_id=ctx.st["event_id"] + 1,
