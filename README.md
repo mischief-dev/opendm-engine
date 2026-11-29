@@ -405,7 +405,7 @@ The static explorer under `web/` loads a different set of those files on each ro
 
 `graph.json` and the type shards are not requested on the explorer route. The graph view draws at most 80 nodes from that file.
 
-The replay viewer steps through arena traces on a 5-ft grid. It reads the committed traces through `dist/replays/`, which `python3 scripts/build_replay_index.py` regenerates from the traces git tracks under `examples/sessions/` (run it after committing a new trace; `--check` reports a stale copy). A local `.trace.json` can also be opened or dropped onto the page; it is read with `FileReader` and never leaves the browser. A trace is shown only when it validates as schema_version `"4"` and stepping through every action reproduces its `final_state`.
+The replay viewer steps through arena traces on a 5-ft grid. It reads the committed traces through `dist/replays/`, which `python3 scripts/build_replay_index.py` regenerates from the traces git tracks under `examples/sessions/` (run it after committing a new trace; `--check` reports a stale copy). A local `.trace.json` can also be opened or dropped onto the page; it is read with `FileReader` and never leaves the browser. A trace is shown only when it validates as schema_version `"4"` and stepping through every action reproduces its `final_state`. `PYTHONPATH=src python3 scripts/check_trace_replay.py` replays every committed trace. Traces kept in `examples/sessions/legacy-engine/` no longer replay on the current rules, and the check pins where each one diverges (see that folder's README).
 
 See [`docs/SPEC.md`](docs/SPEC.md) for the complete schema and contract specification.
 
