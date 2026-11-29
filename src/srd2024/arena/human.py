@@ -1097,28 +1097,31 @@ def build_human_action_menu(
             {"type": "disengage", "actor_id": actor_id},
             {"action_kind": "disengage"},
         )
-        if enemies:
+        able_allies = [
+            a
+            for a in conscious_allies
+            if not (_condition_set(a) & {"incapacitated", "paralyzed", "petrified", "stunned", "unconscious"})
+        ]
+        legal_actions_list = legal.get("actions")
+        help_allowed = legal_actions_list is None or "help" in legal_actions_list
+        if enemies and able_allies and help_allowed:
             help_target = enemies[0]
-            help_ally = conscious_allies[0] if conscious_allies else None
+            help_ally = able_allies[0]
             help_intent: dict[str, Any] = {
                 "type": "help",
                 "actor_id": actor_id,
                 "target_id": str(help_target["id"]),
+                "ally_id": str(help_ally["id"]),
             }
-            if help_ally is not None:
-                help_intent["ally_id"] = str(help_ally["id"])
-                ally_note = f" for {help_ally['name']}"
-            else:
-                ally_note = ""
             _add(
                 "tactical",
-                f"Help{ally_note} against {help_target['name']} (grant Advantage)",
+                f"Help for {help_ally['name']} against {help_target['name']} (grant Advantage)",
                 "Action; next ally attack against target has Advantage",
                 help_intent,
                 {
                     "action_kind": "help",
                     "target_id": str(help_target["id"]),
-                    "ally_id": str(help_ally["id"]) if help_ally else None,
+                    "ally_id": str(help_ally["id"]),
                 },
             )
 
