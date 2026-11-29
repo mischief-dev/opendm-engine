@@ -26,7 +26,7 @@ import unittest
 from typing import Any
 
 from srd2024.engine.character import compile_character
-from srd2024.engine.combat import step
+from srd2024.engine.combat import compute_legal_actions, step
 from srd2024.engine.store import RulesStore
 
 
@@ -1268,6 +1268,50 @@ class TestMonstersAndTurnEconomy(unittest.TestCase):
         self.assertNotIn("prone", _condition_names(stood))
         self.assertEqual(stood["movement_remaining_ft"], 15)
         self.assertEqual([e["movement_cost_ft"] for e in r_stand["events"] if e["type"] == "stood_up"], [15])
+
+    def test_help_legal_action_requires_conscious_able_ally(self) -> None:
+        # #177: Help is only listed in legal_actions.actions when another conscious, able ally exists.
+        st = _start(
+            self.rules,
+            [
+                {"id": "pc-1", "side": "party", "statblock": self.fighter, "position": {"x": 0, "y": 0}},
+                {"id": "pc-2", "side": "party", "statblock": self.fighter, "position": {"x": 0, "y": 5}},
+                {"id": "gob-1", "side": "enemy", "monster": "goblin-warrior", "position": {"x": 5, "y": 0}},
+            ],
+        )
+        # Healthy ally present -> help is legal.
+        self.assertIn("help", compute_legal_actions(st, self.rules)["actions"])
+
+        # Ally downed at 0 HP + unconscious -> help is omitted.
+        st_down = copy.deepcopy(st)
+        st_down["combatants"]["pc-2"]["hp"] = 0
+        st_down["combatants"]["pc-2"]["conditions"].append(
+            {"condition": "unconscious", "source_id": "gob-1", "duration": "indefinite"}
+        )
+        self.assertNotIn("help", compute_legal_actions(st_down, self.rules)["actions"])
+
+        # Ally dead -> help is omitted.
+        st_dead = copy.deepcopy(st)
+        st_dead["combatants"]["pc-2"]["hp"] = 0
+        st_dead["combatants"]["pc-2"]["alive"] = False
+        self.assertNotIn("help", compute_legal_actions(st_dead, self.rules)["actions"])
+
+        # Ally at >0 HP but Paralyzed (cannot_act) -> help is omitted.
+        st_para = copy.deepcopy(st)
+        st_para["combatants"]["pc-2"]["conditions"].append(
+            {"condition": "paralyzed", "source_id": "gob-1", "duration": "indefinite"}
+        )
+        self.assertNotIn("help", compute_legal_actions(st_para, self.rules)["actions"])
+
+        # Solo PC (no allies at all) -> help is omitted.
+        st_solo = _start(
+            self.rules,
+            [
+                {"id": "pc-1", "side": "party", "statblock": self.fighter, "position": {"x": 0, "y": 0}},
+                {"id": "gob-1", "side": "enemy", "monster": "goblin-warrior", "position": {"x": 5, "y": 0}},
+            ],
+        )
+        self.assertNotIn("help", compute_legal_actions(st_solo, self.rules)["actions"])
 
 
 if __name__ == "__main__":

@@ -1128,3 +1128,33 @@ export function newNarrationEntries(entries, lastSeq = 0) {
   out.sort((a, b) => a.seq - b.seq);
   return out;
 }
+
+// ---- Help-against-enemy availability guard (#177) --------------------------
+
+const INCAPACITATING_CONDITIONS = new Set(["incapacitated", "paralyzed", "petrified", "stunned", "unconscious"]);
+export const HELP_DISABLED_REASON = "No conscious, able ally can benefit from Help.";
+
+/**
+ * True when `view.allies` includes at least one alive, >0 HP ally who is not incapacitated (#177).
+ * Under 2024 SRD, Help (assist an attack) only grants Advantage to an ally's next attack roll.
+ */
+export function hasConsciousAbleAlly(view) {
+  if (!isObj(view) || !Array.isArray(view.allies)) return false;
+  return view.allies.some((ally) => {
+    if (!isObj(ally) || ally.alive !== true || !isInt(ally.hp) || ally.hp <= 0) return false;
+    const conds = Array.isArray(ally.conditions) ? ally.conditions : [];
+    return !conds.some((c) => isStr(c) && INCAPACITATING_CONDITIONS.has(c.trim().toLowerCase()));
+  });
+}
+
+/**
+ * Short tooltip reason why a menu item is unavailable in the tabletop UI, or null if actionable (#177).
+ * Defense-in-depth alongside engine `compute_legal_actions` and `build_human_action_menu`.
+ */
+export function menuItemDisabledReason(item, view) {
+  if (!isObj(item) || !isObj(item.intent)) return null;
+  if (item.intent.type === "help" && isStr(item.intent.target_id) && item.intent.target_id.trim() !== "") {
+    if (!hasConsciousAbleAlly(view)) return HELP_DISABLED_REASON;
+  }
+  return null;
+}

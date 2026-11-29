@@ -92,6 +92,26 @@ def _has_sneak_attack(combatant: dict[str, Any]) -> bool:
     return combatant.get("kind") == "pc" and strip_prefix(str(combatant.get("source_id") or "")) == "rogue"
 
 
+def _has_conscious_able_ally(
+    state: dict[str, Any],
+    actor: dict[str, Any],
+    rules: RulesStore,
+) -> bool:
+    """True when another same-side combatant is alive, >0 HP, and able to act (#177)."""
+    actor_id = actor.get("id")
+    actor_side = actor.get("side")
+    for ally in state["combatants"].values():
+        if (
+            ally.get("id") != actor_id
+            and ally.get("side") == actor_side
+            and ally.get("alive") is True
+            and int(ally.get("hp", 0)) > 0
+            and not _has_modifier_flag(ally, "cannot_act", rules)
+        ):
+            return True
+    return False
+
+
 def _has_non_incapacitated_ally_within_5ft(
     state: dict[str, Any],
     attacker: dict[str, Any],
@@ -2012,7 +2032,7 @@ def _gather_attack_roll_mode(
         elif kind == "help":
             val = eff.get("value") or {}
             ally_id = val.get("ally_id") if isinstance(val, dict) else None
-            if ally_id is None or ally_id == attacker["id"]:
+            if attacker["id"] != eff.get("source_id") and (ally_id is None or ally_id == attacker["id"]):
                 adv.append("help")
                 consume.append((target["id"], str(eff.get("id"))))
         elif kind in ("guiding_bolt_advantage", "next_attack_advantage"):
@@ -2903,7 +2923,9 @@ def compute_legal_actions(state: dict[str, Any], rules: RulesStore) -> dict[str,
         if res.get("action") or surge_avail or int(res.get("attacks_remaining", 0)) > 0:
             actions.append("attack")
         if res.get("action") or surge_avail:
-            actions.extend(["dodge", "dash", "disengage", "help"])
+            actions.extend(["dodge", "dash", "disengage"])
+            if _has_conscious_able_ally(state, actor, rules):
+                actions.append("help")
             if int(actor.get("shield_ac_bonus", 0) or 0) > 0:  # #132
                 actions.append("don_shield" if not actor.get("shield_donned") else "doff_shield")
         weapons = [w["slug"] for w in actor.get("weapons", [])]
