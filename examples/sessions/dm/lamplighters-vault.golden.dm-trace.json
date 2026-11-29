@@ -1,0 +1,859 @@
+{
+ "backends": {
+  "objects": "standin",
+  "visibility": "standin"
+ },
+ "final": {
+  "digest": "4aa05060ced576e6b5016bf9986857c7dde9cd5229d63b6567defb03363f230c",
+  "event_id": 126,
+  "mode": "ended",
+  "resolution": {
+   "outcome": "choice",
+   "resolution_id": "wren-handed-over"
+  },
+  "turn": 68
+ },
+ "kind": "dm_exploration",
+ "module_id": "lamplighters-vault",
+ "module_sha256": "ed6940743d4e9dc8519ff26cf6fbf3fb1904adbb9070435d05ee440c9992610f",
+ "party": [
+  {
+   "policy": "heuristic",
+   "prefab_id": "bram",
+   "seat": "ai",
+   "seat_id": "bram"
+  },
+  {
+   "policy": "heuristic",
+   "prefab_id": "talia",
+   "seat": "ai",
+   "seat_id": "talia"
+  },
+  {
+   "policy": "heuristic",
+   "prefab_id": "aldric",
+   "seat": "ai",
+   "seat_id": "aldric"
+  }
+ ],
+ "schema": "srd2024.dm.trace/1",
+ "seed": 7,
+ "steps": [
+  {
+   "intent": {
+    "actor_id": "bram",
+    "to": {
+     "x": 20,
+     "y": 25
+    },
+    "type": "move"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "object": {
+     "action": "open",
+     "actor_id": "bram",
+     "object_id": "door-guard"
+    },
+    "type": "interact"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "to": {
+     "x": 30,
+     "y": 30
+    },
+    "type": "move"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "to": {
+     "x": 45,
+     "y": 30
+    },
+    "type": "move"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "target_id": "goblin-a",
+    "type": "attack",
+    "weapon": "longsword"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "type": "end_turn"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "slot_level": 1,
+    "spell": "bless",
+    "target_ids": [
+     "talia",
+     "aldric"
+    ],
+    "type": "cast_spell"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "end_turn"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "slot_level": 1,
+    "spell": "mage-armor",
+    "target_ids": [
+     "talia"
+    ],
+    "type": "cast_spell"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "end_turn"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "action": "Scimitar",
+    "actor_id": "goblin-a",
+    "target_ids": [
+     "bram"
+    ],
+    "type": "attack"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "goblin-a",
+    "type": "end_turn"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "action": "Shortbow",
+    "actor_id": "goblin-b",
+    "target_ids": [
+     "bram"
+    ],
+    "type": "attack"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "goblin-b",
+    "type": "end_turn"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "target_id": "goblin-a",
+    "type": "attack",
+    "weapon": "longsword"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "type": "end_turn"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "to": {
+     "x": 40,
+     "y": 30
+    },
+    "type": "move"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "target_id": "goblin-a",
+    "type": "attack",
+    "weapon": "javelin"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "end_turn"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "to": {
+     "x": 45,
+     "y": 25
+    },
+    "type": "move"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "slot_level": 1,
+    "spell": "magic-missile",
+    "target_ids": [
+     "goblin-a"
+    ],
+    "type": "cast_spell"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "end_turn"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "action": "Shortbow",
+    "actor_id": "goblin-b",
+    "target_ids": [
+     "bram"
+    ],
+    "type": "attack"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "goblin-b",
+    "type": "end_turn"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "feature": "second_wind",
+    "type": "class_feature"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "to": {
+     "x": 50,
+     "y": 35
+    },
+    "type": "move"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "target_id": "goblin-b",
+    "type": "attack",
+    "weapon": "longsword"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "type": "end_turn"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "to": {
+     "x": 50,
+     "y": 40
+    },
+    "type": "move"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "target_id": "goblin-b",
+    "type": "attack",
+    "weapon": "longsword"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "to": {
+     "x": 30,
+     "y": 30
+    },
+    "type": "move"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "to": {
+     "x": 50,
+     "y": 15
+    },
+    "type": "move"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "to": {
+     "x": 55,
+     "y": 10
+    },
+    "type": "move"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "object": {
+     "action": "pull",
+     "actor_id": "bram",
+     "object_id": "lever-01"
+    },
+    "type": "interact"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "object": {
+     "action": "pull",
+     "actor_id": "bram",
+     "object_id": "lever-01"
+    },
+    "type": "interact"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "object": {
+     "action": "pull",
+     "actor_id": "bram",
+     "object_id": "lever-01"
+    },
+    "type": "interact"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "object": {
+     "action": "pull",
+     "actor_id": "bram",
+     "object_id": "lever-01"
+    },
+    "type": "interact"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "object": {
+     "action": "pull",
+     "actor_id": "bram",
+     "object_id": "lever-01"
+    },
+    "type": "interact"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "to": {
+     "x": 35,
+     "y": 25
+    },
+    "type": "move"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "to": {
+     "x": 15,
+     "y": 25
+    },
+    "type": "move"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "object": {
+     "action": "pick",
+     "actor_id": "bram",
+     "object_id": "vault-door"
+    },
+    "type": "interact"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "object": {
+     "action": "pick",
+     "actor_id": "bram",
+     "object_id": "vault-door"
+    },
+    "type": "interact"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "object": {
+     "action": "pick",
+     "actor_id": "bram",
+     "object_id": "vault-door"
+    },
+    "type": "interact"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "object": {
+     "action": "pick",
+     "actor_id": "bram",
+     "object_id": "vault-door"
+    },
+    "type": "interact"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "to": {
+     "x": 10,
+     "y": 15
+    },
+    "type": "move"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "to": {
+     "x": 15,
+     "y": 10
+    },
+    "type": "move"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "object": {
+     "action": "open",
+     "actor_id": "bram",
+     "object_id": "chest-01"
+    },
+    "type": "interact"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "to": {
+     "x": 10,
+     "y": 5
+    },
+    "type": "move"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "target_id": "wren",
+    "text": "Who chained you here, and why?",
+    "type": "talk"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "talia",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "aldric",
+    "type": "wait"
+   },
+   "kind": "intent"
+  },
+  {
+   "intent": {
+    "actor_id": "bram",
+    "choice_id": "wren-fate",
+    "option_id": "hand-over",
+    "type": "choose"
+   },
+   "kind": "intent"
+  }
+ ]
+}
