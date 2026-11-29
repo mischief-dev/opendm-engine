@@ -34,7 +34,7 @@ Patrick creates the paid key himself.
 2. Enable only the **Generative Language API**.
 3. Create an API key and **restrict it to the Generative Language API**. If the console offers application restrictions, leave them unset; the connector is the only client.
 4. Set a **quota** on the project's Generative Language requests (per minute and per day) low enough that the per-day cost can't pass the budget.
-5. Set a **budget with an alert** on the project, for example alerts at 50%, 90% and 100% of the monthly figure Patrick picks. The gateway's own caps ($0.50 per run, $2 per tester per day, $25 per day overall) come first. The quota and budget are the backstop.
+5. Set a **budget with an alert** on the project, for example alerts at 50%, 90% and 100% of the monthly figure Patrick picks. The gateway's own caps ($0.50 per run, $2 per tester per day, $25 per day overall) apply to normal play. **If the Sprite is compromised, they don't apply:** root in the Sprite can call the connector directly (ADR 0003, R1). Then the quota, the budget alert and kill layer 3 are the only limits, so set the quota as the real ceiling.
 6. Put the key in 1Password, with a note: playtest only, the connector is its only client.
 
 ## 2. The connector

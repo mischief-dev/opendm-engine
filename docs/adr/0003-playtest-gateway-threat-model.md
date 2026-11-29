@@ -93,7 +93,7 @@ Residual risks, accepted for 5 invited testers:
 
 | # | Risk | Bound |
 |---|---|---|
-| R1 | The platform's `sprite` user keeps passwordless sudo, so escaping the mount namespace and uid drop means root inside the Sprite. | It's still bounded: the key is in the connector, not the Sprite; the per-run, per-tester and global caps; the Google project quota and budget alert; the egress allowlist; and the 4 kill layers. |
+| R1 | The platform's `sprite` user keeps passwordless sudo, so escaping the mount namespace and uid drop means root inside the Sprite. | The key never leaves the connector. But the connector gateway authenticates the **Sprite**, not the process, so root can call it directly and bypass the gateway's per-run, per-tester and global caps; **those caps don't apply to a root attacker**. Model spend is then limited only by the Google project quota and budget alert, and by kill layer 3 (removing the Sprite from the connector policy). Tester data on the Sprite is readable. |
 | R2 | Automatic Sprite checkpoints may keep tester data after the 30-day purge, until Fly prunes them. | No manual checkpoints after go-live; the Sprite is destroyed at the end. |
 | R3 | Members of the Fly org `admin-mischief-dev` can read tester data (handles, traces, feedback). | Small org; testers are told what's kept; no email is stored. |
 | R4 | If the Sprite's proxy provides no trustworthy client-IP header, the `/i/` invite limiter is global rather than per IP. | Invites are 128-bit, single use and expire in 7 days; there are only 5 testers; the same 404 is returned for every failure. |
