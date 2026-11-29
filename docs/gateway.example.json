@@ -1,0 +1,17 @@
+{
+  "public_origin": "https://playtest.example.invalid",
+  "data_dir": "/var/lib/srd-gateway",
+  "srd_web_cmd": ["/usr/bin/python3", "/opt/agent-srd-2024/bin/srd-web"],
+  "rules_path": "/opt/agent-srd-2024/dist/rules.json",
+  "provider": {
+    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "model": "gemini-4-neon",
+    "api_key_env": "SRD_GATEWAY_PROVIDER_KEY",
+    "max_tokens": 1024,
+    "thinking_level": "low",
+    "pricing": {"input_per_mtok": 3.0, "output_per_mtok": 15.0, "cached_input_per_mtok": 0.15}
+  },
+  "caps": {"per_run_usd": 0.50, "per_tester_day_usd": 2.00, "global_day_usd": 25.00},
+  "limits": {"max_testers": 5, "max_children": 5, "idle_reap_s": 1800},
+  "tokens": {"start": 2, "cap": 3, "expiry_days": 7}
+}

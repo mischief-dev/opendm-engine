@@ -1,0 +1,347 @@
+"""Internal model broker: run passes + an OpenAI-compatible chat endpoint for children (#182).
+
+Listens on 127.0.0.1 only, on its own port, never on the public listener. Children reach it at `SRD_BROKER_URL`.
+
+- `POST /broker/runs` (child key) issues a run: a run id, a run-scoped bearer and the pinned model. It enforces
+  the kill switch, the feedback lock, run tokens, a daily run count and the daily caps.
+- `POST /broker/v1/chat/completions` (run bearer) forwards one call to the provider. The model is pinned, tools are
+  impossible (only `messages` and `max_tokens` survive), `max_tokens` is clamped, and the worst-case cost is
+  reserved against the per-run, per-tester-day and global-day caps before the call, then settled from usage.
+- `POST /broker/runs/<id>/end` (child key) ends the run. The gateway reads the run's trace itself; nothing the child
+  says in the body is trusted beyond logging.
+
+The provider key lives only in this process (read once at startup) and is sent only to `provider.base_url`.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import threading
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from typing import Any
+
+from .config import GatewayConfig, reserve_output_tokens
+from .httputil import RUN_ID_RE, BadRequest
+from .store import AuditLog, Store, sha256_hex
+
+Transport = Callable[[str, dict[str, str], bytes, float], tuple[int, bytes]]
+_ROLES = frozenset({"system", "user", "assistant"})
+MAX_MESSAGES = 200
+CHARS_PER_TOKEN_FLOOR = 2.0  # conservative prompt-token estimate for the reservation
+
+
+def urllib_transport(url: str, headers: dict[str, str], body: bytes, timeout: float) -> tuple[int, bytes]:
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return int(resp.status), resp.read(4 * 1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), exc.read(64 * 1024)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:  # never follow a redirect with the key
+        return None
+
+
+class Broker:
+    def __init__(self, config: GatewayConfig, store: Store, audit: AuditLog, *,
+                 tester_for_child_key: Callable[[str], str | None], killed: Callable[[], bool],
+                 self_url: Callable[[], str],
+                 transport: Transport = urllib_transport, api_key: str | None = None,
+                 trace_reader: Callable[[str, str], dict[str, Any] | None] | None = None,
+                 question_for: Callable[[dict[str, Any] | None, str], dict[str, Any] | None] | None = None) -> None:
+        self.config = config
+        self.store = store
+        self.audit = audit
+        self.tester_for_child_key = tester_for_child_key
+        self.killed = killed
+        self.self_url = self_url
+        self.transport = transport
+        self._api_key = api_key if api_key is not None else config.provider.read_key()
+        self.trace_reader = trace_reader or (lambda tester_id, run_id: None)
+        self.question_for = question_for or (lambda trace, run_id: None)
+        # Lock order: always this lock first, then the store's. Provider calls run outside it.
+        self._lock = threading.RLock()
+        self._inflight: dict[str, tuple[str, float]] = {}  # call id -> (run_id, reserved usd)
+        self._inflight_seq = 0
+
+    # ---- helpers
+
+    def _reserved(self, *, run_id: str | None = None, tester_id: str | None = None) -> float:
+        total = 0.0
+        for rid, usd in self._inflight.values():
+            if run_id is not None and rid != run_id:
+                continue
+            if tester_id is not None:
+                r = self.store.run(rid)
+                if r is None or r["tester_id"] != tester_id:
+                    continue
+            total += usd
+        return total
+
+    def daily_headroom(self, tester_id: str) -> float:
+        caps = self.config.caps
+        with self._lock:
+            tester_left = caps.per_tester_day_usd - self.store.spent_today(tester_id) - self._reserved(tester_id=tester_id)
+            global_left = caps.global_day_usd - self.store.spent_today() - self._reserved()
+        return min(tester_left, global_left)
+
+    def min_call_cost(self) -> float:
+        """The reservation for the smallest possible call; a run can't start unless one call fits."""
+        p = self.config.provider
+        return p.pricing.cost(1000, reserve_output_tokens(p))
+
+    # ---- POST /broker/runs
+
+    def issue_run(self, child_key: str | None, body: Any) -> tuple[int, dict[str, Any]]:
+        if self.killed():
+            return 503, {"error": "Paused."}
+        tester_id = self.tester_for_child_key(child_key) if child_key else None
+        if tester_id is None:
+            return 401, {"error": "Unknown child."}
+        kind = body.get("kind") if isinstance(body, dict) else None
+        if kind not in ("encounter", "dungeon"):
+            return 400, {"error": "kind must be 'encounter' or 'dungeon'."}
+        st = self.store
+        key_hash = sha256_hex(child_key or "")
+        with self._lock, st.tx():
+            prev = st.open_run(tester_id)
+            if prev is not None and prev["child_key_hash"] != key_hash and int(prev["expires_at"]) > st.now():
+                # #72 P1: a respawned child (after an idle reap) resuming its LLM checkpoint asks again. Hand it the
+                # same open run with a fresh bearer; no new token.
+                run_bearer = st.reattach_run(str(prev["run_id"]), key_hash)
+                self.audit.write("run_reattach", tester=tester_id, run=str(prev["run_id"]))
+                return 200, self._run_response(str(prev["run_id"]), run_bearer, int(prev["expires_at"]))
+            if prev is not None:  # the same child starting over without ending the old pass (or an expired pass)
+                self._finish(str(prev["run_id"]), tester_id, "superseded")
+            if st.pending_feedback_run(tester_id) is not None:
+                return 402, {"reason": "feedback_required"}
+            if st.runs_today(tester_id) >= self.config.limits.max_runs_per_tester_day:
+                return 429, {"error": "Too many runs today."}
+            if self.daily_headroom(tester_id) < self.min_call_cost():
+                self.audit.write("run_refused", tester=tester_id, reason="cap_reached")
+                return 402, {"reason": "cap_reached"}
+            if st.token_balance(tester_id) < 1:
+                return 402, {"reason": "no_tokens"}
+            run_id, run_bearer = st.create_run(tester_id, kind, self.config.limits.run_ttl_s, key_hash)
+            st.spend_token(tester_id, run_id)
+            r = st.run(run_id)
+        self.audit.write("run_issue", tester=tester_id, run=run_id, kind=kind, tokens_left=st.token_balance(tester_id))
+        return 200, self._run_response(run_id, run_bearer, int(r["expires_at"]) if r is not None else 0)
+
+    def _run_response(self, run_id: str, run_bearer: str, expires_at: int) -> dict[str, Any]:
+        return {
+            "run_id": run_id,
+            "run_bearer": run_bearer,
+            "model": self.config.provider.model,
+            "base_url": f"{self.self_url()}/v1",
+            "budget_usd": self.config.caps.per_run_usd,
+            "expires_at": expires_at,
+        }
+
+    # ---- POST /broker/runs/<id>/end
+
+    def end_run(self, child_key: str | None, run_id: str, body: Any) -> tuple[int, dict[str, Any]]:
+        tester_id = self.tester_for_child_key(child_key) if child_key else None
+        if tester_id is None:
+            return 401, {"error": "Unknown child."}
+        if not RUN_ID_RE.match(run_id):
+            return 404, {"error": "Unknown run."}
+        r = self.store.run(run_id)
+        if r is None or r["tester_id"] != tester_id:
+            return 404, {"error": "Unknown run."}
+        outcome = body.get("outcome") if isinstance(body, dict) else None
+        detail = body.get("reason") if isinstance(body, dict) else None
+        if outcome == "finished":
+            reason = "finished"
+        elif outcome == "aborted" and detail == "error":
+            reason = "error"
+        elif outcome == "aborted":
+            reason = "aborted"
+        else:
+            reason = "abandoned"
+        with self._lock:
+            r = self._finish(run_id, tester_id, reason)
+        return 200, {"run_id": run_id, "feedback_required": bool(r is not None and r["feedback_state"] == "owed")}
+
+    def _finish(self, run_id: str, tester_id: str, reason: str) -> Any:
+        """End a run once and decide what it owes. The child's /end body only names the reason; whether feedback is
+        owed comes from the gateway's own records (calls made, the broker's cap flag) and the trace it reads itself.
+
+        - no model calls: nothing owed, token refunded
+        - error (reported by the child): nothing owed, token refunded (CTO, #183 review)
+        - a readable trace with a decision: feedback owed, with the anchored question
+        - no usable trace, but the broker itself refused a call on a cap: feedback owed, no question (stored aborted)
+        - anything else (abandoned, finished without a trace, a cap the broker never saw, superseded, expired,
+          revoked): nothing owed, no refund
+        """
+        r = self.store.run(run_id)
+        if r is None or r["ended_at"] is not None:
+            return r
+        calls = int(r["calls"])
+        refund = False
+        question: dict[str, Any] | None = None
+        trace_ok = False
+        if calls == 0 or reason == "error":
+            state, refund = "none", True
+        elif reason == "revoked":
+            state = "none"
+        else:
+            trace = self.trace_reader(tester_id, run_id)
+            trace_ok = trace is not None
+            question = self.question_for(trace, run_id) if trace is not None else None
+            if question is not None:
+                state = "owed"
+            elif bool(r["capped"]):
+                state = "owed"  # question-less feedback, only on the broker's own cap record
+            else:
+                state = "none"
+        r = self.store.end_run(run_id, reason, state)
+        if r is None:
+            return None
+        self.store.set_question(run_id, question)
+        refunded = self.store.refund_token(run_id, even_with_calls=True) if refund else False
+        self.audit.write("run_end", tester=tester_id, run=run_id, reason=reason, calls=calls,
+                         cost_usd=round(float(r["cost_usd"]), 6), trace_ok=trace_ok, question=question is not None,
+                         capped=bool(r["capped"]), feedback=state, refunded=refunded)
+        return self.store.run(run_id)
+
+    # ---- POST /broker/v1/chat/completions
+
+    def _clean_request(self, body: Any) -> tuple[dict[str, Any], int]:
+        p = self.config.provider
+        if not isinstance(body, dict):
+            raise BadRequest(400, "Body must be a JSON object.")
+        msgs = body.get("messages")
+        if not isinstance(msgs, list) or not (1 <= len(msgs) <= MAX_MESSAGES):
+            raise BadRequest(400, f"messages must be a list of 1..{MAX_MESSAGES}.")
+        clean: list[dict[str, str]] = []
+        chars = 0
+        for m in msgs:
+            if not isinstance(m, dict) or m.get("role") not in _ROLES or not isinstance(m.get("content"), str):
+                raise BadRequest(400, "Each message needs a role (system/user/assistant) and string content.")
+            chars += len(m["content"])
+            clean.append({"role": m["role"], "content": m["content"]})
+        if chars > p.max_prompt_chars:
+            raise BadRequest(413, "Prompt too long.")
+        req_max = body.get("max_tokens", body.get("max_completion_tokens", p.max_tokens))
+        if isinstance(req_max, bool) or not isinstance(req_max, int) or req_max < 1:
+            req_max = p.max_tokens
+        out: dict[str, Any] = dict(p.extra_body)
+        out.update({"model": p.model, "messages": clean, "max_tokens": min(int(req_max), p.max_tokens)})
+        if p.thinking_level != "none":
+            out["reasoning_effort"] = p.thinking_level
+        return out, chars
+
+    def _usage_cost(self, usage: Any) -> tuple[int, int, int, float] | None:
+        if not isinstance(usage, dict):
+            return None
+
+        def num(v: Any) -> int:
+            return int(v) if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+        prompt = num(usage.get("prompt_tokens"))
+        completion = num(usage.get("completion_tokens"))
+        total = num(usage.get("total_tokens"))
+        details = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), dict) else {}
+        reasoning = num(details.get("reasoning_tokens"))
+        pdetails = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+        cached = num(pdetails.get("cached_tokens"))
+        if prompt == 0 and completion == 0 and total == 0:
+            return None
+        # Thinking is billed as output. Some endpoints fold it into completion_tokens, others report it apart; take
+        # the largest consistent reading so we never undercount.
+        output = max(completion, total - prompt if total else 0, completion + reasoning if not total else 0)
+        cost = self.config.provider.pricing.cost(prompt, output, cached)
+        return prompt, output, cached, cost
+
+    def chat(self, run_bearer: str | None, body: Any) -> tuple[int, dict[str, Any]]:
+        if self.killed():
+            return 503, {"error": "Paused."}
+        r = self.store.run_by_bearer(run_bearer) if run_bearer else None
+        if r is None:
+            return 401, {"error": "Unknown run."}
+        run_id, tester_id = str(r["run_id"]), str(r["tester_id"])
+        if r["ended_at"] is not None:
+            return 402, {"error": "Run ended.", "reason": "run_ended"}
+        if int(r["expires_at"]) <= self.store.now():
+            with self._lock:
+                self._finish(run_id, tester_id, "expired")
+            return 402, {"error": "Run expired.", "reason": "run_ended"}
+        try:
+            req, chars = self._clean_request(body)
+        except BadRequest as exc:
+            return exc.status, {"error": exc.message}
+        p, caps = self.config.provider, self.config.caps
+        reserve = p.pricing.cost(math.ceil(chars / CHARS_PER_TOKEN_FLOOR) + 64, req["max_tokens"]
+                                 + reserve_output_tokens(p) - p.max_tokens)
+        with self._lock:
+            run_left = caps.per_run_usd - float(self.store.run(run_id)["cost_usd"]) - self._reserved(run_id=run_id)
+            tester_left = caps.per_tester_day_usd - self.store.spent_today(tester_id) - self._reserved(tester_id=tester_id)
+            global_left = caps.global_day_usd - self.store.spent_today() - self._reserved()
+            which = ("run" if reserve > run_left else "tester_day" if reserve > tester_left
+                     else "global_day" if reserve > global_left else None)
+            if which is not None:
+                self.store.mark_capped(run_id)
+                self.audit.write("call_refused", tester=tester_id, run=run_id, cap=which,
+                                 reserve_usd=round(reserve, 6))
+                return 402, {"error": "AI budget reached.", "reason": "cap_reached", "cap": which}
+            self._inflight_seq += 1
+            call_id = str(self._inflight_seq)
+            self._inflight[call_id] = (run_id, reserve)
+        try:
+            headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._api_key}"}
+            try:
+                status, raw = self.transport(f"{p.base_url}/chat/completions", headers,
+                                             json.dumps(req).encode("utf-8"), p.timeout_s)
+            except OSError:
+                status, raw = 599, b""
+            try:
+                payload = json.loads(raw.decode("utf-8")) if raw else None
+            except (UnicodeDecodeError, ValueError):
+                payload = None
+            usage = self._usage_cost(payload.get("usage")) if isinstance(payload, dict) else None
+            if usage is None and 200 <= status < 300:
+                prompt, output, cached, cost = 0, 0, 0, reserve  # no usage reported: charge the reservation
+            elif usage is None:
+                prompt, output, cached, cost = 0, 0, 0, 0.0
+            else:
+                prompt, output, cached, cost = usage
+            self.store.record_call(run_id, tester_id, prompt, output, cost, status)
+            self.audit.write("model_call", tester=tester_id, run=run_id, status=status, prompt_tokens=prompt,
+                             output_tokens=output, cached_tokens=cached, cost_usd=round(cost, 6))
+        finally:
+            with self._lock:
+                self._inflight.pop(call_id, None)
+        if not (200 <= status < 300) or not isinstance(payload, dict):
+            return 502, {"error": "Model provider error.", "upstream_status": status}
+        return 200, _safe_completion(payload, p.model)
+
+
+def _safe_completion(payload: dict[str, Any], model: str) -> dict[str, Any]:
+    """Only the fields an OpenAI-compatible client needs; nothing provider-specific leaks back to the child."""
+    choices = []
+    for i, ch in enumerate(payload.get("choices") or []):
+        if not isinstance(ch, dict) or i >= 8:
+            continue
+        msg = ch.get("message") if isinstance(ch.get("message"), dict) else {}
+        content = msg.get("content") if isinstance(msg.get("content"), str) else ""
+        choices.append({
+            "index": i,
+            "message": {"role": "assistant", "content": content},
+            "finish_reason": ch.get("finish_reason") if isinstance(ch.get("finish_reason"), str) else None,
+        })
+    usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+    return {
+        "id": str(payload.get("id") or "")[:128],
+        "object": "chat.completion",
+        "model": model,
+        "choices": choices,
+        "usage": {k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens")
+                  if isinstance(usage.get(k), int)},
+    }
