@@ -16,6 +16,7 @@ import argparse
 import http.client
 import ipaddress
 import json
+import socket
 import sys
 import threading
 import time
@@ -228,6 +229,34 @@ class _Base(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - never log request lines (codes, ids)
         return
 
+    # ---- read timeouts (#185, #72 gate d)
+
+    def setup(self) -> None:
+        self.timeout = self.server.gw.config.limits.read_timeout_s  # per-read socket timeout (StreamRequestHandler)
+        super().setup()
+
+    def handle_one_request(self) -> None:
+        """Each request must be fully read (request line, headers, body) within request_read_deadline_s, or the
+        connection is shut down. The deadline is cancelled once the input is in, so a slow proxied response or
+        model call isn't cut off."""
+        self._deadline = threading.Timer(self.server.gw.config.limits.request_read_deadline_s, self._abort_read)
+        self._deadline.daemon = True
+        self._deadline.start()
+        try:
+            super().handle_one_request()
+        finally:
+            self._deadline.cancel()
+
+    def _abort_read(self) -> None:
+        self.close_connection = True
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def _input_done(self) -> None:
+        self._deadline.cancel()
+
     def version_string(self) -> str:
         return ""
 
@@ -264,7 +293,11 @@ class _Base(BaseHTTPRequestHandler):
 
     def _body(self, max_body: int) -> bytes:
         n = content_length(self.headers, max_body)
-        return self.rfile.read(n) if n else b""
+        data = self.rfile.read(n) if n else b""
+        if len(data) != n:
+            raise BadRequest(400, "Incomplete body.")
+        self._input_done()
+        return data
 
 
 class _PublicHandler(_Base):

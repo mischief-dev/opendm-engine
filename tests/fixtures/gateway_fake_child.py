@@ -74,6 +74,12 @@ class H(BaseHTTPRequestHandler):
                              "home": os.environ.get("HOME"), "port": args.port, "resume": args.resume},
                        {"Set-Cookie": "child=1", "Server": "fake-child/1"})
             return
+        if self.path.startswith("/slow"):
+            import time
+
+            time.sleep(float(self.path.split("=", 1)[1]) if "=" in self.path else 2.0)
+            self._json(200, {"slow": True})
+            return
         self._json(404, {"error": "nope"})
 
     def do_POST(self):
