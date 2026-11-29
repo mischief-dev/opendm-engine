@@ -56,6 +56,7 @@ class _Base(unittest.TestCase):
         in_combat: bool = False,
         module: dict[str, Any] | None = None,
         intent: Any = None,
+        known: Any = None,
     ):
         actor = actor or self.bram
         if intent is None:
@@ -71,6 +72,7 @@ class _Base(unittest.TestCase):
             rng=DeterministicRNG(seed, roll_overrides=rolls),
             event_id=42,
             in_combat=in_combat,
+            known=known,
         )
 
     def ok(self, res: Any) -> dict[str, Any]:
@@ -219,11 +221,11 @@ class TestFixturePaths(_Base):
         st = self.fresh()
         res, st = self.act(st, "chest-01", "open")
         self.ok(res)
-        self.assertEqual(res["secrets_revealed"], ["ledger-debt"])
+        self.assertEqual(res["secrets_revealed"], ["ledger-debt", "wren-confession"])
         self.assertEqual(res["items_transferred"], [{"item_id": "toll-ledger", "from_id": "chest-01", "to_id": "bram"}])
         self.assertEqual(st["items"]["bram"], ["thieves-tools", "toll-ledger"])
         self.assertEqual(st["items"]["chest-01"], [])
-        self.assertEqual(st["secrets_revealed"], ["ledger-debt"])
+        self.assertEqual(st["secrets_revealed"], ["ledger-debt", "wren-confession"])
         self.assertEqual(st["objects"]["chest-01"]["uses"], {"open": 1})
         res2, st2 = self.act(st, "chest-01", "open")
         self.assertIn(res2["reason"], ("wrong_state", "no_uses_left"))
@@ -235,7 +237,7 @@ class TestFixturePaths(_Base):
         res3, st3 = self.act(st, "chest-01", "open")
         self.assertEqual(self.ok(res3)["secrets_revealed"], [])
         self.assertEqual(res3["items_transferred"], [])
-        self.assertEqual(st3["secrets_revealed"], ["ledger-debt"])
+        self.assertEqual(st3["secrets_revealed"], ["ledger-debt", "wren-confession"])
         self.assertEqual(st3["items"]["bram"], ["thieves-tools", "toll-ledger"])
 
 
@@ -245,7 +247,7 @@ class TestRejections(_Base):
         locked = copy.deepcopy(st)
         locked["objects"]["vault-door"]["state"] = "locked"
         self.rej(self.act(st, "nope", "open")[0], "unknown_object")
-        self.rej(self.act(st, "chest-01", "open", see=False)[0], "not_visible")
+        self.rej(self.act(st, "chest-01", "open", see=False, known=lambda o: True)[0], "not_visible")
         self.rej(self.act(st, "chest-01", "open", pos={"x": 10, "y": 30})[0], "out_of_reach")
         self.rej(self.act(st, "chest-01", "kick")[0], "bad_action")
         self.rej(self.act(st, "vault-door", "pick")[0], "barred")
@@ -272,7 +274,7 @@ class TestRejections(_Base):
     def test_order(self) -> None:
         st = self.fresh()
         # Not visible beats out of reach and bad action; reach beats bad action.
-        self.rej(self.act(st, "chest-01", "kick", see=False, pos={"x": 60, "y": 40})[0], "not_visible")
+        self.rej(self.act(st, "chest-01", "kick", see=False, pos={"x": 60, "y": 40}, known=lambda o: True)[0], "not_visible")
         self.rej(self.act(st, "chest-01", "kick", pos={"x": 60, "y": 40})[0], "out_of_reach")
         self.rej(self.act(st, "vault-door", "kick")[0], "bad_action")
         self.rej(self.act(st, "chest-01", "open", budget={"action": 0}, in_combat=True)[0], "insufficient_actions")
@@ -296,6 +298,29 @@ class TestRejections(_Base):
         self.assertEqual(st2, st)
         self.assertEqual(O.object_views_for(mod, st, ["chest-01", "lever-01"])[0]["id"], "lever-01")
         self.assertEqual(len(O.object_views_for(mod, st, ["chest-01"])), 0)
+
+    def test_unseen_unknown_object_is_unknown(self) -> None:
+        """Out of sight and never seen: same reply as a missing id, so nothing can be probed."""
+        st = self.fresh()
+        missing, _ = self.act(st, "no-such-thing", "open")
+        for known in (None, lambda o: False, lambda o: o == "lever-01", lambda o: "yes"):
+            res, new = self.act(st, "chest-01", "open", see=False, known=known)
+            self.rej(res, "unknown_object")
+            self.assertEqual({k: v for k, v in res.items() if k != "object_id"},
+                             {k: v for k, v in missing.items() if k != "object_id"})
+            self.assertEqual(new, st)
+        res, _ = self.act(st, "chest-01", "open", see=False, known=lambda o: o == "chest-01")
+        self.rej(res, "not_visible")
+
+    def test_player_object_result_projection(self) -> None:
+        from srd2024.dm.contracts import player_object_result
+
+        st = self.fresh()
+        _, st = self.act(st, "lever-01", "pull", rolls=[20])
+        res, _ = self.act(st, "vault-door", "bash", rolls=[8])
+        blob = json.dumps(player_object_result(self.ok(res)))
+        for banned in ("dc", "object_hp", "linked_effects"):
+            self.assertNotIn(banned, blob)
 
     def test_rejection_does_not_draw(self) -> None:
         rng = DeterministicRNG(3)
@@ -422,6 +447,165 @@ class TestFuzz(_Base):
         self.assertEqual(st, snap)
 
 
+class TestCostBudget(_Base):
+    """MF1: every cost key above 0 needs a budget key at least that large, checked before any roll."""
+
+    def _mod(self, cost: dict[str, int]) -> dict[str, Any]:
+        mod = copy.deepcopy(self.module)
+        for a in _obj(mod, "lever-01")["actions"]:
+            a["cost"] = dict(cost)
+        for a in _obj(mod, "door-guard")["actions"]:
+            a["cost"] = dict(cost)
+        return mod
+
+    def _run(self, mod: dict[str, Any], oid: str, action: str, budget: Any):
+        rng = DeterministicRNG(5)
+        st = self.fresh()
+        res, new = O.resolve_object(mod, st, {"actor_id": "bram", "object_id": oid, "action": action}, actor=self.bram,
+                                    actor_pos=NEAR[oid], can_see=lambda p: True, budget=budget, rng=rng, event_id=1)
+        return res, new, st, rng
+
+    def test_movement_cost_needs_budget_key(self) -> None:
+        mod = self._mod({"action": 0, "movement_ft": 30})
+        for budget in ({"action": 0}, {"action": 1}, {"action": 1, "movement_ft": 25}, {"movement_ft": "30"}, {}, None):
+            for oid, action in (("door-guard", "open"), ("lever-01", "pull")):
+                with self.subTest(budget=budget, oid=oid):
+                    res, new, st, rng = self._run(mod, oid, action, budget)
+                    self.rej(res, "insufficient_actions")
+                    self.assertEqual(new, st)
+                    self.assertEqual(rng.draw_index, 0)
+        res, _, _, _ = self._run(mod, "door-guard", "open", {"action": 0, "movement_ft": 30})
+        self.assertEqual(self.ok(res)["costs"], {"action": 0, "movement_ft": 30})
+
+    def test_action_cost_needs_budget_key(self) -> None:
+        mod = self._mod({"action": 1})
+        for budget in ({}, {"movement_ft": 30}, {"action": 0}, {"action": True}):
+            res, new, st, rng = self._run(mod, "lever-01", "pull", budget)
+            self.rej(res, "insufficient_actions")
+            self.assertEqual((new, rng.draw_index), (st, 0))
+        # A zero cost needs no budget key.
+        res, _, _, _ = self._run(self._mod({"action": 0}), "door-guard", "open", {})
+        self.ok(res)
+
+
+def _mutations() -> list[Any]:
+    return [None, 0, -3, 2.5, True, "", "nope", "1d0", "999999d6", [], ["x"], {}, {"x": 1}, [{"a": 1}], "abc"]
+
+
+class TestDefinitionFuzz(_Base):
+    """MF2: malformed object definitions fail closed: bad_action, no state change, no draws."""
+
+    def _try(self, mod: dict[str, Any], st: dict[str, Any], oid: str, action: str) -> None:
+        rng = DeterministicRNG(11)
+        snap = copy.deepcopy(st)
+        res, new = O.resolve_object(mod, st, {"actor_id": "bram", "object_id": oid, "action": action}, actor=self.bram,
+                                    actor_pos=NEAR[oid], can_see=lambda p: True, budget={"action": 1, "movement_ft": 30},
+                                    rng=rng, event_id=1)
+        json.dumps(res)
+        self.assertEqual(st, snap)
+        if O.is_rejection(res):
+            self.assertEqual(new, st)
+            self.assertEqual(rng.draw_index, 0)
+            self.assertNotIn("Traceback", res["detail"])
+
+    def _states(self) -> list[dict[str, Any]]:
+        base = self.fresh()
+        locked = copy.deepcopy(base)
+        locked["objects"]["vault-door"]["state"] = "locked"
+        down = copy.deepcopy(base)
+        down["objects"]["lever-01"]["state"] = "down"
+        up = copy.deepcopy(base)
+        up["objects"]["lever-01"]["state"] = "up"
+        opened = copy.deepcopy(base)
+        opened["objects"]["door-guard"]["state"] = "open"
+        return [base, locked, down, up, opened]
+
+    def test_named_crashes_fail_closed(self) -> None:
+        locked = self._states()[1]
+        cases = {
+            "check list": lambda m: _obj(m, "vault-door")["actions"][2].__setitem__("check", ["athletics", 20]),
+            "dc None": lambda m: _obj(m, "vault-door")["actions"][2]["check"].__setitem__("dc", None),
+            "hp str": lambda m: _obj(m, "vault-door").__setitem__("hp", "18"),
+            "threshold str": lambda m: _obj(m, "vault-door").__setitem__("damage_threshold", "5"),
+            "bad dice": lambda m: _obj(m, "vault-door")["actions"][1]["damage"].__setitem__("dice", "nope"),
+        }
+        action_for = {"check list": "force", "dc None": "force", "hp str": "bash", "threshold str": "bash", "bad dice": "bash"}
+        for name, mutate in cases.items():
+            with self.subTest(name):
+                mod = copy.deepcopy(self.module)
+                mutate(mod)
+                rng = DeterministicRNG(3)
+                res, new = O.resolve_object(mod, locked, {"actor_id": "bram", "object_id": "vault-door",
+                                                          "action": action_for[name]}, actor=self.bram,
+                                            actor_pos=NEAR["vault-door"], can_see=lambda p: True,
+                                            budget={"action": 1}, rng=rng, event_id=1)
+                self.rej(res, "bad_action")
+                self.assertEqual((new, rng.draw_index), (locked, 0))
+        # Object state with items given as a string.
+        bad = copy.deepcopy(locked)
+        bad["items"]["bram"] = "thieves-tools"
+        rng = DeterministicRNG(3)
+        res, new = O.resolve_object(self.module, bad, {"actor_id": "bram", "object_id": "vault-door", "action": "pick"},
+                                    actor=self.bram, actor_pos=NEAR["vault-door"], can_see=lambda p: True,
+                                    budget={"action": 1}, rng=rng, event_id=1)
+        self.rej(res, "bad_action")
+        self.assertEqual((new, rng.draw_index), (bad, 0))
+
+    def test_mutated_definitions_never_raise(self) -> None:
+        states = self._states()
+        values = _mutations()
+        count = 0
+        for obj in self.module["objects"]:
+            oid = obj["id"]
+            obj_keys = ["hp", "damage_threshold", "states", "actions", "contents", "pos", "start_state", "kind"]
+            for ai, act in enumerate(obj["actions"]):
+                act_keys = list(act) + ["check", "damage", "cost", "reuse", "tool", "on_break", "on_success", "on_failure"]
+                paths: list[tuple[str, ...]] = [("obj", k) for k in obj_keys] + [("act", k) for k in act_keys]
+                for sub in ("check", "damage", "cost", "on_success", "on_failure"):
+                    if isinstance(act.get(sub), dict):
+                        paths += [("act", sub, k) for k in list(act[sub]) + ["dice", "dc", "links", "give_items"]]
+                for br in ("on_success", "on_failure"):
+                    for li, _link in enumerate((act.get(br) or {}).get("links") or []):
+                        paths += [("link", br, str(li), k) for k in ("object_id", "from_states", "set_state")]
+                for path in paths:
+                    for val in values + ["<delete>"]:
+                        mod = copy.deepcopy(self.module)
+                        target = _obj(mod, oid)
+                        node: Any = target if path[0] == "obj" else target["actions"][ai]
+                        keys = list(path[1:])
+                        if path[0] == "link":
+                            node = node[keys[0]]["links"][int(keys[1])]
+                            keys = keys[2:]
+                        for k in keys[:-1]:
+                            node = node.setdefault(k, {}) if isinstance(node, dict) else node
+                        if not isinstance(node, dict):
+                            continue
+                        if val == "<delete>":
+                            node.pop(keys[-1], None)
+                        else:
+                            node[keys[-1]] = copy.deepcopy(val)
+                        for st in states:
+                            self._try(mod, st, oid, act["id"])
+                            count += 1
+        self.assertGreater(count, 5000)
+
+    def test_mutated_object_state_never_raises(self) -> None:
+        values = _mutations()
+        for st in self._states():
+            for path in (("objects",), ("items",), ("secrets_revealed",), ("objects", "vault-door"),
+                         ("objects", "vault-door", "state"), ("objects", "vault-door", "hp"),
+                         ("objects", "chest-01", "uses"), ("items", "bram"), ("items", "chest-01")):
+                for val in values:
+                    bad = copy.deepcopy(st)
+                    node: Any = bad
+                    for k in path[:-1]:
+                        node = node[k]
+                    node[path[-1]] = copy.deepcopy(val)
+                    for obj in self.module["objects"]:
+                        for act in obj["actions"]:
+                            self._try(self.module, bad, obj["id"], act["id"])
+
+
 class TestModuleValidation(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -465,7 +649,19 @@ class TestModuleValidation(unittest.TestCase):
         def trap_kind(m):
             _obj(m, "chest-01")["kind"] = "trap"
 
+        def bad_dice(m):
+            _obj(m, "vault-door")["actions"][1]["damage"]["dice"] = "nope"
+
+        def links_not_list(m):
+            _obj(m, "chest-01")["actions"][0]["on_success"]["links"] = "abc"
+
+        def give_without_contents(m):
+            del _obj(m, "chest-01")["contents"]
+
         cases = {
+            bad_dice: "damage.dice must be dice",
+            links_not_list: "links must be a list",
+            give_without_contents: "is not in objects.chest-01.contents",
             link_missing: "does not name an object",
             secret_missing: "'nope' does not exist",
             unreachable: "can never run",
