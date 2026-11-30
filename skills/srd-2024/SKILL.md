@@ -387,6 +387,16 @@ The AI DM work (#219) adds a non-combat layer around the combat engine in `src/s
 - **Retreat:** AI seats leave with normal `move` and `retreat` intents; a human gets its next step as `director.retreat.next_intent` and submits it. The engine can't retreat in combat, so the order waits until the fight is won. Nobody carries a fallen ally.
 - **Responses:** with the director on, view, intent and decision replies add `director {arc_stage, party_status, characters, decision, retreat, outcome}`. `outcome` is null or `{outcome: resolved|retreated|gave_up|wiped, cause, resolution_id, arc_stage, secrets_revealed, fallen, left_behind}`; `secrets_revealed` lists only ids that viewer knows. Giving up ends the run in the DM layer only: the engine state and digest don't change, `view.mode` doesn't become `ended`, and later intents return 409 "The run is over."
 
+### AI DM free-text intents (#239)
+
+`srd2024.dm.intent_mapper` turns a player's text into a proposed intent. It's deterministic: no LLM, dice or state. It reads only that viewer's `PlayerView` and the text, and the engine still decides.
+- **API:** `map_choice(view, text)`, `map_object(view, text)`, `map_text(view, text)` (both; text that fits both is unclear) and `map_crisis(text, allowed)` (`continue`, `retreat`, `give_up`; a pure function with no route yet). None of them raises. Text over 200 characters (`SAY_TEXT_MAX`) is unclear.
+- **Results:** `{status: "matched", kind: "choice"|"object", intent}`, `{status: "matched", kind: "crisis", option}`, or `{status: "unclear", message}`. The message is fixed, whatever the cause, and never repeats the text.
+- **Grammar:** every word must be explained, with the verb first (a choice also keeps its label's word order). Negations, questions, conditions, quotes, unknown words, and two actions or targets are all unclear. A choice needs its option's verb plus more than half of the label (a pronoun from the prompt counts as one word), or the whole label. A label that contains a negation can only be picked with its button.
+- **Objects:** only objects whose tile is `visible` in `map.visibility`. A remembered, hidden or missing object gets the same reply. The action must be in the `ObjectView`, and a tool is never proposed. Choices and objects map only in exploration.
+- **`POST /api/dm/say {viewer, text}`** (human seats only, usual token and Origin checks) returns `{ok, event_id, proposal}`. Over-long or non-string text gets a 400. With the director on, an open decision or a run outcome gets the same 409 as `intent`, and the client drops its proposal. It never steps the engine or emits a hook. To act, send `proposal.intent` to `/api/dm/intent`. The proposal may be stale by then, and the engine's check is the one that counts.
+- **Client (`web/dm/dm-say.js`):** shows the proposal with Confirm and Cancel, and sends nothing without Confirm. It drops the proposal when the viewer, mode, open choice or `event_id` changes. The `move 15 30` box still works.
+
 ## Attribution (CC-BY-4.0)
 
 When quoting or summarizing rules from this pack, include this notice:

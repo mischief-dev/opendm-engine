@@ -84,3 +84,6 @@
 .pill.tone-narrator{background:var(--surface-2)}
 .dm-epilogue{border-color:var(--primary)}
 @media (max-width:860px){.dm-chron-row{grid-template-columns:max-content minmax(0,1fr)}.dm-chron-row .dm-narration{grid-column:1/-1;grid-row:2}}
+.dm-say-out{margin:8px 0}
+#dm-say-text{flex:1;min-width:180px}
+.dm-say [hidden]{display:none}

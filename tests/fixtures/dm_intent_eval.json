@@ -1,0 +1,25 @@
+{
+  "about": "20-line intent eval (S4, #239). Scenes are built in tests/test_dm_intent_mapper.py. expect: option id, object:action, crisis option, or unclear.",
+  "lines": [
+    {"context": "choice", "text": "Free Wren!", "expect": "free"},
+    {"context": "choice", "text": "Let's unchain her.", "expect": "free"},
+    {"context": "choice", "text": "I want to take her to the road watch", "expect": "hand-over"},
+    {"context": "choice", "text": "we leave Wren chained", "expect": "leave"},
+    {"context": "choice", "text": "Don't free her", "expect": "unclear"},
+    {"context": "choice", "text": "Should we free her?", "expect": "unclear"},
+    {"context": "choice", "text": "Free Wren, then take her to the watch", "expect": "unclear"},
+    {"context": "object", "text": "open the oak door", "expect": "door-guard:open"},
+    {"context": "object", "text": "I try to pick the lock on the iron-bound door", "expect": "vault-door:pick"},
+    {"context": "object", "text": "Yank that rusted lever, please", "expect": "lever-01:pull"},
+    {"context": "object", "text": "open the door", "expect": "unclear"},
+    {"context": "object", "text": "open the chest and pull the lever", "expect": "unclear"},
+    {"context": "object", "text": "open the brass door", "expect": "unclear"},
+    {"context": "object", "text": "never open the chest", "expect": "unclear"},
+    {"context": "crisis", "text": "Keep going!", "expect": "continue"},
+    {"context": "crisis", "text": "We fall back now", "expect": "retreat"},
+    {"context": "crisis", "text": "We give up.", "expect": "give_up"},
+    {"context": "crisis", "text": "should we give up", "expect": "unclear"},
+    {"context": "crisis", "text": "we will never retreat", "expect": "unclear"},
+    {"context": "crisis", "text": "retreat or keep fighting", "expect": "unclear"}
+  ]
+}

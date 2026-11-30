@@ -44,6 +44,7 @@ import {
   titleWords,
   visibleEnemies,
 } from "./dm-model.js";
+import { mountSay } from "./dm-say.js";
 
 const TABLE = "table";
 const MAX_LOG = 200;
@@ -72,6 +73,7 @@ const game = {
   narrated: new Set(), // object results the Chronicle already tells
   openChoice: null,
   director: null,
+  eventId: 0, // the last event this viewer was told about (a step may send no map delta)
 };
 
 let ui = null;
@@ -217,6 +219,7 @@ function buildTable() {
   const cmd = el("input", { type: "text", id: "dm-cmd", placeholder: "move 15 30  or  move to 15,30", "aria-label": "Typed command", spellcheck: "false", maxlength: 40 });
   const go = el("button", { class: "btn", type: "button", text: "Go" });
   const wait = el("button", { class: "btn", type: "button", text: "Wait" });
+  const sayHost = el("div", { class: "dm-say" });
   const combatBar = el("div", { class: "dm-combat-bar", hidden: true });
   const crisisCard = el("section", { class: "card dm-crisis", "aria-label": "Party status and crisis", "aria-live": "polite", hidden: true });
   const crisis = createCrisisPanel(crisisCard, { onDecide: sendDecision, onIntent: sendIntent });
@@ -234,6 +237,7 @@ function buildTable() {
         mapHost,
         mapNote,
         el("div", { class: "dm-row" }, [cmd, go, wait]),
+        sayHost,
         combatBar,
         legend,
         tokenKey,
@@ -265,7 +269,15 @@ function buildTable() {
     if (e.key === "Enter") runCommand();
   });
   wait.addEventListener("click", () => sendIntent({ type: game.mode === "combat" ? "end_turn" : "wait", actor_id: game.viewer }));
-  ui = { banner, switcher, turn, map, mapNote, cmd, go, wait, combatBar, tokenKey, props, crisis, choiceCard, objCard, result, log };
+  const say = mountSay(sayHost, { getContext: sayContext, api, send: sendIntent });
+  ui = { say, banner, switcher, turn, map, mapNote, cmd, go, wait, combatBar, tokenKey, props, crisis, choiceCard, objCard, result, log };
+}
+
+function sayContext() {
+  const { viewer, openChoice, eventId, model, busy } = game;
+  // A decision or run outcome may add no event, so pausing has to change the context by itself.
+  const mode = playPaused(game.director) ? "paused" : game.mode;
+  return { viewer, mode, openChoice, eventId, objects: model ? model.objects : {}, busy, canSay: viewer !== TABLE && game.active === viewer && mode === "exploration" };
 }
 
 function runCommand() {
@@ -295,6 +307,7 @@ async function loadViewer(viewer) {
   const v = isTable ? r.body.table : r.body.view;
   game.model = mapFromSnapshot(v.map);
   game.mode = v.mode;
+  game.eventId = v.event_id;
   game.party = v.party || [];
   game.director = r.body.director ?? null; // absent on the party view and with the DM stub
   if (!isTable) {
@@ -355,6 +368,7 @@ async function post(path, fields) {
   const applied = applyDeltas(game.model, b.deltas || []);
   game.model = applied.model;
   game.mode = b.mode;
+  game.eventId = b.event_id;
   game.party = b.party || game.party;
   game.active = b.active_actor_id ?? null;
   game.controls = b.controls || {};
@@ -399,6 +413,7 @@ function renderAll() {
   renderCombatBar(mine);
   ui.crisis(game.director, nameOf);
   renderChoice(mine);
+  ui.say.refresh();
   renderObjectCard();
   renderResult();
   ui.log.replaceChildren(...game.log.slice(-40).map((l) => el("li", { text: l })));

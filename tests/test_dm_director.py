@@ -613,6 +613,20 @@ class DecisionRouteTests(unittest.TestCase):
             if viewer == "bram":
                 self.assertEqual(new, body["narration"])
 
+    def test_say_pauses_with_play(self) -> None:
+        """Free text proposes nothing that `intent` would refuse: in a decision, or after give-up."""
+        say = {"viewer": "bram", "text": "open the door"}
+        self.assertEqual(self.live.api("POST", "/api/dm/say", say)[0], 200)
+        self.open_crisis()
+        for error in ("Answer the open decision first.", "The run is over."):
+            before = x.session_digest(self.live.game.state)
+            status, body = self.live.api("POST", "/api/dm/say", say)
+            self.leaks.check_new()
+            self.assertEqual((status, body["error"]), (409, error))
+            self.assertEqual(x.session_digest(self.live.game.state), before)
+            if error != "The run is over.":
+                self.assertEqual(self.post(decide_body())[0], 200)
+
     def test_non_voter_may_only_give_up(self) -> None:
         set_hp(self.live.game.state, "talia", 0)
         self.open_crisis()
