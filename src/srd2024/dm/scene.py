@@ -303,10 +303,39 @@ _OUTCOME_RE = re.compile(
 )
 
 
+# Cyrillic and Greek letters (after casefold) that look like ASCII ones. This can't be complete:
+# one lowercase letter can have an uppercase that looks like a different letter, and other scripts
+# have look-alikes too. So `Guard` also refuses any character a viewer's own text doesn't use.
+_ALIKE = str.maketrans(
+    "\u0430\u0432\u0433\u0435\u0438\u043a\u043c\u043d\u043e\u043f\u0440\u0441\u0442\u0443\u0445\u044c\u0455\u0456\u0458\u0475\u04bb\u04cf\u0501\u051b\u051d"
+    "\u03b1\u03b2\u03b3\u03b5\u03b7\u03b9\u03ba\u03bc\u03bd\u03bf\u03c1\u03c3\u03c4\u03c5\u03c7\u03c9\u03f2\u03f3",
+    "abreukmhonpctyxbsijvhldqw" "abyenikuvopotuxwcj",
+)
+# ASCII look-alikes, for `squash` only: I/l/1/| and 0/o.
+_SQUASH = str.maketrans({"i": "l", "1": "l", "|": "l", "0": "o"})
+
+
+def _plain(text: str) -> str:
+    """NFKD and casefold, with plain quotes and dashes, and no combining (M) or invisible (C) characters."""
+    for _ in range(2):  # casefold can itself add a combining mark
+        text = unicodedata.normalize("NFKD", text).translate(_FOLD).casefold()
+        text = "".join(" " if ch.isspace() else ch for ch in text if ch.isspace() or unicodedata.category(ch)[0] not in "MC")
+    return text
+
+
 def norm(text: str) -> str:
-    """Comparison form: NFKC, plain quotes and dashes, no invisible characters, one case, single spaces."""
-    folded = unicodedata.normalize("NFKC", text).translate(_FOLD).casefold()
-    return " ".join("".join(" " if ch.isspace() else ch for ch in folded if ch.isspace() or unicodedata.category(ch)[0] != "C").split())
+    """Comparison form with words: `_plain`, look-alikes as ASCII, single spaces."""
+    return " ".join(_plain(text).translate(_ALIKE).split())
+
+
+def squash(text: str) -> str:
+    """Comparison form with only letters and digits, so nothing put between them hides a copy."""
+    return "".join(ch for ch in norm(text).translate(_SQUASH) if ch.isalnum())
+
+
+def odd_characters(text: str) -> set[str]:
+    """Characters that aren't plain English text (accents, quotes, dashes and spacing are fine)."""
+    return {ch for ch in _plain(text) if not (ch.isascii() and ch.isprintable())}
 
 
 def _numbers(text: str) -> set[str]:
@@ -321,6 +350,10 @@ def _numbers(text: str) -> set[str]:
     return out
 
 
+def _runs(texts: Iterable[str]) -> frozenset[str]:
+    return frozenset(t[i : i + RUN] for t in texts for i in range(len(t) - RUN + 1))
+
+
 def _has(term: str, text: str) -> bool:
     return re.search(rf"(?<!\w){re.escape(term)}(?!\w)", text) is not None
 
@@ -333,7 +366,9 @@ class ModuleStrings:
         self.public = {norm(x["name"]) for x in named if isinstance(x.get("name"), str)}
         texts = [*_module_texts(module), *_strs([module.get("description")])]
         self.texts = self.whole(texts)
-        self.runs = frozenset(t[i : i + RUN] for t in map(norm, texts) for i in range(len(t) - RUN + 1))
+        # Both forms: a plain 20-character run has spaces, so it can have under 20 letters.
+        self.runs = _runs(map(norm, texts))
+        self.squashed_runs = _runs(map(squash, texts))
         self.stages = {s.get("id") for s in _dicts(_dict(module.get("arc")).get("stages"))}
         terms = {n for n in self.public}
         terms |= {norm(x["name"]) for x in _dicts(module.get("items")) if isinstance(x.get("name"), str)}
@@ -345,6 +380,10 @@ class ModuleStrings:
         for c in _dicts(module.get("choices")):  # not public until this viewer is shown it
             terms |= {norm(t) for t in _strs([c.get("prompt"), *(o.get("label") for o in _dicts(c.get("options")))])}
         self.terms = tuple(sorted(terms - {""}))
+        # Words that name something are also looked for with nothing between their letters. Object
+        # and cast ids aren't: "goblin-a" would match "the goblin advances".
+        ids = {norm(v) for key in ("objects", "cast") for i in _strs([x.get("id") for x in _dicts(module.get(key))]) for v in (i, re.sub(r"[-_]+", " ", i))}
+        self.squashed_terms = tuple((t, squash(t)) for t in self.terms if squash(t) and (t in self.public or t not in ids))
 
     def whole(self, texts: Iterable[str]) -> tuple[str, ...]:
         """Each text with and without its final punctuation, except any that is exactly a public name."""
@@ -367,7 +406,10 @@ class Guard:
 
     def __init__(self, strings: ModuleStrings, public: Iterable[str], reasons: Iterable[str] = ()) -> None:
         self._s = strings
+        public = [p for p in public if p]
         self._public = tuple(sorted({norm(p) for p in public} - {""}))
+        self._squashed = tuple(sorted({squash(p) for p in public} - {""}))
+        self._odd = {ch for p in public for ch in odd_characters(p)}
         self._reasons = tuple(reasons)
 
     def check(self, text: Any, *, cap: int, template: str, facts: Any = None, scene: bool = False, secrets: Iterable[str] = ()) -> tuple[str, str]:
@@ -381,19 +423,24 @@ class Guard:
             return "", "guard_length"
         if any(s and s in form for s in secrets for form in (text, clean)):
             return "", "guard_secret"
-        n = norm(clean)
-        if any(t in n for t in (*self._s.texts, *self._reasons)):
-            return "", "guard_leak"
-        told = "" if scene else norm(template)  # a rewrite may keep its own template's words
-        for i in range(len(n) - RUN + 1):
-            run = n[i : i + RUN]
-            if run in self._s.runs and run not in told and not any(run.strip(_EDGE) in p for p in self._public):
+        n, sq = norm(clean), squash(clean)
+        for t in (*self._s.texts, *self._reasons):
+            if t in n or (squash(t) and squash(t) in sq):
                 return "", "guard_leak"
+        told = "" if scene else template  # a rewrite may keep its own template's words
+        for form, runs, kept, public in ((n, self._s.runs, norm(told), self._public), (sq, self._s.squashed_runs, squash(told), self._squashed)):
+            for run in (form[i : i + RUN] for i in range(len(form) - RUN + 1)):
+                if run in runs and run not in kept and not any(run.strip(_EDGE) in p for p in public):
+                    return "", "guard_leak"
         allowed = _numbers(template) | (set() if scene else _numbers(prompt_json({"facts": facts})))
         if not _numbers(text) | _numbers(clean) <= allowed:
             return "", "guard_number"
         if any(_has(t, n) and not any(_has(t, p) for p in self._public) for t in self._s.terms):
             return "", "guard_name"
+        if any(s in sq and not any(_has(t, p) for p in self._public) for t, s in self._s.squashed_terms):
+            return "", "guard_name"
+        if odd_characters(clean) - self._odd - odd_characters(template):
+            return "", "guard_script"
         if not scene and set(_OUTCOME_RE.findall(n)) - set(_OUTCOME_RE.findall(norm(template))):
             return "", "guard_outcome"
         return clean, ""

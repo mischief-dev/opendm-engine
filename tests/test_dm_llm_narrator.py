@@ -295,6 +295,144 @@ class DriverTests(Base):
 # ---------------------------------------------------------------------------
 
 
+def disguises(text: str, name: str = "Wren") -> dict[str, str]:
+    """`text` written so it still reads the same, in ways that could get past a text comparison."""
+
+    def every(n: int, ch: str) -> str:
+        out = ch.join(text[i : i + n] for i in range(0, len(text), n))
+        return out.replace(name, name[0] + ch + name[1:])
+
+    def swap(src: str, dst: str) -> str:
+        return text.translate(str.maketrans(src, dst))
+
+    return {
+        "cyrillic": swap("aeopciy", "\u0430\u0435\u043e\u0440\u0441\u0456\u0443"),
+        "greek": swap("aovit", "\u03b1\u03bf\u03bd\u03b9\u03c4"),
+        "armenian": swap("ohnu", "\u0585\u0570\u0578\u057d"),
+        "ipa": swap("aegiln", "\u0251\u025b\u0261\u0131\u029f\u0274"),
+        "circled": swap("eW", "\U0001f154\U0001f166"),
+        "fullwidth": swap("aeo", "\uff41\uff45\uff4f"),
+        "text selector": every(12, "\ufe0e"),
+        "joiner": every(12, "\u034f"),
+        "joiner between words": text.replace(" ", " \u034f"),
+        "zero width": every(12, "\u200b"),
+        "blank letter": every(12, "\u3164"),
+        "comma every 19": every(19, ","),
+        "dots": ".".join(text),
+        "spaces": " ".join(text),
+        "marks": "\u0336".join(text),
+        "capital i": text.replace("l", "I").replace(name, f"{name[0]}-{name[1:]}"),
+        "pipe": text.replace("l", "|").replace(name, f"{name[0]}.{name[1:]}"),
+    }
+
+
+class DisguiseTests(Base):
+    """Look-alike, invisible and filler characters can't hide DM text (#254 r1, MF1)."""
+
+    SECRET = "wren-confession"
+
+    def secret(self) -> str:
+        return next(x["text"] for x in load_fixture()["secrets"] if x["id"] == self.SECRET)
+
+    def test_the_guard_refuses_every_disguise_of_every_dm_string(self) -> None:
+        module = load_fixture()
+        strings = sc.ModuleStrings(module)
+        guard = sc.Guard(strings, ["Bram", "Gatehouse"])
+        for text in [*ex._module_texts(module), module["description"], self.secret()[:60]]:
+            for how, said in {"plain": text, **disguises(text)}.items():
+                for scene in (True, False):
+                    clean, why = guard.check(said, cap=10_000, template="Bram waits.", facts={}, scene=scene)
+                    self.assertEqual(clean, "", (how, text[:30]))
+                    self.assertIn(why, ("guard_leak", "guard_name", "guard_script", "guard_number"), how)
+
+    def test_part_of_a_secret_with_no_name_in_it_is_refused(self) -> None:
+        """Neither the whole-string check nor the name check can catch these: only the run check can."""
+        guard = sc.Guard(sc.ModuleStrings(load_fixture()), ["Bram"])
+        part = self.secret()[5:60]
+        self.assertTrue(part.startswith("lit the false lamps"))
+        for how, said in {"plain": part, **disguises(part, name="\0")}.items():
+            for scene in (True, False):
+                _, why = guard.check(said, cap=600, template="Bram waits.", facts={}, scene=scene)
+                self.assertIn(why, ("guard_leak", "guard_script"), how)
+        for how in ("comma every 19", "dots", "spaces", "marks", "text selector", "joiner", "zero width", "cyrillic", "pipe", "capital i"):
+            said = disguises(part, name="\0")[how]
+            self.assertEqual(guard.check(said, cap=600, template="", scene=True), ("", "guard_leak"), how)
+
+    def test_marks_and_invisible_characters_are_gone_before_any_check(self) -> None:
+        for ch in ("\ufe0e", "\ufe0f", "\u034f", "\u0301", "\u0336", "\u200b", "\u200d", "\u2060", "\u00ad", "\ufeff", "\U000e0061"):
+            with self.subTest(ch=f"U+{ord(ch):04X}"):
+                self.assertEqual((sc.norm(f"W{ch}ren  lit"), sc.squash(f"W{ch}ren"), sc.odd_characters(f"W{ch}ren")), ("wren lit", "wren", set()))
+                # The outcome check reads words, so it depends on this too.
+                guard = sc.Guard(sc.ModuleStrings(load_fixture()), ["Bram"])
+                self.assertIn(guard.check(f"Bram is d{ch}ead.", cap=600, template="Bram waits.")[1], ("guard_outcome",))
+        plain = sc.Guard(sc.ModuleStrings(load_fixture()), ["Bram"])
+        self.assertEqual(plain.check("A na\u00efve hope.", cap=600, template="", scene=True)[1], "", "accents need no exemption")
+
+    def test_both_live_paths_keep_the_template(self) -> None:
+        for how, said in disguises(self.secret()).items():
+            with self.subTest(how=how, path="writer"):
+                fake = Fake(only("writer", {"text": said}))
+                game = self.game(fake, seats=("human", "ai", "ai"))
+                self.settle(game)
+                self.assertIn("writer", fake.kinds())
+                self.assertNotIn("judge", fake.kinds(), "refused before the judge, so a wrong verdict can't matter")
+                self.assertEqual({x["rev"] for x in lines(game, "bram").values()}, {0})
+                self.assertNotIn(said, json.dumps(game.view("bram"), ensure_ascii=False))
+            with self.subTest(how=how, path="rewrite"):
+                fake = Fake(lambda k, d, t=said: [{"request_id": x["request_id"], "text": t} for x in d["lines"]] if k == "rewrite" else good(k, d))
+                got: list[dict[str, str]] = []
+                live = self.live(fake)
+                self.assertTrue(live.enqueue(self.job(apply=lambda v, texts: got.append(texts) or len(texts))))
+                self.assertTrue(live.wait_idle(30))
+                self.assertEqual((fake.kinds(), got), (["rewrite"], []))
+
+    def test_hidden_names_are_found_however_they_are_spaced_or_spelled(self) -> None:
+        guard = sc.Guard(sc.ModuleStrings(load_fixture()), ["Bram"])
+        for said in ("Wren waits.", "W.r.e.n waits.", "W r e n waits.", "Wr\u0435n waits.", "W\ufe0eren waits.", "W\u034fren waits.", "The Gob|in 0il-Hoarder waits.", "The G0bIin OiI H-oarder waits."):
+            for scene in (True, False):
+                self.assertEqual(guard.check(said, cap=600, template="0 waits.", facts={}, scene=scene), ("", "guard_name"), said)
+        # Internal ids are matched as words, so ordinary text isn't refused for "goblin-a".
+        near = sc.Guard(sc.ModuleStrings(load_fixture()), ["Goblin Lamp-Thief"])
+        said = "The goblin advances on the party."
+        self.assertEqual(near.check(said, cap=600, template="Combat begins!", scene=True), (said, ""))
+        for said in ("It is goblin-a.", "It is goblin a."):
+            self.assertEqual(near.check(said, cap=600, template="Combat begins!", scene=True), ("", "guard_name"))
+
+    def test_look_alikes_are_also_compared_when_a_viewers_name_uses_them(self) -> None:
+        """A public name can allow a Cyrillic letter, so allowing it must not open the comparison."""
+        letters = "\u0430\u0435\u043e\u0440\u0441\u0456\u0443"
+        guard = sc.Guard(sc.ModuleStrings(load_fixture()), [letters])
+        self.assertEqual(guard.check(f"{letters} waits.", cap=600, template="", scene=True), (f"{letters} waits.", ""))
+        self.assertEqual(guard.check(disguises(self.secret())["cyrillic"], cap=600, template="", scene=True), ("", "guard_leak"))
+        self.assertEqual(guard.check("Wr\u0435n waits.", cap=600, template="", scene=True), ("", "guard_name"))
+        self.assertEqual(guard.check("\u0436 waits.", cap=600, template="", scene=True), ("", "guard_script"))
+
+    def test_plain_copies_are_still_refused_at_twenty_characters(self) -> None:
+        """A 20-character run has spaces, so letters alone would miss it."""
+        guard = sc.Guard(sc.ModuleStrings(load_fixture()), ["Bram"])
+        run = "lamps that drew the "
+        self.assertEqual(len(run), sc.RUN)
+        self.assertIn(run, self.secret())
+        self.assertLess(len(sc.squash(run)), sc.RUN)
+        self.assertEqual(guard.check(f"See {run}eye.", cap=600, template="", scene=True), ("", "guard_leak"))
+
+    def test_ordinary_text_accents_and_public_names_still_pass(self) -> None:
+        module = load_fixture()
+        module["objects"][0]["name"] = "Great Door of the Long Evening Star"
+        module["rooms"][0]["story"] = "Behind the Great Door of the Long Evening Star lies a tomb."
+        guard = sc.Guard(sc.ModuleStrings(module), ["Bram", "Zo\u00eb", "Great Door of the Long Evening Star"])
+        for said in (
+            SCENE_TEXT,
+            "Dust drifts through the cold, still air \u2014 and then\u2026 silence.",
+            "\u201cQuiet,\u201d says Bram. It\u2019s a na\u00efve hope.",
+            "Zoe\u0308 and Zo\u00eb step forward.",
+            "Great Door of the Long Evening Star.",
+        ):
+            self.assertEqual(guard.check(said, cap=600, template="", scene=True), (said, ""))
+        self.assertEqual(guard.check("Behind the Great Door of the Long Evening Star you wait.", cap=600, template="", scene=True), ("", "guard_leak"))
+        self.assertEqual(guard.check("It is dark. \U0001f56f", cap=600, template="", scene=True), ("", "guard_script"))
+
+
 class GuardTests(Base):
     def setUp(self) -> None:
         super().setUp()
@@ -350,7 +488,9 @@ class GuardTests(Base):
         for text in ("Wren waits.", "A rusted lever.", "Goblin Lamp-Thief!", "Beyond is the vault.", "Free Wren."):
             self.assertEqual(seen.check(text, cap=300, template="x")[1], "", text)
         self.assertEqual(seen.check("goblin-a", cap=300, template="x")[1], "guard_name", "ids are never shown")
-        self.assertEqual(self.why("The wrens sing outdoors."), "", "whole words only")
+        for said in ("The wrens sing.", "TheWren sings."):  # names are compared as letters only (#254 r1), so word gaps don't count
+            self.assertEqual(self.why(said), "guard_name", said)
+        self.assertEqual(self.why("They sing outdoors."), "")
 
     def test_numbers(self) -> None:
         for text in ("It deals 7.", "Round 2", "\u00b2", "\u00bd", "\u2163", "\u0663", "\u2460", "x9y"):
