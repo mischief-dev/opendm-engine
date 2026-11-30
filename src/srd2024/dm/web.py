@@ -27,6 +27,9 @@ Endpoints (all need the bearer token; POSTs also need a matching Origin):
 
 There is no DM view over HTTP.
 
+Narration (#238): `view` carries the viewer's whole Chronicle so far and `intent` only its new
+lines, both as `narration: [{speaker, beat, line: NarrationLine}]`. See `srd2024.dm.narration`.
+
 Leak rule: nothing a player receives contains a hidden tile, an unseen token, a hidden
 object, an unrevealed secret, or module story / secret text. Engine error strings are
 scrubbed of module ids and names before they leave (`scrub_error`).
@@ -50,6 +53,7 @@ from . import director as _director
 from .contracts import TALK_TEXT_MAX
 from .dm_stub import stub_choice_emit
 from .module import ModuleError, load_fixture, load_module
+from .narration import NARRATOR_SETTINGS, ViewerChronicle
 
 DM_MAX_BODY_BYTES = 4 * 1024
 AI_MAX_STEPS = 200
@@ -69,6 +73,7 @@ DM_STATIC_FILES: dict[str, str] = {
     "/dm/dm-model.js": "dm/dm-model.js",
     "/dm/dm-map.js": "dm/dm-map.js",
     "/dm/dm-crisis.js": "dm/dm-crisis.js",
+    "/dm/dm-chronicle.js": "dm/dm-chronicle.js",
     "/dm/dm.css": "dm/dm.css",
     "/styles.css": "styles.css",
 }
@@ -335,7 +340,12 @@ class DMGame:
         seed: int = 42,
         ai_max_steps: int = AI_MAX_STEPS,
         dm_stub: bool = True,  # DM STUB (default until I2). False runs dm.director instead (#237)
+        narrator: str = "offline",  # "offline" (templates, #238) or "off"
     ) -> None:
+        if narrator not in NARRATOR_SETTINGS:
+            raise ValueError(f"the AI DM narrator must be one of: {', '.join(NARRATOR_SETTINGS)}.")
+        self.narrator = narrator
+        self._chronicles: dict[str, ViewerChronicle] = {}  # per human seat; never part of the game state
         self.module = module
         self.seed = int(seed)
         self.ai_max_steps = int(ai_max_steps)
@@ -447,6 +457,20 @@ class DMGame:
             return {}
         return {"director": _director.player_state(self.director, self.state, viewer, self.engine)}  # type: ignore[arg-type]
 
+    def _narrate(self, state: dict[str, Any], results: list[dict[str, Any]] | None = None) -> dict[str, list[dict[str, Any]]]:
+        """Template narration (#238), called only after a commit. Each human seat's lines come
+        from that seat's own view and filtered hooks (`results`, or the view's hooks at the
+        start). Never raises and never changes `state`: a failure means no new lines."""
+        out: dict[str, list[dict[str, Any]]] = {}
+        for v in self._human_ids() if self.narrator != "off" else []:
+            try:
+                pv = copy.deepcopy(self.engine.player_view(state, v))
+                raw = pv.get("hooks") or [] if results is None else [h for r in results for h in r.get("hooks") or []]
+                out[v] = self._chronicles.setdefault(v, ViewerChronicle(v)).add(pv, hooks_for_viewer(raw, v))
+            except Exception as exc:  # noqa: BLE001 - narration must never fail a game response
+                print(f"srd-web: DM narration skipped ({type(exc).__name__})", file=sys.stderr)
+        return out
+
     # -- API ------------------------------------------------------------------
 
     def lobby(self) -> dict[str, Any]:
@@ -491,7 +515,9 @@ class DMGame:
                 raise ApiError(400, scrub_error(exc, self._forbidden)) from None
             if not self.dm_stub and hasattr(self.engine, "emit_dm_hook"):
                 self.director = _director.new_director(state)
-            self.state, _, ai = self._settle(state)
+            self.state, more, ai = self._settle(state)
+            self._narrate(state)  # the opening, as it was before any AI seat acted
+            self._narrate(self.state, more)
             humans = self._human_ids()
             return {"ok": True, "seats": self._seats(), "viewers": humans, "ai_steps": int(ai.get("steps") or 0)}
 
@@ -499,7 +525,9 @@ class DMGame:
         with self.lock:
             v = self._need_viewer(viewer)
             pv = self.engine.player_view(self.state, v)
-            return {"view": pv, "controls": self._controls(v, pv), "viewers": self._human_ids(), **self._director_fields(v)}
+            told = self._chronicles.get(v)
+            narration = copy.deepcopy(told.lines) if told else []
+            return {"view": pv, "controls": self._controls(v, pv), "viewers": self._human_ids(), "narration": narration, **self._director_fields(v)}
 
     def table(self) -> dict[str, Any]:
         with self.lock:
@@ -555,7 +583,9 @@ class DMGame:
             return self._reply(viewer, results, ai)
 
     def _reply(self, viewer: str, results: list[dict[str, Any]], ai: dict[str, Any]) -> dict[str, Any]:
-        """Everything `viewer` may receive for these committed steps."""
+        """Everything `viewer` may receive for these committed steps. Call it once per commit:
+        it also adds the steps to every human seat's Chronicle (#238)."""
+        narration = self._narrate(self.state, results).get(viewer, [])  # type: ignore[arg-type]
         pv = self.engine.player_view(self.state, viewer)
         seen = self._seen_ids(pv)
         deltas, hooks, events = [], [], []
@@ -573,6 +603,7 @@ class DMGame:
             "deltas": deltas,
             "hooks": hooks,
             "events": events,
+            "narration": narration,
             "party": pv.get("party"),
             "open_choice": pv.get("open_choice"),
             "active_actor_id": self._active(pv),
@@ -667,7 +698,7 @@ def main_dm(args: argparse.Namespace) -> int:
             raise ValueError("--dm-module is local only; it does not run behind --gateway.")
         module = load_dm_module(args.dm_module)
         rules = load_rules_store(args.rules)
-        game = DMGame(module, engine_factory=lambda: ExplorationEngine(rules), seed=int(args.seed))
+        game = DMGame(module, engine_factory=lambda: ExplorationEngine(rules), seed=int(args.seed), narrator=getattr(args, "narrator", None) or "offline")
         server = DMServer(game, port=int(args.port))
     except (ValueError, FileNotFoundError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

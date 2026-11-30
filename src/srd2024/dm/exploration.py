@@ -864,6 +864,8 @@ def _do_interact(ctx: _Ctx, actor: str, intent: dict[str, Any]) -> None:
     )
     if _objects.is_rejection(result):
         raise IntentError(f"{result.get('reason')}: {result.get('detail')}", rejection=result)
+    # First reveals only: a talk, scene or choice fallback may already have revealed one (#234).
+    result["secrets_revealed"] = [s for s in result["secrets_revealed"] if s not in ctx.st["secrets"]]
     ctx.st["objects"] = new_obj
     ctx.st["rng"] = rng.to_dict()
     _advance(ctx)

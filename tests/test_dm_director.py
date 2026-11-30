@@ -71,10 +71,10 @@ class StubParityTests(unittest.TestCase):
         with mock.patch.object(d, "settle", side_effect=AssertionError("director ran with the stub on")):
             _, view = live.api("GET", "/api/dm/view?viewer=bram", viewer="bram")
             _, reply = live.intent({"type": "wait", "actor_id": "bram"})
-        self.assertEqual(set(view), {"view", "controls", "viewers"})
+        self.assertEqual(set(view), {"view", "controls", "viewers", "narration"})
         self.assertEqual(
             set(reply),
-            {"ok", "error", "event_id", "mode", "deltas", "hooks", "events", "party", "open_choice", "active_actor_id", "controls", "ai_steps", "ai_stopped"},
+            {"ok", "error", "event_id", "mode", "deltas", "hooks", "events", "narration", "party", "open_choice", "active_actor_id", "controls", "ai_steps", "ai_stopped"},
         )
         for method in ("GET", "POST"):
             self.assertEqual(live.api(method, "/api/dm/decision", decide_body())[0], 404)
@@ -450,6 +450,53 @@ class CrisisTests(unittest.TestCase):
         self.assertIn("talia", dm["outcome"]["fallen"])
 
 
+class NarratedPathTests(unittest.TestCase):
+    """Start and intent commit engine and director steps, and each must narrate all of them
+    (#237 + #238). The decision path is in `DecisionRouteTests`."""
+
+    BEATS = ("scene_enter", "encounter_start", "arc_stage_changed")
+
+    def live(self, *seats: str) -> tw._Live:
+        module = copy.deepcopy(MOD)  # the guard door stands open, so the first move starts the fight
+        next(o for o in module["objects"] if o["id"] == "door-guard")["start_state"] = "open"
+        module["start"]["positions"] = [{"x": 20, "y": 30}, {"x": 15, "y": 30}, {"x": 15, "y": 35}]
+        live = live_director([{"seat_id": p, "prefab_id": p, "seat": s} for p, s in zip(IDS, seats)], module)
+        self.addCleanup(live.close)
+        self.leaks = tw.LeakChecker(self, live)
+        self.leaks.check_new()
+        return live
+
+    def told(self, live: tw._Live, viewer: str) -> list[dict[str, Any]]:
+        _, view = live.api("GET", f"/api/dm/view?viewer={viewer}", viewer=viewer)
+        self.leaks.check_new()
+        ids = [w["line"]["event_id"] for w in view["narration"]]
+        self.assertEqual(ids, sorted(ids))
+        self.assertLessEqual(ids[-1], view["view"]["event_id"])
+        self.assertEqual(len({w["line"]["request_id"] for w in view["narration"]}), len(ids))
+        return view["narration"]
+
+    def test_start_narrates_the_steps_taken_before_the_first_human_turn(self) -> None:
+        live = self.live("ai", "human", "human")
+        self.assertIn("encounter_start", [h["hook"] for h in live.game.state["hooks"]])
+        for viewer in ("talia", "aldric"):
+            beats = [w["beat"] for w in self.told(live, viewer) if w["line"]["event_id"] > 1]
+            for beat in self.BEATS:
+                self.assertEqual(beats.count(beat), 1, (viewer, beat))
+
+    def test_intent_narrates_its_own_step_and_the_directors(self) -> None:
+        live = self.live("human", "human", "ai")
+        before = {v: len(self.told(live, v)) for v in ("bram", "talia")}
+        status, body = live.intent({"type": "move", "actor_id": "bram", "to": {"x": 30, "y": 30}})
+        self.assertEqual(status, 200, body)
+        self.leaks.check_new()
+        for viewer in ("bram", "talia"):
+            new = self.told(live, viewer)[before[viewer] :]
+            for beat in self.BEATS:
+                self.assertEqual([w["beat"] for w in new].count(beat), 1, (viewer, beat))
+            if viewer == "bram":
+                self.assertEqual(new, body["narration"])
+
+
 class DecisionRouteTests(unittest.TestCase):
     SEATS = [
         {"seat_id": "bram", "prefab_id": "bram", "seat": "human"},
@@ -543,6 +590,28 @@ class DecisionRouteTests(unittest.TestCase):
         outcome = self.live.game.director["outcome"]
         self.assertEqual((outcome["outcome"], outcome["fallen"]), ("retreated", ["aldric"]))
         self.assertEqual(self.post(decide_body())[0], 409)  # over
+
+    def test_decision_beats_reach_every_human_chronicle_once(self) -> None:
+        """A decision's steps skip DMGame.intent, so `_reply` must narrate them (#237 + #238)."""
+        game = self.live.game
+        set_hp(game.state, "talia", 0, alive=False)
+        game.state["active_index"] = 2  # Aldric (AI) acts as soon as the decision closes
+        game.state, _, _ = game._settle(game.state)
+        before = {v: len(game.view(v)["narration"]) for v in ("bram", "talia")}
+        status, body = self.post(decide_body("bram", "crisis-1", "retreat"))
+        self.assertEqual(status, 200, body)
+        self.assertIn("retreat", [h["hook"] for h in body["hooks"]])
+        self.assertEqual([w["beat"] for w in body["narration"]].count("retreat"), 1)
+        for viewer in ("bram", "talia"):
+            _, view = self.live.api("GET", f"/api/dm/view?viewer={viewer}", viewer=viewer)
+            self.leaks.check_new()
+            new = view["narration"][before[viewer] :]
+            self.assertEqual([w["beat"] for w in new].count("retreat"), 1, viewer)
+            ids = [w["line"]["event_id"] for w in view["narration"]]
+            self.assertEqual(ids, sorted(ids))
+            self.assertLessEqual(ids[-1], view["view"]["event_id"])
+            if viewer == "bram":
+                self.assertEqual(new, body["narration"])
 
     def test_non_voter_may_only_give_up(self) -> None:
         set_hp(self.live.game.state, "talia", 0)
