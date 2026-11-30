@@ -9,10 +9,12 @@ import random
 import unicodedata
 import unittest
 from contextlib import redirect_stderr
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
 from srd2024.arena.web_server import build_parser
+from srd2024.dm import director
 from srd2024.dm import exploration as ex
 from srd2024.dm import narration as nar
 from srd2024.dm import web as dmweb
@@ -332,11 +334,13 @@ def leaked_strings(entry: Any, module: dict[str, Any], hooks: list[dict[str, Any
     """Whole DM-only strings found in any string of `entry`: every module DM text, of any
     length and with or without its final punctuation, plus every arc hook's `reason` (as a
     slug or as words). Nothing is masked. The only strings skipped are ones that exactly
-    equal a public name, and a `reason` equal to its own hook's public `to_stage`."""
+    equal a public name, and a `reason` byte-equal to its own hook's `to_stage` when that
+    is a declared stage id."""
+    stages = {s["id"] for s in module["arc"]["stages"]}
     texts = ex._module_texts(module) + [module["description"].lower()]
     for h in hooks:
         p = h["payload"]
-        if h["hook"] == "arc_stage_changed" and p["reason"] != p["to_stage"]:
+        if h["hook"] == "arc_stage_changed" and not (p["reason"] == p["to_stage"] and p["reason"] in stages):
             texts += [p["reason"].lower(), p["reason"].lower().replace("-", " ").replace("_", " ")]
     wanted = {" ".join(v.split()) for t in texts for v in (t, t.rstrip(" .!?"))} - public_names(module) - {""}
     said = [" ".join(v.lower().split()) for v in ex._strings_in(entry)]
@@ -365,35 +369,65 @@ class WebNarrationTests(unittest.TestCase):
             self.assertFalse(any(h["event_id"] == 1 for h in self.final(viewer)["view"]["hooks"]))
             self.assertLess(beats.count("party_status"), 12)
 
-    def test_serialized_leaks_per_viewer(self) -> None:
-        """Every reply of a full real game. `_keep` also ran the shared LeakChecker on each one."""
-        module = self.game_run.live.module
-        self.assertGreater(self.game_run.leaks.checked, 60)
+    def check_entry(self, w: dict[str, Any], viewer: str, module: dict[str, Any], hooks: list[dict[str, Any]]) -> None:
+        """One serialized narration entry: whole DM strings, 20-character runs, and ids."""
+        blob = json.dumps(w, ensure_ascii=False).lower()
+        self.assertEqual(leaked_strings(w, module, hooks), [])
+        self.assertEqual(w["line"]["viewer_ids"], [viewer])
+        self.assertEqual(w["speaker"], {"kind": "narrator"})
         fragments = dm_fragments(module)
         ids = [x["id"] for key in ("cast", "objects", "secrets", "items", "encounters", "resolutions", "choices") for x in module[key]]
         # Public text may share words with DM text ("the iron-bound door"), so mask it first.
         public = [x["name"] for key in ("rooms", "objects", "cast") for x in module[key]]
         public += [t for c in module["choices"] for t in [c["prompt"], *(o["label"] for o in c["options"])]]
         public.sort(key=len, reverse=True)
+        for ident in ids:
+            if ident != "wren":  # also the public name, in the choice prompt
+                self.assertNotIn(ident, blob)
+        for name in public:
+            blob = blob.replace(name.lower(), "#")
+        for i in range(len(blob) - 19):
+            self.assertNotIn(blob[i : i + 20], fragments)
+
+    def test_serialized_leaks_per_viewer(self) -> None:
+        """Every reply of a full real game. `_keep` also ran the shared LeakChecker on each one."""
+        module = self.game_run.live.module
+        self.assertGreater(self.game_run.leaks.checked, 60)
         lines = 0
         for viewer, body in self.game_run.replies:
             for w in body.get("narration") or []:
                 lines += 1
-                blob = json.dumps(w, ensure_ascii=False).lower()
-                self.assertEqual(leaked_strings(w, module, self.game_run.st["hooks"]), [])
-                self.assertEqual(w["line"]["viewer_ids"], [viewer])
-                self.assertEqual(w["speaker"], {"kind": "narrator"})
-                for ident in ids:
-                    if ident != "wren":  # also the public name, in the choice prompt
-                        self.assertNotIn(ident, blob)
-                for name in public:
-                    blob = blob.replace(name.lower(), "#")
-                for i in range(len(blob) - 19):
-                    self.assertNotIn(blob[i : i + 20], fragments)
+                self.check_entry(w, viewer, module, self.game_run.st["hooks"])
         self.assertGreater(lines, 100)
         for viewer, text in self.game_run.texts:
             for secret in module["secrets"]:
                 self.assertNotIn(secret["text"], text, viewer)
+
+    def test_director_full_game_leaks_per_seat(self) -> None:
+        """An all-AI director game (seed 1), so arc hooks go through the gate. The web table
+        needs a human seat, so this checks what each seat would be sent after every step."""
+        module = load_fixture()
+        state = ex.new_session(module, [{**s, "seat": "ai"} for s in SEATS], 1, RULES)
+        _, final, results, _ = director.settle(director.new_director(state), state, ExplorationEngine(RULES))
+        self.assertEqual(final["mode"], "ended")
+        arcs = [h for r in results for h in r["hooks"] if h["hook"] == "arc_stage_changed"]
+        self.assertEqual([h["payload"]["to_stage"] for h in arcs], ["complication", "choice", "resolved"])
+        live = SimpleNamespace(module=module, game=SimpleNamespace(state=None), bodies=[])
+        leaks = webtests.LeakChecker(self, live)  # type: ignore[arg-type]
+        books = {s["seat_id"]: nar.ViewerChronicle(s["seat_id"]) for s in SEATS}
+        for st, hooks in [(state, state["hooks"]), *((r["state"], r["hooks"]) for r in results)]:
+            live.game.state = st
+            for viewer, book in books.items():
+                view, mine = ex.player_view(st, viewer), hooks_for_viewer(hooks, viewer)
+                new = book.add(view, mine)
+                for w in new:
+                    self.check_entry(w, viewer, module, final["hooks"])
+                live.bodies.append((viewer, json.dumps({"view": view, "hooks": mine, "narration": new})))
+            leaks.check_new()
+        self.assertEqual(leaks.checked, len(books) * (len(results) + 1))
+        for viewer, book in books.items():
+            beats = [w["beat"] for w in book.lines]
+            self.assertEqual((beats.count("arc_stage_changed"), beats.count("resolution")), (3, 1), viewer)
 
     def test_the_leak_gate_catches_leaky_templates(self) -> None:
         """A template that says any whole DM string, however short, or a `reason` must fail the gate."""
@@ -419,6 +453,9 @@ class WebNarrationTests(unittest.TestCase):
         self.assertEqual(leaked_strings(told("Wren waits."), short), [])
         public_reason = {**arc, "payload": {**arc["payload"], "reason": "choice"}}
         self.assertEqual(leaked_strings(told("A choice lies ahead."), module, [public_reason]), [])
+        for reason, to_stage in (("choice", "resolved"), ("Choice", "choice"), ("ambush", "ambush")):  # not its stage, not byte-equal, not declared
+            odd = {**arc, "payload": {**arc["payload"], "reason": reason, "to_stage": to_stage}}
+            self.assertEqual(leaked_strings(told(f"Look: {reason}."), module, [odd]), [reason.lower()])
 
     def test_order_ids_and_reconnect(self) -> None:
         for viewer in ("bram", "talia"):
