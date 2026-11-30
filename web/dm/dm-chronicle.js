@@ -13,6 +13,7 @@ const MAX_LINES = 201; // the server's cap: the opening plus the last 200
 const BEATS = {
   scene_enter: "Scene opening",
   encounter_start: "Encounter",
+  combat_outcome: "Combat",
   secret_revealed: "Secret",
   object_used: "Object",
   arc_stage_changed: "Arc",

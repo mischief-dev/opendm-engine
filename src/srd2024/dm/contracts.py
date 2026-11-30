@@ -719,7 +719,7 @@ class NarrationRequest(TypedDict):
 
     request_id: str
     event_id: int
-    hook: str  # one of HOOK_TYPES
+    hook: str  # one of HOOK_TYPES, or "combat_outcome" (narration-only, from one events_for_viewer record)
     audience: HookScope
     viewer_ids: list[str]
     facts: dict[str, Any]  # player-safe: built from PlayerView data and revealed secrets only

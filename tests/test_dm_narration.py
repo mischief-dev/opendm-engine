@@ -21,7 +21,7 @@ from srd2024.dm import web as dmweb
 from srd2024.dm.contracts import HOOK_TYPES, NARRATION_TEXT_MAX, NarrationLine, NarrationRequest, hook_fact_keys, tile_id
 from srd2024.dm.module import load_fixture
 from srd2024.dm.visibility import VisibilityService
-from srd2024.dm.web import DMGame, ExplorationEngine, hooks_for_viewer
+from srd2024.dm.web import DMGame, ExplorationEngine, events_for_viewer, hooks_for_viewer
 from srd2024.engine.store import RulesStore
 from tests import test_dm_web as webtests
 
@@ -326,6 +326,98 @@ def dm_fragments(module: dict[str, Any]) -> set[str]:
     return out
 
 
+class CombatOutcomeTests(unittest.TestCase):
+    """#249: one line per attack, from one `events_for_viewer` record. Never damage, HP, AC or totals."""
+
+    SEEN = {"bram", "talia", "gob-1", "npc-1"}
+
+    def raw(self, etype: str = "attack_roll", event_id: int = 5, actor: Any = "bram", target: Any = "gob-1", **data: Any) -> dict[str, Any]:
+        base = {"target_id": target, "hit": True, "crit": False, "total": 17, "target_ac": 15, "attack_bonus": 5, "rolls": [12]}
+        return {"event_id": event_id, "turn": 1, "mode": "combat", "type": etype, "actor_id": actor, "data": {**base, **data}}
+
+    def told(self, *raws: dict[str, Any], event_id: int = 99) -> list[dict[str, Any]]:
+        return nar.ViewerChronicle("bram").add(view(event_id=event_id), [], events_for_viewer(list(raws), self.SEEN))
+
+    def test_every_line(self) -> None:
+        for raw, text in (
+            (self.raw(), "Bram hits Goblin."),
+            (self.raw(crit=True), "Bram lands a critical hit on Goblin."),
+            (self.raw(hit=False, crit=True), "Bram misses Goblin."),
+            (self.raw("spell_attack_roll", actor="gob-1", target="talia"), "Goblin hits Talia."),
+            (self.raw(target="gob-hid"), "Bram lands a hit."),
+            (self.raw(target="gob-hid", crit=True), "Bram lands a critical hit."),
+            (self.raw(target="gob-hid", hit=False), "Bram misses."),
+            (self.raw(actor="gob-hid", target="talia"), "An attack hits Talia."),
+            (self.raw(actor="gob-hid", target="talia", crit=True), "A critical hit lands on Talia."),
+            (self.raw(actor="gob-hid", target="talia", hit=False), "An attack misses Talia."),
+        ):
+            with self.subTest(text=text):
+                (w,) = self.told(raw)
+                self.assertEqual((w["beat"], w["speaker"], w["line"]["text"]), ("combat_outcome", {"kind": "narrator"}, text))
+                self.assertEqual(set(w["line"]), set(NarrationLine.__annotations__))
+                self.assertEqual((w["line"]["event_id"], w["line"]["source"], w["line"]["viewer_ids"]), (5, "offline", ["bram"]))
+        self.assertEqual(self.told(self.raw(actor="gob-hid", target="gob-hid-2")), [], "neither side is known: no line")
+
+    def test_request_is_narration_only_with_fixed_facts(self) -> None:
+        (ev,) = events_for_viewer([self.raw(crit=True)], self.SEEN)
+        req = nar.build_combat_request({**ev, "data": {**ev["data"], "hp_after": 3, "target_ac": 15, "total_damage": 9, "hp_band": "down"}}, "bram")
+        assert req is not None
+        self.assertEqual(req["facts"], {"type": "attack_roll", "actor_id": "bram", "target_id": "gob-1", "hit": True, "crit": True})
+        self.assertEqual(req["hook"], "combat_outcome")
+        self.assertLessEqual(set(req), set(NarrationRequest.__annotations__))
+        self.assertNotIn("combat_outcome", HOOK_TYPES)
+        s = ex.new_session(load_fixture(), [{**x, "seat": "human"} for x in SEATS], 7, RULES)
+        self.assertEqual(ex.emit_dm_hook(s, {"hook": "combat_outcome", "scope": "party", "payload": {}})["status"], "invalid_intent")
+        fake = {"hook": "combat_outcome", "event_id": 5, "scope": "party", "payload": {"hit": True, "actor_id": "bram"}}
+        self.assertEqual(nar.ViewerChronicle("bram").add(view(), [fake]), [], "a hook can't produce one")
+
+    def test_only_finished_attacks_already_received(self) -> None:
+        for etype in ("damage_applied", "healing_applied", "combatant_defeated", "condition_applied", "moved", "talked"):
+            self.assertEqual(self.told(self.raw(etype)), [], etype)
+        self.assertEqual(self.told({**self.raw(), "mode": "exploration"}), [])
+        self.assertEqual(self.told(self.raw(event_id=8), event_id=7), [], "never ahead of the view")
+        for junk in (None, 5, "x", [], {}, {"mode": "combat", "type": []}, {**self.raw(), "event_id": True}, {**self.raw(), "data": None}, self.raw(hit="yes"), self.raw(hit=1)):
+            self.assertIsNone(nar.build_combat_request(junk, "bram"), junk)
+        for odd in ([], {}, 7, None, "<b>\u202e"):
+            for w in nar.ViewerChronicle("bram").add(view(), [], [self.raw(actor=odd, target=odd), self.raw(target=odd, crit=odd)]):
+                self.assertRegex(w["line"]["text"], r"^Bram lands a hit\.$")
+
+    def test_lines_join_hooks_in_event_order(self) -> None:
+        c = nar.ViewerChronicle("bram")
+        new = c.add(view(event_id=9), [hook("retreat", 7), hook("encounter_start", 4)], events_for_viewer([self.raw(event_id=8), self.raw(event_id=4), self.raw(event_id=5)], self.SEEN))
+        self.assertEqual([(w["line"]["event_id"], w["beat"]) for w in new], [(4, "encounter_start"), (4, "combat_outcome"), (5, "combat_outcome"), (7, "retreat"), (8, "combat_outcome")])
+        self.assertEqual(len({w["line"]["request_id"] for w in new}), 5)
+        self.assertEqual(c.lines, new)
+
+    def test_hidden_numbers_never_change_a_real_fights_lines(self) -> None:
+        """Every real attack in four full games: changing each number the engine knows changes
+        neither the facts nor the text, and no line holds a digit or a health word."""
+        attacks = 0
+        for seed in (1, 2, 3, 4):
+            state = ex.new_session(load_fixture(), [{**s, "seat": "ai"} for s in SEATS], seed, RULES)
+            _, _, results, _ = director.settle(director.new_director(state), state, ExplorationEngine(RULES))
+            for r in results:
+                for viewer in ("bram", "talia", "aldric"):
+                    pv = ex.player_view(r["state"], viewer)
+                    seen = {m["id"] for m in pv["party"]} | {t["id"] for t in pv["map"]["tokens"]}
+                    changed = copy.deepcopy(r["events"])
+                    for e in changed:
+                        e["data"].update({k: 987 for k, v in e["data"].items() if isinstance(v, int) and not isinstance(v, bool)})
+                        e["data"].update(total=987, target_ac=987, hp_before=987, hp_after=987, total_damage=987)
+                    out = []
+                    for evs in (r["events"], changed):
+                        safe = events_for_viewer(evs, seen)
+                        reqs = [q for q in (nar.build_combat_request(e, viewer) for e in safe) if q]
+                        out.append((reqs, nar.ViewerChronicle(viewer).add(pv, [], safe)))
+                    self.assertEqual(out[0], out[1])
+                    for q in out[0][0]:
+                        self.assertLessEqual(set(q["facts"]), set(nar.COMBAT_FACTS))
+                    for w in out[0][1]:
+                        attacks += 1
+                        self.assertNotRegex(w["line"]["text"].lower(), r"\d|unhurt|hurt|blood|down|dead|dies|kill|wound|health|damage")
+        self.assertGreater(attacks, 30)
+
+
 def public_names(module: dict[str, Any]) -> set[str]:
     return {x["name"].lower() for key in ("rooms", "objects", "cast") for x in module[key]}
 
@@ -361,7 +453,7 @@ class WebNarrationTests(unittest.TestCase):
     def test_full_game_reaches_the_choice_and_tells_it(self) -> None:
         for viewer in ("bram", "talia"):
             beats = [w["beat"] for w in self.final(viewer)["narration"]]
-            for beat in ("scene_enter", "encounter_start", "object_used", "secret_revealed", "choice_prompt", "resolution"):
+            for beat in ("scene_enter", "encounter_start", "combat_outcome", "object_used", "secret_revealed", "choice_prompt", "resolution"):
                 self.assertIn(beat, beats, viewer)
             texts = [w["line"]["text"] for w in self.final(viewer)["narration"]]
             self.assertIn("The choice is made: Free Wren. The adventure ends.", texts)
@@ -415,19 +507,22 @@ class WebNarrationTests(unittest.TestCase):
         live = SimpleNamespace(module=module, game=SimpleNamespace(state=None), bodies=[])
         leaks = webtests.LeakChecker(self, live)  # type: ignore[arg-type]
         books = {s["seat_id"]: nar.ViewerChronicle(s["seat_id"]) for s in SEATS}
-        for st, hooks in [(state, state["hooks"]), *((r["state"], r["hooks"]) for r in results)]:
+        for st, hooks, events in [(state, state["hooks"], []), *((r["state"], r["hooks"], r["events"]) for r in results)]:
             live.game.state = st
             for viewer, book in books.items():
                 view, mine = ex.player_view(st, viewer), hooks_for_viewer(hooks, viewer)
-                new = book.add(view, mine)
+                seen = {m["id"] for m in view["party"]} | {t["id"] for t in view["map"]["tokens"]}
+                safe = events_for_viewer(events, seen)
+                new = book.add(view, mine, safe)
                 for w in new:
                     self.check_entry(w, viewer, module, final["hooks"])
-                live.bodies.append((viewer, json.dumps({"view": view, "hooks": mine, "narration": new})))
+                live.bodies.append((viewer, json.dumps({"view": view, "hooks": mine, "events": safe, "narration": new})))
             leaks.check_new()
         self.assertEqual(leaks.checked, len(books) * (len(results) + 1))
         for viewer, book in books.items():
             beats = [w["beat"] for w in book.lines]
             self.assertEqual((beats.count("arc_stage_changed"), beats.count("resolution")), (3, 1), viewer)
+            self.assertGreater(beats.count("combat_outcome"), 0, viewer)
 
     def test_the_leak_gate_catches_leaky_templates(self) -> None:
         """A template that says any whole DM string, however short, or a `reason` must fail the gate."""
@@ -484,10 +579,13 @@ class WebNarrationTests(unittest.TestCase):
         return ex.session_digest(game.state), json.dumps(ex.build_trace(game.state)), replies
 
     def test_state_and_trace_identical_off_offline_and_raising(self) -> None:
-        def vandal(self: Any, v: dict[str, Any], hooks: list[dict[str, Any]]) -> None:
+        def vandal(self: Any, v: dict[str, Any], hooks: list[dict[str, Any]], events: list[dict[str, Any]]) -> None:
             v.clear()
             for h in hooks:
                 h["payload"].clear()
+            for e in events:
+                e["data"].clear()
+                e.clear()
             raise RuntimeError("narrator down")
 
         def strip(replies: list[Any]) -> str:
@@ -500,6 +598,8 @@ class WebNarrationTests(unittest.TestCase):
         self.assertIn("RuntimeError", err.getvalue())
         self.assertNotIn("narrator down", err.getvalue())
         self.assertEqual(offline[0], ex.session_digest(self.game_run.st))
+        told = [w["beat"] for r in offline[2] for w in (r[1] if isinstance(r, tuple) else r).get("narration") or []]
+        self.assertIn("combat_outcome", told, "the runs compared here include attack lines")
         for other in (off, raising):
             self.assertEqual(other[0], offline[0])
             self.assertEqual(other[1], offline[1], "byte-identical trace")
