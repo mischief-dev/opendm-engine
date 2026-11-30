@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { applyEvent, chronicleRows, emptyChronicle, epilogueModel, narratedObjectEvents, speakerLabel } from "../dm/dm-chronicle.js";
+import { crisisModel, playPaused } from "../dm/dm-crisis.js";
 import {
   applyDelta,
   applyDeltas,
@@ -214,7 +215,7 @@ test("lobby seats and token", () => {
 });
 
 test("dm client: no innerHTML, no inline styles, chronicle mount and dm:event seam", () => {
-  for (const f of ["dm.js", "dm-map.js", "dm-model.js", "dm-chronicle.js"]) {
+  for (const f of ["dm.js", "dm-map.js", "dm-model.js", "dm-crisis.js", "dm-chronicle.js"]) {
     const src = readFileSync(new URL(`../dm/${f}`, import.meta.url), "utf8");
     assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML/, f);
     assert.doesNotMatch(src, /\.style\b/, f);
@@ -223,6 +224,31 @@ test("dm client: no innerHTML, no inline styles, chronicle mount and dm:event se
   const html = readFileSync(new URL("../dm/index.html", import.meta.url), "utf8");
   assert.match(html, /<section id="dm-chronicle" data-owner="dm-swarm"/);
   assert.match(readFileSync(new URL("../dm/dm.js", import.meta.url), "utf8"), /new CustomEvent\("dm:event"/);
+});
+
+test("crisis panel model: decision, retreat order, outcome, no director", () => {
+  const base = { party_status: "near_wipe", decision: null, retreat: null, outcome: null };
+  const nameOf = (id) => ({ talia: "Talia" })[id] || id;
+  assert.equal(crisisModel(null), null);
+  assert.equal(playPaused(null), false);
+  assert.equal(playPaused(base), false);
+  assert.deepEqual(crisisModel(base).buttons.map((b) => b.option), ["give_up"]);
+  const decision = { id: "crisis-1", triggers: [{ kind: "ally_dead", actor_id: "talia" }], options: ["continue", "retreat", "give_up", "toString"], can_answer: false, waiting_on: ["talia"] };
+  const open = { ...base, decision };
+  const m = crisisModel(open, nameOf);
+  assert.equal(playPaused(open), true);
+  assert.equal(m.decisionId, "crisis-1");
+  assert.deepEqual(m.lines, ["Party status: near wipe", "Talia has died.", "Waiting for: Talia"]);
+  assert.deepEqual(m.buttons.map((b) => [b.option, b.enabled]), [["continue", false], ["retreat", false], ["give_up", true]]);
+  const held = crisisModel({ ...base, retreat: { can_leave_now: false, next_intent: null } });
+  assert.match(held.lines[1], /when this fight ends/);
+  const intent = { type: "retreat", actor_id: "bram", exit_id: "stair-up" };
+  assert.deepEqual(crisisModel({ ...base, retreat: { can_leave_now: true, next_intent: intent } }).buttons[0].intent, intent);
+  const over = { ...base, outcome: { outcome: "gave_up" } };
+  assert.equal(playPaused(over), true);
+  assert.match(crisisModel(over).lines[1], /unfinished/);
+  assert.deepEqual(crisisModel(over).buttons, []);
+  assert.equal(crisisModel({ ...base, outcome: { outcome: "constructor" } }).lines[1], "The run is over.");
 });
 
 function told(eventId, text, { viewer = "bram", beat = "scene_enter", n = 0, speaker = { kind: "narrator" } } = {}) {
