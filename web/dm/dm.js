@@ -34,6 +34,7 @@ import {
   mechanicsLine,
   moveIntent,
   objectIntent,
+  panelRows,
   parseMoveCommand,
   readToken,
   rejectionLine,
@@ -74,7 +75,8 @@ const game = {
   narrated: new Set(), // object results the Chronicle already tells
   openChoice: null,
   director: null,
-  eventId: 0, // the last event this viewer was told about (a step may send no map delta)
+  eventId: 0, // the session's counter: only for spotting a stale proposal or narration, never shown
+  toldId: 0, // the last event this seat was told about (the Viewer panel's Event number)
 };
 
 let ui = null;
@@ -310,6 +312,7 @@ async function loadViewer(viewer) {
   game.model = mapFromSnapshot(v.map);
   game.mode = v.mode;
   game.eventId = v.event_id;
+  game.toldId = r.body.told_event_id ?? 0;
   game.party = v.party || [];
   game.director = r.body.director ?? null; // absent on the party view and with the DM stub
   if (!isTable) {
@@ -380,10 +383,13 @@ async function post(path, fields) {
     ui.mapNote.textContent = b.error || `HTTP ${r.status}`;
     return;
   }
+  ui.mapNote.textContent = ""; // accepted, so an earlier refusal or typo no longer applies
   const applied = applyDeltas(game.model, b.deltas || []);
   game.model = applied.model;
   game.mode = b.mode;
+  game.roomId = b.room_id ?? null;
   game.eventId = b.event_id;
+  game.toldId = b.told_event_id ?? 0;
   game.party = b.party || game.party;
   game.active = b.active_actor_id ?? null;
   game.controls = b.controls || {};
@@ -461,16 +467,8 @@ function renderTokenKey(colors) {
 }
 
 function renderProps() {
-  const m = game.model;
-  const counts = { visible: 0, remembered: 0 };
-  for (const st of Object.values(m.vis)) counts[st] += 1;
-  const rows = [
-    ["Viewer", game.viewer === TABLE ? "Table / stream - party union" : `${nameOf(game.viewer)}${game.roomId ? ` (${titleWords(game.roomId)})` : ""}`],
-    ["Tiles", `${counts.visible} visible, ${counts.remembered} remembered`],
-    ["Room status", game.viewer !== TABLE && game.roomId ? "Entered, revealed in line of sight" : "Unexplored rooms stay black"],
-    ["Shared memory", "On (module default)"],
-    ["Event", `#${m.eventId}`],
-  ];
+  const isTable = game.viewer === TABLE;
+  const rows = panelRows({ isTable, name: isTable ? "" : nameOf(game.viewer), roomId: game.roomId, model: game.model, toldId: game.toldId });
   ui.props.replaceChildren(...rows.flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]));
 }
 

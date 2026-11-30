@@ -410,3 +410,22 @@ export function tokenLetter(name, id) {
   const s = String(name || id || "?").trim();
   return (s[0] || "?").toUpperCase();
 }
+
+/**
+ * The Viewer panel's `[label, value]` rows. `toldId` is the server's
+ * `told_event_id`: the last event this seat was told about. It is never the
+ * session counter or the map's event id, which also move for things the seat
+ * can't see. The party view has no such number, so it has no Event row.
+ */
+export function panelRows({ isTable, name, roomId, model, toldId }) {
+  const counts = { visible: 0, remembered: 0 };
+  for (const st of Object.values(model.vis)) counts[st] += 1;
+  const room = !isTable && roomId ? roomId : null;
+  return [
+    ["Viewer", isTable ? "Table / stream - party union" : `${name}${room ? ` (${titleWords(room)})` : ""}`],
+    ["Tiles", `${counts.visible} visible, ${counts.remembered} remembered`],
+    ["Room status", room ? "Entered, revealed in line of sight" : "Unexplored rooms stay black"],
+    ["Shared memory", "On (module default)"],
+    ...(isTable ? [] : [["Event", `#${toldId}`]]),
+  ];
+}

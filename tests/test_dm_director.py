@@ -74,11 +74,11 @@ class StubParityTests(unittest.TestCase):
         with mock.patch.object(d, "settle", side_effect=AssertionError("director ran with the stub on")):
             _, view = live.api("GET", "/api/dm/view?viewer=bram", viewer="bram")
             _, reply = live.intent({"type": "wait", "actor_id": "bram"})
-        self.assertEqual(set(view), {"view", "controls", "viewers", "narration", "narration_rev"})
+        self.assertEqual(set(view), {"view", "told_event_id", "controls", "viewers", "narration", "narration_rev"})
         self.assertIsNone(view["narration_rev"])  # a number only with --narrator llm (#253)
         self.assertEqual(
             set(reply),
-            {"ok", "error", "event_id", "mode", "deltas", "hooks", "events", "narration", "party", "open_choice", "active_actor_id", "controls", "ai_steps", "ai_stopped"},
+            {"ok", "error", "event_id", "told_event_id", "mode", "room_id", "deltas", "hooks", "events", "narration", "party", "open_choice", "active_actor_id", "controls", "ai_steps", "ai_stopped"},
         )
         for method in ("GET", "POST"):
             self.assertEqual(live.api(method, "/api/dm/decision", decide_body())[0], 404)
@@ -90,6 +90,151 @@ class StubParityTests(unittest.TestCase):
         out, results, _ = game._settle(st)
         self.assertEqual(out["open_choice"], "wren-fate")
         self.assertEqual([h["hook"] for r in results for h in r["hooks"]][0], "choice_prompt")
+
+
+class ReplyRoomTests(unittest.TestCase):
+    """Every reply carries the viewer's own `PlayerView.room_id`, so its room label can't lag (#233)."""
+
+    def test_room_follows_each_seat_and_clears_on_leaving(self) -> None:
+        module = copy.deepcopy(MOD)
+        next(o for o in module["objects"] if o["id"] == "door-guard")["start_state"] = "open"
+        module["encounters"][0]["trigger"] = {"type": "manual"}
+        module["start"]["positions"] = [{"x": 20, "y": 30}, {"x": 10, "y": 35}, {"x": 15, "y": 35}]
+        seats = [{"seat_id": p, "prefab_id": p, "seat": "human"} for p in ("bram", "talia")]
+        for director in (False, True):
+            with self.subTest(director=director):
+                live = live_director(seats, module) if director else tw._Live(module)
+                self.addCleanup(live.close)
+                if not director:
+                    self.assertEqual(live.api("POST", "/api/dm/start", {"seats": seats})[0], 200)
+                leaks = tw.LeakChecker(self, live)
+
+                def act(viewer: str, intent: dict[str, Any]) -> Any:
+                    status, body = live.intent({"actor_id": viewer, **intent}, viewer)
+                    self.assertEqual(status, 200, body)
+                    _, view = live.api("GET", f"/api/dm/view?viewer={viewer}", viewer=viewer)
+                    self.assertEqual(body["room_id"], view["view"]["room_id"])
+                    leaks.check_new()
+                    return body["room_id"]
+
+                self.assertEqual(act("bram", {"type": "move", "to": {"x": 30, "y": 30}}), "guardroom")
+                self.assertEqual(act("talia", {"type": "wait"}), "gatehouse", "her own room, not Bram's")
+                self.assertEqual(act("bram", {"type": "wait"}), "guardroom")
+                self.assertIsNone(act("talia", {"type": "retreat", "exit_id": "stair-up"}))
+
+
+class ToldEventTests(unittest.TestCase):
+    """The Viewer panel's event number never moves for something that seat can't see (#256 r1, MF1)."""
+
+    ARC = {"hook": "arc_stage_changed", "scope": "dm", "payload": {"arc_id": "lamplighter-arc", "from_stage": "setup", "to_stage": "complication", "reason": "complication"}}
+
+    def game(self, module: dict[str, Any] | None = None, director: bool = True) -> DMGame:
+        game = DMGame(module or MOD, engine_factory=engine, dm_stub=not director)
+        game.start({"seats": [{"seat_id": p, "prefab_id": p, "seat": "human"} for p in ("bram", "talia")]})
+        return game
+
+    def act(self, game: DMGame, who: str, **intent: Any) -> dict[str, Any]:
+        status, body = game.intent({"viewer": who, "intent": {"actor_id": who, **intent}})
+        self.assertEqual(status, 200, body)
+        return body
+
+    def dm_only(self, game: DMGame) -> dict[str, Any]:
+        res = x.emit_dm_hook(game.state, copy.deepcopy(self.ARC))
+        self.assertEqual(res["status"], "ok", res.get("dm_error"))
+        game.state = res["state"]
+        return res
+
+    def test_a_another_seats_unseen_step_does_not_move_it(self) -> None:
+        for director in (False, True):
+            game = self.game(director=director)
+            self.assertEqual({v: game.view(v)["told_event_id"] for v in ("bram", "talia")}, {"bram": 1, "talia": 1}, "the opening")
+            self.assertEqual(self.act(game, "bram", type="move", to={"x": 15, "y": 30})["told_event_id"], 2)
+            self.assertEqual(self.act(game, "talia", type="wait")["told_event_id"], 3, "her own step")
+            view = game.view("bram")
+            self.assertEqual((view["told_event_id"], view["view"]["event_id"]), (2, 3))
+
+    def test_b_a_dm_only_hook_does_not_move_it(self) -> None:
+        game = self.game()
+        self.assertEqual(self.act(game, "bram", type="wait")["told_event_id"], 2)
+        res = self.dm_only(game)
+        self.assertEqual((game.view("bram")["told_event_id"], game.view("bram")["view"]["event_id"]), (2, 3))
+        # Also when it is part of the seat's own commit: the reply has a bare `dm_hook` event for it.
+        reply = game._reply("bram", [res], {})
+        self.assertEqual([(e["event_id"], e["type"]) for e in reply["events"]], [(3, "dm_hook")])
+        self.assertEqual((reply["told_event_id"], reply["hooks"]), (2, []))
+        # A party hook is told to every seat.
+        party = x.emit_dm_hook(game.state, {**copy.deepcopy(self.ARC), "scope": "party"})
+        game.state = party["state"]
+        self.assertEqual(game._reply("bram", [party], {})["told_event_id"], 4)
+        self.assertEqual(game.view("talia")["told_event_id"], 4)
+
+    def test_c_a_decision_reply_with_no_events_does_not_move_it(self) -> None:
+        game = self.game()
+        self.act(game, "bram", type="wait")
+        reply = game.decision(decide_body("talia"))
+        self.assertEqual((reply["events"], reply["hooks"], reply["event_id"], reply["told_event_id"]), ([], [], 2, 1))
+
+    def test_the_map_snapshots_event_id_is_not_used(self) -> None:
+        """That id is shared: it moves whenever anyone's map could have changed."""
+        module = copy.deepcopy(MOD)
+        module["settings"]["shared_memory"] = False
+        game = self.game(module)
+        before = game.view("bram")
+        ctx = x._Ctx(copy.deepcopy(game.state), tw.rules())  # a goblin moves behind the closed door
+        ctx.event("moved", "goblin-a", {"to": {"x": 45, "y": 30}}, mode="combat")
+        ctx.st["cast"]["goblin-a"]["pos"] = {"x": 45, "y": 30}
+        ctx.update_vis()
+        game.state = ctx.finish()
+        hidden = {"events": ctx.events, "hooks": ctx.hooks, "deltas": ctx.deltas}
+        self.assertNotIn("bram", ctx.deltas)
+        after = game.view("bram")
+        self.assertGreater(after["view"]["map"]["event_id"], before["view"]["map"]["event_id"])
+        self.assertEqual(after["told_event_id"], before["told_event_id"])
+        reply = game._reply("bram", [hidden], {})
+        self.assertEqual([e["actor_id"] for e in reply["events"]], [None], "an unseen actor is blanked")
+        self.assertEqual(reply["told_event_id"], before["told_event_id"])
+
+    def test_seen_changes_reach_the_other_seat_and_it_never_goes_back(self) -> None:
+        module = copy.deepcopy(MOD)
+        next(o for o in module["objects"] if o["id"] == "door-guard")["start_state"] = "open"
+        module["encounters"][0]["trigger"] = {"type": "manual"}
+        module["start"]["positions"] = [{"x": 20, "y": 30}, {"x": 10, "y": 35}, {"x": 15, "y": 35}]
+        game = self.game(module)
+        told = {v: [game.view(v)["told_event_id"]] for v in ("bram", "talia")}
+        for who, intent in (("bram", {"type": "move", "to": {"x": 30, "y": 30}}), ("talia", {"type": "wait"}), ("bram", {"type": "wait"}), ("talia", {"type": "move", "to": {"x": 15, "y": 30}})):
+            body = self.act(game, who, **intent)
+            told[who].append(body["told_event_id"])
+            for v in told:
+                told[v].append(game.view(v)["told_event_id"])
+        for v, ids in told.items():
+            self.assertEqual(ids, sorted(ids), v)
+        party = [(h["event_id"], h["hook"]) for h in game.state["hooks"] if h["event_id"] > 1]
+        self.assertEqual(party, [(2, "scene_enter"), (3, "arc_stage_changed")])
+        self.assertEqual(told["talia"][1], 3, "the party-wide stage hook")
+        # Talia's last move has no hook. Her own reply counts it, and so would any delta it gave Bram.
+        self.assertEqual((told["talia"][-1], game.state["event_id"]), (6, 6))
+
+    def test_a_seat_that_sees_a_move_is_told_through_its_own_map_delta(self) -> None:
+        game = self.game()
+        body = self.act(game, "bram", type="move", to={"x": 15, "y": 30})  # in Talia's sight, with no hook
+        self.assertEqual((body["hooks"], body["told_event_id"]), ([], 2))
+        self.assertEqual(game.view("talia")["told_event_id"], 2)
+
+    def test_a_seats_own_map_delta_counts_and_another_seats_does_not(self) -> None:
+        game = self.game()
+        game._tell_deltas([{"deltas": {"talia": {"event_id": 40}}}])
+        self.assertEqual({v: game.view(v)["told_event_id"] for v in ("bram", "talia")}, {"bram": 1, "talia": 40})
+        game._tell_deltas([{"deltas": {"talia": {"event_id": 7}, "nobody": {"event_id": 90}}}, {}])
+        self.assertEqual(game.view("talia")["told_event_id"], 40, "never goes back")
+
+    def test_the_game_itself_is_unchanged(self) -> None:
+        game = self.game()
+        self.act(game, "bram", type="wait")
+        before = json.dumps(game.state, sort_keys=True)
+        for _ in range(3):
+            game.view("bram"), game.view("talia"), game.table()
+        self.assertEqual(json.dumps(game.state, sort_keys=True), before)
+        self.assertNotIn("told", before)
 
 
 class DirectorFlagTests(unittest.TestCase):
