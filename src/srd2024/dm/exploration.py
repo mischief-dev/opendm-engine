@@ -1101,6 +1101,20 @@ def _reject_module_text(module: dict[str, Any], payload: dict[str, Any]) -> None
                 raise IntentError("payload carries module secret or story text")
 
 
+def _without_stage_ids(payload: dict[str, Any], stages: set[str]) -> dict[str, Any]:
+    """`payload` for the DM-text filter, with only the exempt values blanked (#245): a stage
+    field that is exactly a declared stage id, and a `reason` that is exactly this hook's
+    declared `to_stage` (so it says nothing `to_stage` doesn't). Everything else is kept."""
+    out = dict(payload)
+    to_stage = payload.get("to_stage")
+    for k in ("from_stage", "to_stage"):
+        if isinstance(payload.get(k), str) and payload[k] in stages:
+            out[k] = None
+    if isinstance(to_stage, str) and to_stage in stages and payload.get("reason") == to_stage:
+        out["reason"] = None
+    return out
+
+
 def emit_dm_hook(state: dict[str, Any], emit: dict[str, Any]) -> dict[str, Any]:
     """Validate and record a DM-layer hook (`arc_stage_changed` or `choice_prompt`).
 
@@ -1140,9 +1154,9 @@ def emit_dm_hook(state: dict[str, Any], emit: dict[str, Any]) -> dict[str, Any]:
         if unknown:
             raise IntentError(f"{hook} payload has unknown keys {sorted(str(k) for k in unknown)[:4]}")
         if hook == "arc_stage_changed":
-            _reject_module_text(state["module"], payload)
             arc = state["module"].get("arc") or {}
             stages = {st["id"] for st in arc.get("stages") or []}
+            _reject_module_text(state["module"], _without_stage_ids(payload, stages))
             for k in ("arc_id", "to_stage", "reason"):
                 if not isinstance(payload.get(k), str):
                     raise IntentError(f"arc_stage_changed payload needs string {k}")
@@ -1156,8 +1170,8 @@ def emit_dm_hook(state: dict[str, Any], emit: dict[str, Any]) -> dict[str, Any]:
             if not _SLUG_RE.fullmatch(payload["reason"]):
                 raise IntentError("reason must be a slug of at most 64 characters [a-z0-9_-]")
         else:
-            if scope == "dm":
-                raise IntentError("choice_prompt is for players: scope party or viewer")
+            if scope != "party" or "viewer_ids" in emit:  # PlayerView.open_choice shows it to every seat
+                raise IntentError("choice_prompt is party-wide: scope party, with no viewer_ids")
             if state["mode"] == "ended":
                 raise IntentError("the session has ended")
             chid = payload.get("choice_id")
