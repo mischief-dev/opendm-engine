@@ -23,6 +23,7 @@ import { LEGEND, createMap } from "./dm-map.js";
 import {
   EXPLORATION_MOVE_FT,
   applyDeltas,
+  attackOptions,
   authHeaders,
   choiceModel,
   chooseIntent,
@@ -42,7 +43,6 @@ import {
   tileId,
   tileState,
   titleWords,
-  visibleEnemies,
 } from "./dm-model.js";
 import { mountSay } from "./dm-say.js";
 
@@ -464,10 +464,20 @@ function renderCombatBar(mine) {
   ui.combatBar.hidden = !combat;
   if (!combat) return ui.combatBar.replaceChildren();
   const targets = el("select", { "aria-label": "Target" });
-  for (const t of visibleEnemies(game.model)) targets.append(el("option", { value: t.id, text: `${t.name || t.id}${t.hp_band ? ` (${t.hp_band})` : ""}` }));
   const weapons = el("select", { "aria-label": "Weapon" });
   for (const w of game.controls.weapons || []) weapons.append(el("option", { value: w.slug, text: w.name }));
-  const attack = el("button", { class: "btn primary", type: "button", text: "Attack", disabled: !mine || !targets.options.length });
+  const attack = el("button", { class: "btn primary", type: "button", text: "Attack" });
+  const why = el("span", { class: "muted", "aria-live": "polite" });
+  const offer = (wanted) => {
+    const o = attackOptions(game.model, game.controls.weapons, wanted);
+    if (o.weapon) weapons.value = o.weapon;
+    targets.replaceChildren(...o.targets.map((t) => el("option", { value: t.id, text: `${t.name || t.id}${t.hp_band ? ` (${t.hp_band})` : ""}` })));
+    targets.disabled = !o.targets.length;
+    attack.disabled = !mine || !o.targets.length;
+    why.textContent = o.note;
+  };
+  offer(null);
+  weapons.addEventListener("change", () => offer(weapons.value));
   attack.addEventListener("click", () => {
     const intent = { type: "attack", actor_id: game.viewer, target_id: targets.value };
     if (weapons.value) intent.weapon = weapons.value;
@@ -478,6 +488,7 @@ function renderCombatBar(mine) {
     targets,
     weapons,
     attack,
+    why,
   );
 }
 
