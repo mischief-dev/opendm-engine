@@ -226,16 +226,24 @@ class RunTests(unittest.TestCase):
                 self.assertEqual(self.check_arc(dm, results, mod), want)
 
     def test_refused_emits_are_not_retried(self) -> None:
-        """Module DM text containing the 12-letter word 'complication' makes the engine
-        refuse every arc hook that names it, the next hook's `from_stage` included. The run
-        still finishes, and no refused stage is sent again."""
+        """The run still finishes when the engine refuses every arc hook (here the arc id is
+        DM text), and no refused stage is sent again. Likewise for a refused choice."""
         mod = copy.deepcopy(MOD)
-        mod["hook"] = "Expect one complication after another."
-        dm, _, results, _ = settle(session("ai", "ai", "ai", module=mod))
+        mod["hook"] = f"They call it the {mod['arc']['id']}."
+        sent: list[str] = []
+
+        class Spy(ExplorationEngine):
+            def emit_dm_hook(self, state: dict[str, Any], emit: dict[str, Any]) -> dict[str, Any]:
+                if emit["hook"] == "arc_stage_changed":
+                    sent.append(emit["payload"]["to_stage"])
+                return super().emit_dm_hook(state, emit)
+
+        st = session("ai", "ai", "ai", module=mod)
+        dm, _, results, _ = d.settle(d.new_director(st), st, Spy(tw.rules()))
         self.assertEqual(dm["outcome"]["outcome"], "resolved")
         self.assertEqual(dm["stages_seen"], list(d.STAGES))
-        arcs = [h["payload"]["to_stage"] for r in results for h in r["hooks"] if h["hook"] == "arc_stage_changed"]
-        self.assertEqual(arcs, ["resolved"])
+        self.assertEqual(sent, ["complication", "choice", "resolved"])
+        self.assertFalse([h for r in results for h in r["hooks"] if h["hook"] == "arc_stage_changed"])
 
         class NoChoice(ExplorationEngine):
             def emit_dm_hook(self, state: dict[str, Any], emit: dict[str, Any]) -> dict[str, Any]:
@@ -248,6 +256,49 @@ class RunTests(unittest.TestCase):
         self.assertEqual(info["stopped"], "ended")
         self.assertIn(dm["outcome"]["outcome"], ("retreated", "gave_up"))
         self.assertTrue(x.replay_exploration(x.build_trace(end), MOD, tw.rules())["deterministic_match"])
+
+
+class EmitTests(unittest.TestCase):
+    """What the director asks the engine to emit (#245)."""
+
+    def test_stage_words_in_dm_text_do_not_block_the_arc(self) -> None:
+        mod = copy.deepcopy(MOD)
+        mod["hook"] = "Expect one complication after another."
+        st = session("ai", "ai", "ai", module=mod)
+        dm, end, results, _ = settle(st)
+        self.assertEqual(dm["outcome"]["outcome"], "resolved")
+        arcs = [h["payload"] for r in results for h in r["hooks"] if h["hook"] == "arc_stage_changed"]
+        self.assertEqual([(a["from_stage"], a["to_stage"]) for a in arcs], list(zip(d.STAGES, d.STAGES[1:])))
+        self.assertTrue(x.replay_exploration(x.build_trace(end), mod, tw.rules())["deterministic_match"])
+
+    def test_every_choice_prompt_is_party_scope_with_no_viewer_ids(self) -> None:
+        prompts: list[dict[str, Any]] = []
+
+        class Spy(ExplorationEngine):
+            def emit_dm_hook(self, state: dict[str, Any], emit: dict[str, Any]) -> dict[str, Any]:
+                if emit["hook"] == "choice_prompt":
+                    prompts.append(copy.deepcopy(emit))
+                return super().emit_dm_hook(state, emit)
+
+        spy = Spy(tw.rules())
+        st = session("ai", "ai", "ai")  # room wait, sent to anyone
+        d.settle(d.new_director(st), st, spy)
+        self.assertEqual([p["payload"]["for_actor_ids"] for p in prompts], [[]])
+        st = session("human", "ai")  # sent to the human seat, then to anyone once that human is down
+        st["positions"].update(bram={"x": 10, "y": 10}, talia={"x": 15, "y": 10})
+        st["turn"] = 100
+        dm = d.new_director(st)
+        dm["room_since"]["wren-fate"] = 0
+        dm, st, _, _ = d.settle(dm, st, spy)
+        self.assertEqual(prompts[-1]["payload"]["for_actor_ids"], ["bram"])
+        set_hp(st, "bram", 0)
+        dm["near_wipe_armed"] = False  # this test is about prompts, not the crisis
+        st["active_index"] = 1
+        d.settle(dm, st, spy)
+        self.assertEqual(prompts[-1]["payload"]["for_actor_ids"], [])
+        self.assertEqual(len(prompts), 3)
+        for p in prompts:
+            self.assertEqual((p["scope"], "viewer_ids" in p), ("party", False))
 
 
 class ChoiceTests(unittest.TestCase):

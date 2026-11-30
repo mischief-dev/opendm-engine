@@ -602,6 +602,64 @@ class DMHookBoundaryTests(_Base):
             e["payload"].update(bad)
             self.assertEqual(ex.emit_dm_hook(s, e)["status"], "invalid_intent", bad)
 
+    def test_only_exact_stage_ids_skip_the_text_filter(self):
+        """#245: DM text that contains stage ids must not block those stages, and nothing else gets through."""
+        filtered = "payload carries module secret or story text"
+        mod = copy.deepcopy(self.module)
+        mod["arc"]["stages"] += [{"id": "the-long-reckoning", "name": "Reckoning"}]
+        mod["hook"] = "One complication, the-long-reckoning, an undeclared-word and COMPLICATIONS. The killer-was-the-guildmaster."
+        s = ex.new_session(mod, PARTY, 7, self.rules)
+
+        def emit(scope="party", **over):
+            payload = {"arc_id": "lamplighter-arc", "from_stage": "setup", "to_stage": "complication", "reason": "complication", **over}
+            return ex.emit_dm_hook(s, {"hook": "arc_stage_changed", "scope": scope, "payload": payload})
+
+        for ok in (
+            {},  # (i) reason == to_stage == a declared id
+            {"reason": "door-opened"},  # no exemption needed: an undeclared reason that isn't DM text
+            {"from_stage": "complication", "to_stage": "choice", "reason": "choice"},  # leaving complication
+            {"from_stage": "complication", "to_stage": "the-long-reckoning", "reason": "the-long-reckoning"},
+        ):
+            with self.subTest(ok=ok):
+                res = emit(**ok)
+                self.assertEqual(res["status"], "ok", res.get("dm_error"))
+        for scope in ("party", "dm"):
+            for bad in (
+                {"to_stage": "choice"},  # (ii) reason is a declared id, but not this hook's to_stage
+                {"reason": "the-long-reckoning"},  # (ii)
+                {"reason": "undeclared-word"},  # (iii)
+                {"to_stage": "undeclared-word", "reason": "undeclared-word"},  # equal, but not declared
+                {"reason": "complications"},  # only a substring matches
+                {"reason": "Complication"},  # only equal when case is ignored
+                {"to_stage": "Complication", "reason": "Complication"},
+                {"reason": "killer-was-the-guildmaster"},  # (iv) DM text in reason...
+                {"arc_id": "killer-was-the-guildmaster"},  # ...or in any other field
+                {"arc_id": "complication"},  # a stage id is exempt only in a stage field
+                {"from_stage": "undeclared-word"},
+                {"from_stage": "killer-was-the-guildmaster"},
+                {"from_stage": ["complication"]},
+            ):
+                with self.subTest(scope=scope, bad=bad):
+                    res = emit(scope, **bad)
+                    self.assertEqual((res["status"], res["error"], res["dm_error"]), ("invalid_intent", ex.DM_HOOK_REFUSED, filtered))
+                    self.assertEqual(_dump(res["state"]), _dump(s))
+
+        # An undeclared to_stage is refused on its own, so check directly that it doesn't exempt reason.
+        both = {"to_stage": "undeclared-word", "reason": "undeclared-word"}
+        self.assertEqual(ex._without_stage_ids(both, {"complication"}), both)
+
+    def test_choice_prompt_is_party_wide_only(self):
+        s = self.new()
+        good = ex.choice_prompt_emit(self.module, "wren-fate")
+        for bad in ({"scope": "viewer", "viewer_ids": ["bram"]}, {"scope": "viewer", "viewer_ids": ["bram", "talia", "aldric"]}, {"scope": "dm"}, {"viewer_ids": ["bram"]}):
+            with self.subTest(bad=bad):
+                res = ex.emit_dm_hook(s, {**copy.deepcopy(good), **bad})
+                self.assertEqual((res["status"], res["error"]), ("invalid_intent", ex.DM_HOOK_REFUSED))
+                self.assertIn("party-wide", res["dm_error"])
+                self.assertEqual(_dump(res["state"]), _dump(s))
+                self.assertIsNone(ex.player_view(res["state"], "talia")["open_choice"])
+        self.assertEqual(ex.emit_dm_hook(s, good)["status"], "ok")
+
     def test_fuzz_party_and_viewer_payloads(self):
         rng = random.Random(2282)
         s = self.new()
