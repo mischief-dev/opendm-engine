@@ -324,6 +324,25 @@ def dm_fragments(module: dict[str, Any]) -> set[str]:
     return out
 
 
+def public_names(module: dict[str, Any]) -> set[str]:
+    return {x["name"].lower() for key in ("rooms", "objects", "cast") for x in module[key]}
+
+
+def leaked_strings(entry: Any, module: dict[str, Any], hooks: list[dict[str, Any]] = ()) -> list[str]:  # type: ignore[assignment]
+    """Whole DM-only strings found in any string of `entry`: every module DM text, of any
+    length and with or without its final punctuation, plus every arc hook's `reason` (as a
+    slug or as words). Nothing is masked. The only strings skipped are ones that exactly
+    equal a public name, and a `reason` equal to its own hook's public `to_stage`."""
+    texts = ex._module_texts(module) + [module["description"].lower()]
+    for h in hooks:
+        p = h["payload"]
+        if h["hook"] == "arc_stage_changed" and p["reason"] != p["to_stage"]:
+            texts += [p["reason"].lower(), p["reason"].lower().replace("-", " ").replace("_", " ")]
+    wanted = {" ".join(v.split()) for t in texts for v in (t, t.rstrip(" .!?"))} - public_names(module) - {""}
+    said = [" ".join(v.lower().split()) for v in ex._strings_in(entry)]
+    return sorted(t for t in wanted if any(t in v for v in said))
+
+
 class WebNarrationTests(unittest.TestCase):
     game_run: _TwoSeatScript
 
@@ -361,6 +380,7 @@ class WebNarrationTests(unittest.TestCase):
             for w in body.get("narration") or []:
                 lines += 1
                 blob = json.dumps(w, ensure_ascii=False).lower()
+                self.assertEqual(leaked_strings(w, module, self.game_run.st["hooks"]), [])
                 self.assertEqual(w["line"]["viewer_ids"], [viewer])
                 self.assertEqual(w["speaker"], {"kind": "narrator"})
                 for ident in ids:
@@ -374,6 +394,31 @@ class WebNarrationTests(unittest.TestCase):
         for viewer, text in self.game_run.texts:
             for secret in module["secrets"]:
                 self.assertNotIn(secret["text"], text, viewer)
+
+    def test_the_leak_gate_catches_leaky_templates(self) -> None:
+        """A template that says any whole DM string, however short, or a `reason` must fail the gate."""
+        module = load_fixture()
+        texts = ex._module_texts(module) + [module["description"]]
+        self.assertIn("the lever is up.", texts)  # 16 characters: the 20-character windows can't match it
+        view = {"event_id": 5}
+        arc = {"hook": "arc_stage_changed", "event_id": 5, "scope": "party", "payload": {"arc_id": "a", "from_stage": "setup", "to_stage": "choice", "reason": "it-was-her"}}
+
+        def told(text: str) -> list[dict[str, Any]]:
+            with mock.patch.dict(nar.TEMPLATES, {"arc_stage_changed": lambda f, n, labels: text}):
+                return nar.ViewerChronicle("bram").add(view, [arc])
+
+        self.assertEqual(leaked_strings(told("A decision draws near."), module, [arc]), [])
+        for t in [*texts, *(t.rstrip(".") for t in texts), "it-was-her", "it was her"]:
+            for said in (t, f"Look: {t.upper()} Then on."):
+                with self.subTest(said=said):
+                    self.assertTrue(leaked_strings(told(said), module, [arc]))
+        short = copy.deepcopy(module)
+        short["rooms"][0]["story"] = "Run."
+        short["rooms"][1]["story"] = "Wren"  # exactly a public name, so it is not a leak
+        self.assertEqual(leaked_strings(told("They must run now."), short), ["run"])
+        self.assertEqual(leaked_strings(told("Wren waits."), short), [])
+        public_reason = {**arc, "payload": {**arc["payload"], "reason": "choice"}}
+        self.assertEqual(leaked_strings(told("A choice lies ahead."), module, [public_reason]), [])
 
     def test_order_ids_and_reconnect(self) -> None:
         for viewer in ("bram", "talia"):
