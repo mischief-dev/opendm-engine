@@ -54,9 +54,9 @@ def response(text: Any, *, finish: Any = "STOP", usage: Any = USAGE) -> dict[str
 
 
 def good(kind: str, data: dict[str, Any]) -> Any:
-    if kind == "judge":
+    if kind in ("judge", "ending_judge"):
         return {"reveals": False}
-    if kind == "writer":
+    if kind in ("writer", "ending"):
         return {"text": SCENE_TEXT}
     return [{"request_id": x["request_id"], "text": f"And so: {x['template']}"[: sc.REWRITE_MAX]} for x in data["lines"]]
 
@@ -72,7 +72,7 @@ class Fake:
 
     def __call__(self, url: str, headers: dict[str, str], payload: dict[str, Any], timeout_s: float) -> dict[str, Any]:
         data = json.loads(payload["contents"][0]["parts"][0]["text"])
-        kind = {sc.WRITER_SYSTEM: "writer", sc.JUDGE_SYSTEM: "judge", sc.REWRITE_SYSTEM: "rewrite"}[payload["system_instruction"]["parts"][0]["text"]]
+        kind = {sc.WRITER_SYSTEM: "writer", sc.JUDGE_SYSTEM: "judge", sc.REWRITE_SYSTEM: "rewrite", sc.ENDING_SYSTEM: "ending", sc.ENDING_JUDGE_SYSTEM: "ending_judge"}[payload["system_instruction"]["parts"][0]["text"]]
         with self.lock:
             self.calls.append((kind, data))
             self.raw.append((url, headers, payload, timeout_s))
@@ -947,7 +947,7 @@ class GameTests(Base):
             self.assertEqual(set(game_lines(game)), set(before))
             self.assertGreater(game.live.stats["fallback_lines"]["late"], 0, how)
 
-    def test_nothing_is_sent_for_the_commit_that_ends_the_run(self) -> None:
+    def test_only_an_epilogue_is_sent_for_the_commit_that_ends_the_run(self) -> None:
         fake = Fake()
         game = self.game(fake)
         self.settle(game)
@@ -955,8 +955,8 @@ class GameTests(Base):
         game.decision(td.decide_body("bram"))
         self.settle(game)
         self.assertEqual((len(fake.calls), len(game._ready), game._jobs), (calls, 0, {}))
-        # The same for an ending with lines of its own: the choice that resolves the story.
-        game = self.game(fake)
+        # A resolution sends that seat's epilogue and its judge check, and none of the commit's other lines (#257).
+        game = self.game(fake, seats=("human", "ai", "ai"))
         self.settle(game)
         place(game, "bram", 10, 10)
         game.state = ex.emit_dm_hook(game.state, ex.choice_prompt_emit(game.module, "wren-fate"))["state"]
@@ -965,7 +965,7 @@ class GameTests(Base):
         self.assertEqual((status, body["mode"]), (200, "ended"))
         self.assertIn("resolution", [w["beat"] for w in body["narration"]])
         self.settle(game)
-        self.assertEqual((len(fake.calls), len(game._ready), game._jobs), (calls, 0, {}))
+        self.assertEqual((fake.kinds()[calls:], len(game._ready), game._jobs), (["ending", "ending_judge"], 0, {}))
 
     def test_combat_and_party_status_always_keep_their_template(self) -> None:
         self.assertEqual(sc.TEMPLATE_ONLY, {"combat_outcome", "party_status"})
@@ -1073,6 +1073,8 @@ def place_crisis(game: DMGame) -> None:
 
 class PayloadTests(Base):
     KEYS = {
+        "ending": {"outcome", "chosen_option", "party_present", "previous_lines", "secrets_known", "context"},
+        "ending_judge": {"candidate", "forbidden", "allowed"},
         "rewrite": {"lines", "names", "choice_text_shown", "previous_lines"},
         "writer": {"moment", "visible", "context"},
         "judge": {"candidate", "forbidden", "room_story", "visible"},
@@ -1094,7 +1096,7 @@ class PayloadTests(Base):
         choice_bits = [t for c in module["choices"] for t in (c["prompt"], *(o["label"] for o in c["options"]))]
         stories = {r["id"]: r["story"] for r in module["rooms"]}
         names = {r["name"]: r["id"] for r in module["rooms"]}
-        rooms_seen, seats_seen, hooks_seen = set(), set(), 0
+        rooms_seen, seats_seen, hooks_seen, endings = set(), set(), 0, 0
         for seed in (1, 3, 2, 4, 5, 6, 7, 8):
             if seed not in (1, 3) and len(rooms_seen) == len(module["rooms"]):
                 break
@@ -1122,6 +1124,11 @@ class PayloadTests(Base):
                     for rec in [*module["objects"], *module["cast"]]:
                         if rec["name"] not in shown:
                             self.assertNotIn(rec["name"], json.dumps(task.writer["visible"], ensure_ascii=False))
+                if job.ending:
+                    endings += 1
+                    self.assertEqual(job.ending.writer["secrets_known"], [s["text"] for s in module["secrets"] if s["id"] in view["known_secrets"]])
+            over = [k for k in fake.kinds() if k.startswith("ending")]
+            self.assertEqual((over.count("ending"), over.count("ending_judge")), (3, 3), "one epilogue for each seat")
             for kind, data in fake.calls:
                 self.assertLessEqual(set(data), self.KEYS[kind], kind)
                 blob = json.dumps(data, ensure_ascii=False)
@@ -1145,12 +1152,25 @@ class PayloadTests(Base):
                     for bit in (*secret_bits, *choice_bits, *(s for r, s in stories.items() if r != room)):
                         self.assertNotIn(bit, blob)
                     self.assertEqual(module["hook"] in blob, opening)
+                elif kind == "ending":
+                    self.assertEqual(set(data), self.KEYS[kind])
+                    self.assertLessEqual(len(data["previous_lines"]), 6)
+                    happened = data["context"]["resolution_text"]
+                    self.assertIn(happened, [r["text"] for r in module["resolutions"]])
+                    self.dm_free(data, module, allow=(happened, *data["secrets_known"]))
+                elif kind == "ending_judge":
+                    told = data["allowed"]
+                    self.assertEqual(set(data["forbidden"]), {"secrets", "resolutions"})
+                    self.assertCountEqual(data["forbidden"]["secrets"] + told["secrets_known"], [s["text"] for s in module["secrets"]])
+                    self.assertCountEqual([*data["forbidden"]["resolutions"], told["context"]["resolution_text"]], [r["text"] for r in module["resolutions"]])
+                    self.dm_free(told, module, allow=(told["context"]["resolution_text"], *told["secrets_known"]))
                 else:
                     self.assertEqual(set(data["visible"]), self.VISIBLE | {"creatures"})
                     self.assertEqual(set(data["forbidden"]), {"secrets", "hidden_names", "choices", "resolutions"})
         self.assertEqual(seats_seen, set(IDS))
         self.assertGreaterEqual(hooks_seen, 6, "one opening for each seat in each game")
         self.assertEqual(rooms_seen, {r["id"] for r in module["rooms"]})
+        self.assertGreaterEqual(endings, 6)
 
     def test_a_seat_that_cannot_see_an_object_never_has_it_in_its_payload(self) -> None:
         module = load_fixture()

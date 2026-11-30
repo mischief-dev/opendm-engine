@@ -39,7 +39,7 @@ from srd2024.arena.agents import (
 from srd2024.arena.budget import PRICES_PER_MTOK, MatchMeter
 
 from . import scene as sc
-from .narration import ViewerChronicle, ViewNames, build_request, clean_text, narrate_request, wrap_line
+from .narration import ViewerChronicle, ViewNames, _choice_key, build_request, clean_text, narrate_request, wrap_line
 
 NARRATOR_MODEL = "gemini-4-neon"
 NARRATOR_SPEC = f"gemini:{NARRATOR_MODEL}"
@@ -212,6 +212,12 @@ class Job:
     prior: list[str] = field(default_factory=list)
     guard: sc.Guard | None = None
     scenes: list[sc.SceneTask] = field(default_factory=list)
+    ending: sc.SceneTask | None = None  # the epilogue. Only `final_job` ever sends it (#257)
+
+
+def final_job(job: Job, apply: Callable[[str, dict[str, str]], int]) -> Job | None:
+    """The one job for a commit that ended the run: this viewer's epilogue, and nothing else."""
+    return Job(job.viewer, apply, scenes=[job.ending]) if job.ending else None
 
 
 class LiveChronicle(ViewerChronicle):
@@ -228,6 +234,7 @@ class LiveChronicle(ViewerChronicle):
         self.prior: list[str] = []
         self.entries: dict[str, str] = {}  # room id -> request_id of this seat's own entry line
         self.opening: str | None = None  # request_id of the opening line
+        self.ending: str | None = None  # request_id of the resolution line
         self.scene: tuple[str, str] | None = None  # (room id, request_id) to write after this add
         self.room_names: dict[str, str] = {}
         self.choice_text: set[str] = set()  # prompts and option labels this seat was shown
@@ -335,6 +342,17 @@ class LiveNarrator:
                 continue
             job.lines.append({"request_id": rid, "template": w["line"]["text"], "facts": sc.safe_facts(book.requests[rid], names)})
         job.guard = sc.Guard(self.strings, job.names | job.labels | rooms, reasons)
+        for w in new:
+            rid, req = w["line"]["request_id"], book.requests.get(w["line"]["request_id"])
+            if req is None or req["hook"] != "resolution" or book.ending is not None:
+                continue
+            book.ending = rid  # once per seat
+            facts = req["facts"]
+            chosen = facts.get("summary_facts") if isinstance(facts.get("summary_facts"), dict) else {}
+            label = book._labels.get(_choice_key(chosen.get("choice_id"), chosen.get("option_id")), "")
+            prior = [x["line"]["text"] for x in book.lines if x["line"]["request_id"] != rid]
+            writer, judge = sc.ending_payloads(facts, view, self.module, label=label, prior=prior, context=self.scene_context)
+            job.ending = sc.SceneTask(rid, w["line"]["text"], writer, judge, job.guard, ending=True)
         if book.scene is None:
             return
         room, rid = book.scene
@@ -363,6 +381,10 @@ class LiveNarrator:
             if self._closed or self.offline_reason:
                 return False
             queue = self._queues.setdefault(job.viewer, deque())
+            final = any(t.ending for t in job.scenes)
+            stale = [len(j.lines) + len(j.scenes) for j in queue] if final else []
+            if final:  # the run is over, so this viewer's waiting jobs could no longer change anything
+                queue.clear()
             if len(queue) < QUEUE_MAX:
                 queue.append(job)
                 if len(self._threads) < WORKERS:
@@ -370,9 +392,12 @@ class LiveNarrator:
                     self._threads.append(worker)
                     worker.start()
                 self._cv.notify()
-                return True
-        self._fallback("overflow", n)
-        return False
+                n = 0
+        if stale:
+            self._fallback("late", sum(stale))
+        if n:
+            self._fallback("overflow", n)
+        return not n
 
     def close(self) -> None:
         """Stop without waiting for a call in flight. Its result is dropped. Every thread is a daemon."""
@@ -457,19 +482,21 @@ class LiveNarrator:
         self._apply(job, "rewrite", good)
 
     def _scene(self, job: Job, task: sc.SceneTask) -> None:
-        text, reason = self._call(job.viewer, "writer", sc.WRITER_SYSTEM, task.writer, temperature=0.8)
+        kind = "ending" if task.ending else "scene"
+        writer, judge = (sc.ENDING_SYSTEM, sc.ENDING_JUDGE_SYSTEM) if task.ending else (sc.WRITER_SYSTEM, sc.JUDGE_SYSTEM)
+        text, reason = self._call(job.viewer, "ending" if task.ending else "writer", writer, task.writer, temperature=0.8)
         draft = sc.parse_scene(text) if not reason else None
         if not reason and draft is None:
             reason = "bad_response"
         clean = ""
         if not reason:
-            clean, reason = task.guard.check(draft, cap=sc.SCENE_MAX, template=task.template, scene=True, secrets=self._secrets())
+            clean, reason = task.guard.check(draft, cap=sc.SCENE_MAX, template=task.template, scene=not task.ending, secrets=self._secrets())
         if reason:
             self._fallback(reason, 1)
             return self._result(reason)
         self._result("")
         if task.judge is not None:
-            verdict, reason = self._call(job.viewer, "judge", sc.JUDGE_SYSTEM, {**task.judge, "candidate": clean}, temperature=0.0)
+            verdict, reason = self._call(job.viewer, "judge", judge, {**task.judge, "candidate": clean}, temperature=0.0)
             if reason:
                 self._count("judge", reason)
                 self._fallback(reason, 1)
@@ -481,7 +508,7 @@ class LiveNarrator:
             self._result("" if cleared or refused else "bad_response")
             if not cleared:
                 return self._fallback("judge_reveals" if refused else "judge_bad_response", 1)
-        self._apply(job, "scene", {task.request_id: clean})
+        self._apply(job, kind, {task.request_id: clean})
 
     # -- calls -------------------------------------------------------------------------------
 
@@ -609,5 +636,6 @@ __all__ = [
     "THINKING_CONFIG",
     "check_config",
     "check_key",
+    "final_job",
     "reason_for",
 ]

@@ -60,7 +60,7 @@ from . import director as _director
 from .contracts import TALK_TEXT_MAX
 from .dm_stub import stub_choice_emit
 from .intent_mapper import ASK_AGAIN, SAY_TEXT_MAX, map_text
-from .llm_narrator import Job, LiveChronicle, LiveNarrator, NarratorConfigError, check_config, check_key
+from .llm_narrator import Job, LiveChronicle, LiveNarrator, NarratorConfigError, check_config, check_key, final_job
 from .module import ModuleError, load_fixture, load_module
 from .narration import NARRATOR_SETTINGS, ViewerChronicle
 
@@ -533,9 +533,11 @@ class DMGame:
         return self.state is None or self.state.get("mode") == "ended" or bool(self.director and self.director["outcome"])
 
     def _seal_jobs(self) -> None:
-        """Under the lock, once per commit. Once the run is over, results would be dropped, so nothing is sent."""
+        """Under the lock, once per commit. Once the run is over, only each seat's epilogue is sent (#257)."""
         if not self._over():
             self._ready.extend(self._jobs.values())
+        else:
+            self._ready.extend(j for j in (final_job(job, self._replace_ending) for job in self._jobs.values()) if j)
         self._jobs = {}
 
     def _flush_jobs(self) -> None:
@@ -554,6 +556,14 @@ class DMGame:
         with self.lock:
             book = self._chronicles.get(viewer)
             return book.replace(texts) if isinstance(book, LiveChronicle) and not self._over() else 0
+
+    def _replace_ending(self, viewer: str, texts: dict[str, str]) -> int:
+        """The only change allowed after the run ends: one seat's own resolution line, once (#257)."""
+        with self.lock:
+            book = self._chronicles.get(viewer)
+            if self.state is None or not isinstance(book, LiveChronicle) or set(texts) != {book.ending}:
+                return 0
+            return book.replace(texts)
 
     def close(self) -> None:
         if self.live is not None:
