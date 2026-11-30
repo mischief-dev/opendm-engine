@@ -289,7 +289,7 @@ test("chronicle: event order, no duplicates on reconnect, never ahead of the eve
   // A dropped early line shows once its event has arrived.
   s = applyEvent(again, detail({ event_id: 11, narration: [told(11, "Too early")] }));
   assert.equal(chronicleRows(s).at(-1).text, "Too early");
-  assert.deepEqual({ ...chronicleRows(s)[0] }, { id: "bram:1:0", speaker: "Narrator", npc: false, beat: "Scene opening", text: "Opening", source: "template" });
+  assert.deepEqual({ ...chronicleRows(s)[0] }, { id: "bram:1:0", rev: 0, speaker: "Narrator", npc: false, beat: "Scene opening", text: "Opening", source: "template" });
 });
 
 test("chronicle: each viewer has its own lines, the party view has none, junk is ignored", () => {

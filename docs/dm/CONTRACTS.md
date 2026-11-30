@@ -1,6 +1,6 @@
 # AI DM contracts (I1)
 
-Status: **I1 frozen**, then tightened (`CONTRACTS_VERSION` 2). The source of truth is `src/srd2024/dm/contracts.py` (types) and `src/srd2024/dm/module.py` (module format v1). After the freeze, changes go through CTO only. Additive fields bump `CONTRACTS_VERSION`.
+Status: **I1 frozen**, then tightened (`CONTRACTS_VERSION` 2), then given the `llm` narrator mode and `NarrationLine.rev` (`CONTRACTS_VERSION` 3, #253). The source of truth is `src/srd2024/dm/contracts.py` (types) and `src/srd2024/dm/module.py` (module format v1). After the freeze, changes go through CTO only. Additive fields bump `CONTRACTS_VERSION`.
 
 The engine swarm owns both files. The DM swarm codes against them: before I1 against stub events built from these types, after I1 against real engine output.
 
@@ -80,9 +80,9 @@ v1 resolves `door` (open, close, pick, force, bash with HP), `lever` (check with
 
 ## 7. Narration (provisional until CTO fixes it at I1)
 
-`NarratorMode` is `off`, `offline` (the template narrator) or `broker` (an LLM through the gateway's model broker). These match the shipping `--narrator` modes.
+`NarratorMode` is `off`, `offline` (the template narrator), `broker` (an LLM through the gateway's model broker) or `llm` (the local AI DM table's own model narrator, #253). These match the shipping `--narrator` modes.
 
-`NarrationRequest {request_id, event_id, hook, audience, viewer_ids, facts, style?, max_chars}` goes to the narrator, which sends back `NarrationLine {request_id, event_id, text, source, audience, viewer_ids}`. `hook` is one of `HOOK_TYPES`, or the narration-only value `combat_outcome`, which is never an engine hook and can't be emitted. Its `facts` (`type`, `actor_id`, `target_id`, `hit`, `crit`) come from a single `events_for_viewer` attack record, with no damage, HP, AC or roll total. `source` is a `NarratorMode`. The template narrator (`offline`) is the default, and Gemini runs only through the existing gateway routing (`broker`).
+`NarrationRequest {request_id, event_id, hook, audience, viewer_ids, facts, style?, max_chars}` goes to the narrator, which sends back `NarrationLine {request_id, event_id, text, source, rev, audience, viewer_ids}`. `rev` is 0 for a line's first text. With `llm`, the template line always goes out first, and guarded model text may replace it once, under the same `request_id`, with `source: "llm"` and `rev` 1. A client replaces a line's text only with a higher `rev`. Replacing text never adds a line, never touches another viewer, and never enters state, the trace or the digest. `view` carries `narration_rev`, which goes up by one for each replaced line, or null when the narrator isn't `llm`. With `llm`, a seat whose own first entry to a room has no line gets a plain one, built from its own `PlayerView.room_id` with a stable `request_id`. `hook` is one of `HOOK_TYPES`, or the narration-only value `combat_outcome`, which is never an engine hook and can't be emitted. Its `facts` (`type`, `actor_id`, `target_id`, `hit`, `crit`) come from a single `events_for_viewer` attack record, with no damage, HP, AC or roll total. `source` is a `NarratorMode`. The template narrator (`offline`) is the default, and Gemini runs only through the existing gateway routing (`broker`).
 
 ## 8. Module format v1
 

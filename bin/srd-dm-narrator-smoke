@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Live smoke run for the AI DM model narrator (#253). Makes real, paid model calls."""
+
+from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = str(REPO_ROOT / "src")
+if SRC_DIR not in sys.path:
+    sys.path.insert(0, SRC_DIR)
+
+from srd2024.dm.narrator_smoke import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())
