@@ -220,9 +220,9 @@ test("open choice: prompt, options, who may answer", () => {
   assert.deepEqual(chooseIntent("bram", "wren-fate", "free"), { type: "choose", actor_id: "bram", choice_id: "wren-fate", option_id: "free" });
 });
 
-test("viewer panel shows the latest room and event, not the map's last change", () => {
+test("viewer panel shows the latest room and what this seat was told, not the map's or session's event", () => {
   const model = { ...mapFromSnapshot(snapshot()), eventId: 90 };
-  const rows = (over) => Object.fromEntries(panelRows({ isTable: false, name: "Bram", roomId: "guardroom", model, eventId: 92, ...over }));
+  const rows = (over) => Object.fromEntries(panelRows({ isTable: false, name: "Bram", roomId: "guardroom", model, eventId: 99, toldId: 92, ...over }));
   assert.equal(rows().Event, "#92");
   assert.equal(rows().Viewer, "Bram (Guardroom)");
   assert.equal(rows().Tiles, "4 visible, 2 remembered");
@@ -230,6 +230,7 @@ test("viewer panel shows the latest room and event, not the map's last change", 
   assert.match(rows({ roomId: null })["Room status"], /Unexplored/);
   assert.equal(rows({ isTable: true, name: "" }).Viewer, "Table / stream - party union");
   assert.match(rows({ isTable: true })["Room status"], /Unexplored/);
+  assert.equal("Event" in rows({ isTable: true }), false, "the party view has no safe event number");
 });
 
 test("an accepted reply clears the old message and updates the room; a refused one does neither", () => {
@@ -240,7 +241,9 @@ test("an accepted reply clears the old message and updates the room; a refused o
   assert.match(accepted, /game\.roomId = b\.room_id \?\? null;/);
   assert.match(accepted, /game\.eventId = b\.event_id;/);
   assert.doesNotMatch(post.slice(0, post.indexOf("if (r.status !== 200)")), /mapNote\.textContent = ""|game\.roomId =/);
-  assert.match(src, /panelRows\(\{[^}]*eventId: game\.eventId/);
+  assert.match(accepted, /game\.toldId = b\.told_event_id \?\? 0;/);
+  assert.match(src, /game\.toldId = r\.body\.told_event_id \?\? 0;/);
+  assert.match(src, /panelRows\(\{[^}]*toldId: game\.toldId \}\)/);
 });
 
 test("lobby seats and token", () => {

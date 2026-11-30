@@ -379,6 +379,7 @@ class DMGame:
         self._jobs: dict[str, Job] = {}  # this commit's model work by seat; only touched under the lock
         self._ready: deque[Job] = deque()  # finished jobs, queued after the lock is released
         self._chronicles: dict[str, ViewerChronicle] = {}  # per human seat; never part of the game state
+        self._told: dict[str, int] = {}  # per human seat: see `_tell`
         self.module = module
         self.seed = int(seed)
         self.ai_max_steps = int(ai_max_steps)
@@ -525,6 +526,20 @@ class DMGame:
                 print(f"srd-web: DM narration skipped ({type(exc).__name__})", file=sys.stderr)
         return out
 
+    def _tell(self, viewer: str, *groups: Any) -> int:
+        """The newest event this seat has been told about (#233). It counts only the seat's own
+        hooks, its own map deltas (sent only when its view changed), and events in its own
+        replies whose actor it sees. Never the session counter or the map snapshot's
+        `event_id`: both move for things this seat can't see, such as DM-scope hooks."""
+        ids = [x["event_id"] for group in groups for x in group or [] if isinstance(x.get("event_id"), int)]
+        self._told[viewer] = max([self._told.get(viewer, 0), *ids])
+        return self._told[viewer]
+
+    def _tell_deltas(self, results: list[dict[str, Any]]) -> None:
+        """Every seat's own map changes. A seat that didn't act gets them with its next view."""
+        for v in self._human_ids():
+            self._tell(v, [d for r in results if (d := (r.get("deltas") or {}).get(v))])
+
     def _party_prefabs(self) -> list[dict[str, str]]:
         prefabs = {p["id"]: str(p.get("name") or p["id"]) for p in self.module.get("prefabs") or []}
         return [{"name": str(s["name"] or ""), "prefab": prefabs.get(str(s["prefab_id"]), "")} for s in self._seats()]
@@ -609,6 +624,9 @@ class DMGame:
             self._narrate(self.state, more)
             self._seal_jobs()
             humans = self._human_ids()
+            for v in humans:
+                self._tell(v, hooks_for_viewer(state.get("hooks") or [], v))  # the opening
+            self._tell_deltas(more)
             return {"ok": True, "seats": self._seats(), "viewers": humans, "ai_steps": int(ai.get("steps") or 0)}
 
     def view(self, viewer: Any) -> dict[str, Any]:
@@ -623,6 +641,7 @@ class DMGame:
                 "controls": self._controls(v, pv),
                 "viewers": self._human_ids(),
                 "narration": narration,
+                "told_event_id": self._tell(v, pv.get("hooks")),
                 "narration_rev": rev,  # null unless the narrator is llm; the client polls only for a number
                 **self._director_fields(v),
             }
@@ -693,10 +712,13 @@ class DMGame:
                 deltas.append(copy.deepcopy(d))
             hooks.extend(hooks_for_viewer(r.get("hooks") or [], viewer))
             events.extend(events_for_viewer(r.get("events") or [], seen))
+        self._tell_deltas(results)
+        shown = [e for e in events if e["actor_id"] is not None and e["type"] != "dm_hook"]
         return {
             "ok": True,
             "error": None,
             "event_id": pv.get("event_id"),
+            "told_event_id": self._tell(viewer, hooks, shown),
             "mode": pv.get("mode"),
             "room_id": pv.get("room_id"),
             "deltas": deltas,
