@@ -222,3 +222,13 @@ test("dm-say.js is CSP-safe, is wired into dm.js, and typed moves still work", (
   assert.match(dm, /game\.eventId = b\.event_id/);
   assert.deepEqual(parseMoveCommand("move 15 30"), { ok: true, to: { x: 15, y: 30 } });
 });
+
+test("crisis replies share the event id update, and a pause changes the say context", () => {
+  const src = readFileSync(new URL("../dm/dm.js", import.meta.url), "utf8");
+  const fn = (name) => src.slice(src.indexOf(`function ${name}(`)).split("\n}\n")[0];
+  assert.match(fn("sendDecision"), /post\("\/api\/dm\/decision"/);
+  assert.match(fn("sendIntent"), /post\("\/api\/dm\/intent"/);
+  assert.match(fn("post"), /game\.eventId = b\.event_id/);
+  assert.match(fn("sayContext"), /playPaused\(game\.director\) \? "paused" : game\.mode/);
+  assert.match(fn("renderAll"), /ui\.say\.refresh\(\)/);
+});

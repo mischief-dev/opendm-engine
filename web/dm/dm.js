@@ -16,6 +16,7 @@
  * view's recent hooks on load). This file never writes into that section.
  */
 
+import { createCrisisPanel, playPaused } from "./dm-crisis.js";
 import { LEGEND, createMap } from "./dm-map.js";
 import {
   EXPLORATION_MOVE_FT,
@@ -68,6 +69,7 @@ const game = {
   selectedObject: null,
   lastResult: null,
   openChoice: null,
+  director: null,
   eventId: 0, // the last event this viewer was told about (a step may send no map delta)
 };
 
@@ -216,6 +218,8 @@ function buildTable() {
   const wait = el("button", { class: "btn", type: "button", text: "Wait" });
   const sayHost = el("div", { class: "dm-say" });
   const combatBar = el("div", { class: "dm-combat-bar", hidden: true });
+  const crisisCard = el("section", { class: "card dm-crisis", "aria-label": "Party status and crisis", "aria-live": "polite", hidden: true });
+  const crisis = createCrisisPanel(crisisCard, { onDecide: sendDecision, onIntent: sendIntent });
   const choiceCard = el("section", { class: "card dm-choice", "aria-labelledby": "dm-choice-h", hidden: true });
   const objCard = el("section", { class: "card dm-obj", "aria-labelledby": "dm-obj-h" });
   const result = el("section", { class: "card dm-result", "aria-labelledby": "dm-result-h" });
@@ -241,6 +245,7 @@ function buildTable() {
         }),
       ]),
       el("div", { class: "dm-side" }, [
+        crisisCard,
         choiceCard,
         objCard,
         result,
@@ -262,11 +267,13 @@ function buildTable() {
   });
   wait.addEventListener("click", () => sendIntent({ type: game.mode === "combat" ? "end_turn" : "wait", actor_id: game.viewer }));
   const say = mountSay(sayHost, { getContext: sayContext, api, send: sendIntent });
-  ui = { say, banner, switcher, turn, map, mapNote, cmd, go, wait, combatBar, tokenKey, props, choiceCard, objCard, result, log };
+  ui = { say, banner, switcher, turn, map, mapNote, cmd, go, wait, combatBar, tokenKey, props, crisis, choiceCard, objCard, result, log };
 }
 
 function sayContext() {
-  const { viewer, mode, openChoice, eventId, model, busy } = game;
+  const { viewer, openChoice, eventId, model, busy } = game;
+  // A decision or run outcome may add no event, so pausing has to change the context by itself.
+  const mode = playPaused(game.director) ? "paused" : game.mode;
   return { viewer, mode, openChoice, eventId, objects: model ? model.objects : {}, busy, canSay: viewer !== TABLE && game.active === viewer && mode === "exploration" };
 }
 
@@ -299,6 +306,7 @@ async function loadViewer(viewer) {
   game.mode = v.mode;
   game.eventId = v.event_id;
   game.party = v.party || [];
+  game.director = r.body.director ?? null; // absent on the party view and with the DM stub
   if (!isTable) {
     game.active = v.active_actor_id ?? null;
     game.controls = r.body.controls || {};
@@ -322,12 +330,20 @@ function pushLog(line) {
   if (game.log.length > MAX_LOG) game.log.splice(0, game.log.length - MAX_LOG);
 }
 
-async function sendIntent(intent) {
+function sendIntent(intent) {
+  return post("/api/dm/intent", { intent });
+}
+
+function sendDecision(decisionId, option) {
+  return post("/api/dm/decision", { decision_id: decisionId, option });
+}
+
+async function post(path, fields) {
   if (game.busy || game.viewer === TABLE) return;
   game.busy = true;
   setBusy(true);
   const viewer = game.viewer;
-  const r = await api("POST", "/api/dm/intent", { viewer, intent });
+  const r = await api("POST", path, { viewer, ...fields });
   game.busy = false;
   setBusy(false);
   if (!r) return;
@@ -351,6 +367,7 @@ async function sendIntent(intent) {
   game.active = b.active_actor_id ?? null;
   game.controls = b.controls || {};
   game.openChoice = b.open_choice ?? null;
+  game.director = b.director ?? null;
   const res = lastObjectResult(b.hooks);
   if (res) game.lastResult = { kind: "result", data: res };
   for (const h of b.hooks || []) pushLog(hookLine(h, nameOf));
@@ -378,7 +395,7 @@ function renderAll() {
   ui.banner.textContent = combat ? `Combat! Round ${game.controls.round ?? "?"}. Initiative order is in force.` : game.mode === "ended" ? "The adventure has ended." : "";
   const colors = {};
   game.party.forEach((p, i) => (colors[p.id] = i % 6));
-  const mine = game.viewer !== TABLE && game.active === game.viewer && game.mode !== "ended";
+  const mine = game.viewer !== TABLE && game.active === game.viewer && game.mode !== "ended" && !playPaused(game.director);
   const maxFt = combat ? (game.controls.movement_remaining_ft ?? 30) : EXPLORATION_MOVE_FT;
   ui.map.render(game.model, { selfId: game.viewer === TABLE ? null : game.viewer, canMove: mine, maxFt, colors });
   ui.cmd.disabled = !mine;
@@ -388,6 +405,7 @@ function renderAll() {
   renderTokenKey(colors);
   renderProps();
   renderCombatBar(mine);
+  ui.crisis(game.director, nameOf);
   renderChoice(mine);
   ui.say.refresh();
   renderObjectCard();
@@ -407,7 +425,8 @@ function renderSwitcher() {
 }
 
 function renderTurn() {
-  if (game.mode === "ended") ui.turn.textContent = "Session over.";
+  if (game.mode === "ended" || game.director?.outcome) ui.turn.textContent = "Session over.";
+  else if (game.director?.decision) ui.turn.textContent = "Play is paused for a decision.";
   else if (game.viewer === TABLE) ui.turn.textContent = "Party view: the union of what the party sees. Read-only.";
   else if (game.active === game.viewer) ui.turn.textContent = `Your turn: ${nameOf(game.viewer)}.`;
   else ui.turn.textContent = `Waiting for ${game.active ? nameOf(game.active) : "the table"}.`;
@@ -483,7 +502,7 @@ function renderObjectCard() {
   }
   const inView = tileState(game.model, tileId(o.pos)) === "visible";
   const pill = statePill(o.state);
-  const mine = game.viewer !== TABLE && game.active === game.viewer && game.mode === "exploration";
+  const mine = game.viewer !== TABLE && game.active === game.viewer && game.mode === "exploration" && !playPaused(game.director);
   const actions = el("div", { class: "dm-row" });
   for (const a of o.actions || []) {
     const b = el("button", { class: "btn", type: "button", text: titleWords(a), disabled: !mine || !inView });
