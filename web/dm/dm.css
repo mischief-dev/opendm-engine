@@ -76,6 +76,14 @@
 .band-bloodied circle{stroke:var(--danger);stroke-width:4;stroke-dasharray:5 3}
 .band-down circle{opacity:.45}
 .dm-choice{border-color:var(--primary)}
+
+/* Chronicle and epilogue (#238) */
+.dm-chron-list{list-style:none;margin:0;padding:0;max-height:360px;overflow:auto}
+.dm-chron-row{display:grid;grid-template-columns:max-content minmax(0,1fr) max-content max-content;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.dm-chron-row .dm-narration{margin:0}
+.pill.tone-narrator{background:var(--surface-2)}
+.dm-epilogue{border-color:var(--primary)}
+@media (max-width:860px){.dm-chron-row{grid-template-columns:max-content minmax(0,1fr)}.dm-chron-row .dm-narration{grid-column:1/-1;grid-row:2}}
 .dm-say-out{margin:8px 0}
 #dm-say-text{flex:1;min-width:180px}
 .dm-say [hidden]{display:none}

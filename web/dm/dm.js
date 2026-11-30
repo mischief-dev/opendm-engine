@@ -11,11 +11,13 @@
  * DM swarm seam: the Chronicle panel mounts into
  * `<section id="dm-chronicle" data-owner="dm-swarm">` and subscribes to the
  * `dm:event` CustomEvent on `document`. `detail` is
- * `{ viewer, event_id, mode, events, hooks }`: exactly what this viewer
+ * `{ viewer, event_id, mode, events, hooks, narration }`: exactly what this viewer
  * received for one committed intent (or `{..., events: [], hooks }` from the
- * view's recent hooks on load). This file never writes into that section.
+ * view's recent hooks on load, with the viewer's whole narration so far). The
+ * party view sends viewer "table" with nothing in it. This file never writes into that section.
  */
 
+import { narratedObjectEvents } from "./dm-chronicle.js";
 import { createCrisisPanel, playPaused } from "./dm-crisis.js";
 import { LEGEND, createMap } from "./dm-map.js";
 import {
@@ -68,6 +70,7 @@ const game = {
   log: [],
   selectedObject: null,
   lastResult: null,
+  narrated: new Set(), // object results the Chronicle already tells
   openChoice: null,
   director: null,
   eventId: 0, // the last event this viewer was told about (a step may send no map delta)
@@ -316,12 +319,15 @@ async function loadViewer(viewer) {
     const res = lastObjectResult(recent);
     if (res && !game.lastResult) game.lastResult = { kind: "result", data: res };
     if (!game.log.length) for (const h of recent) pushLog(hookLine(h, nameOf));
-    emit({ viewer, event_id: v.event_id, mode: v.mode, events: [], hooks: recent });
+    emit({ viewer, event_id: v.event_id, mode: v.mode, events: [], hooks: recent, narration: r.body.narration || [] });
+  } else {
+    emit({ viewer, event_id: v.event_id, mode: v.mode, events: [], hooks: [], narration: [] });
   }
   renderAll();
 }
 
 function emit(detail) {
+  for (const id of narratedObjectEvents(detail.narration)) game.narrated.add(id);
   document.dispatchEvent(new CustomEvent("dm:event", { detail }));
 }
 
@@ -371,7 +377,7 @@ async function post(path, fields) {
   const res = lastObjectResult(b.hooks);
   if (res) game.lastResult = { kind: "result", data: res };
   for (const h of b.hooks || []) pushLog(hookLine(h, nameOf));
-  emit({ viewer, event_id: b.event_id, mode: b.mode, events: b.events || [], hooks: b.hooks || [] });
+  emit({ viewer, event_id: b.event_id, mode: b.mode, events: b.events || [], hooks: b.hooks || [], narration: b.narration || [] });
   // Hand the browser to the next human seat it controls, or refresh a stale map.
   if (game.active && game.active !== viewer && game.viewers.includes(game.active)) return loadViewer(game.active);
   if (applied.needsSnapshot) return loadViewer(viewer);
@@ -543,7 +549,9 @@ function renderResult() {
       el("dt", { text: "Mechanics" }),
       el("dd", { text: isRej ? "No roll. State unchanged." : mechanicsLine(d) }),
     ]),
-    el("p", { class: "dm-narration", text: isRej ? d.detail || "" : templateLine(d, nameOf) }),
+    !isRej && game.viewer !== TABLE && game.narrated.has(d.event_id)
+      ? el("p", { class: "muted", text: "Narrated in the Chronicle." })
+      : el("p", { class: "dm-narration", text: isRej ? d.detail || "" : templateLine(d, nameOf) }),
     el("details", {}, [el("summary", { text: isRej ? "Raw ObjectRejection" : "Raw ObjectResult" }), el("pre", { class: "dm-json", text: JSON.stringify(d, null, 2) })]),
   );
   ui.result.replaceChildren(...kids);

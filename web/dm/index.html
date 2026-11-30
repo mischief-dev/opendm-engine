@@ -34,7 +34,7 @@
     <!--
       Mount point for the DM swarm's Chronicle panel (narration, crisis, epilogue).
       This page never writes into it. Subscribe with:
-        document.addEventListener("dm:event", (e) => { const { viewer, event_id, mode, events, hooks } = e.detail; });
+        document.addEventListener("dm:event", (e) => { const { viewer, event_id, mode, events, hooks, narration } = e.detail; });
       `hooks` and `events` are exactly what this viewer received (player-safe).
     -->
     <section id="dm-chronicle" data-owner="dm-swarm" aria-label="Chronicle"></section>
@@ -48,6 +48,7 @@
       </div>
     </div>
   </footer>
+  <script type="module" src="/dm/dm-chronicle.js"></script>
   <script type="module" src="/dm/dm.js"></script>
 </body>
 </html>
