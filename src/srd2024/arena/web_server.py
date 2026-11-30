@@ -2677,6 +2677,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="AI DM one-shot: 'fixture' or a path to a module JSON (srd2024.dm.module/1). Serves the DM lobby and fog-of-war table (#224).",
     )
+    p.add_argument(
+        "--director",
+        action="store_true",
+        default=False,
+        help="With --dm-module: run the DM director (story stages, choices, crisis decisions) instead of the default DM stub (#246).",
+    )
     p.add_argument("--rules", default=None, help="Path to rules.json (overrides SRD2024_RULES and dist/rules.json).")
     p.add_argument("--as", dest="play_as", default=None, help="Seat to play: a combatant ID (e.g. pc-bram), 'party', or 'dm'.")
     p.add_argument(
@@ -2963,6 +2969,9 @@ def main(argv: list[str] | None = None) -> int:
         from srd2024.dm.web import main_dm
 
         return main_dm(args)
+    if args.director:
+        print("Error: --director needs --dm-module.", file=sys.stderr)
+        return 2
     try:
         config = config_from_args(args)
         rules = load_rules_store(args.rules)

@@ -732,14 +732,20 @@ def main_dm(args: argparse.Namespace) -> int:
             raise ValueError("--dm-module is local only; it does not run behind --gateway.")
         module = load_dm_module(args.dm_module)
         rules = load_rules_store(args.rules)
-        game = DMGame(module, engine_factory=lambda: ExplorationEngine(rules), seed=int(args.seed), narrator=getattr(args, "narrator", None) or "offline")
+        game = DMGame(
+            module,
+            engine_factory=lambda: ExplorationEngine(rules),
+            seed=int(args.seed),
+            dm_stub=not getattr(args, "director", False),  # --director (#246); the stub is the default
+            narrator=getattr(args, "narrator", None) or "offline",
+        )
         server = DMServer(game, port=int(args.port))
     except (ValueError, FileNotFoundError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
     print(f"srd-web: AI DM table for {module.get('title')!s} on 127.0.0.1 only. Open this URL (it carries this launch's token):")
     print(server.url, flush=True)
-    print("Press Ctrl-C to stop.", file=sys.stderr, flush=True)
+    print(f"DM layer: {'stub' if game.dm_stub else 'director'}. Press Ctrl-C to stop.", file=sys.stderr, flush=True)
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
