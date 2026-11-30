@@ -58,6 +58,20 @@ JUDGE_SYSTEM = (
     'true. Reply with only the JSON object {"reveals": true} or {"reveals": false}.'
 )
 
+ENDING_SYSTEM = (
+    "You are the narrator of a tabletop fantasy game that has just ended. " + _DATA + "Write its epilogue for one player. "
+    "Keep to `outcome`, `chosen_option`, `party_present`, `secrets_known` and `previous_lines`. `context`, if present, is "
+    "private: it says what happens next. Use it in your own words and never quote it. Invent no event, creature, place, "
+    "injury, death or fate, and say nothing about what could have happened instead. Use no numbers. Write plain text of "
+    'at most 600 characters, with no markup. Reply with only the JSON object {"text": string}.'
+)
+ENDING_JUDGE_SYSTEM = (
+    "You check the epilogue of a tabletop game before one player sees it. " + _DATA + "`candidate` is quoted text to "
+    "check. `allowed` is everything it may tell. Answer true if it states, paraphrases or hints at anything in "
+    "`forbidden`, if it says what another choice would have led to, or if it states an event, injury, death or fate that "
+    'is not in `allowed`. If unsure, answer true. Reply with only the JSON object {"reveals": true} or {"reveals": false}.'
+)
+
 
 def _dict(v: Any) -> dict[str, Any]:
     return v if isinstance(v, dict) else {}
@@ -170,6 +184,7 @@ class SceneTask:
     writer: dict[str, Any]
     judge: dict[str, Any] | None  # the judge's input without `candidate`; None in `public` context
     guard: "Guard"
+    ending: bool = False  # an epilogue: its own prompts, and the rewrite guard's outcome words (#257)
 
 
 def _room(module: dict[str, Any], rid: str) -> dict[str, Any]:
@@ -238,6 +253,37 @@ def judge_payload(view: dict[str, Any], module: dict[str, Any], rid: str, scene:
         "room_story": story if isinstance(story, str) else "",
         "visible": {**scene, "creatures": creatures},
     }
+
+
+def ending_payloads(
+    facts: dict[str, Any], view: dict[str, Any], module: dict[str, Any], *, label: str, prior: Iterable[str], context: str
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """`(writer input, judge input)` for one viewer's epilogue (#257). `facts` are its
+    `resolution` hook's, and `label` is the chosen option's label if this viewer was shown it.
+
+    With context `dm`, the writer also gets the text of the secrets this viewer knows and of
+    the resolution that happened. The judge gets every other secret and resolution as
+    forbidden. With `public`, no module text is sent and there is no judge."""
+    outcome = facts.get("outcome")
+    tokens = _dicts(_dict(view.get("map")).get("tokens"))
+    writer: dict[str, Any] = {
+        "outcome": outcome if outcome in ("victory", "defeat", "retreat", "choice") else "other",
+        "chosen_option": label,
+        "party_present": sorted(n for n in (clean_text(t.get("name"), 60) for t in tokens if t.get("side") == "party") if n),
+        "previous_lines": [clean_text(t, MAX_PRIOR_CHARS) for t in prior][-PRIOR_LINES:],
+    }
+    if context != "dm":
+        return writer, None
+    known = set(_strs(view.get("known_secrets")))
+    secrets, endings = _dicts(module.get("secrets")), _dicts(module.get("resolutions"))
+    here = facts.get("resolution_id")
+    writer["secrets_known"] = _strs([s.get("text") for s in secrets if s.get("id") in known])
+    writer["context"] = {"resolution_text": next(iter(_strs([r.get("text") for r in endings if r.get("id") == here])), "")}
+    forbidden = {
+        "secrets": _strs([s.get("text") for s in secrets if s.get("id") not in known]),
+        "resolutions": _strs([r.get("text") for r in endings if r.get("id") != here]),
+    }
+    return writer, {"forbidden": forbidden, "allowed": writer}
 
 
 # ---------------------------------------------------------------------------
@@ -447,6 +493,8 @@ class Guard:
 
 
 __all__ = [
+    "ENDING_JUDGE_SYSTEM",
+    "ENDING_SYSTEM",
     "Guard",
     "ModuleStrings",
     "REWRITE_MAX",
@@ -454,6 +502,7 @@ __all__ = [
     "SCENE_MAX",
     "SceneTask",
     "TEMPLATE_ONLY",
+    "ending_payloads",
     "judge_clears",
     "judge_payload",
     "parse_json",

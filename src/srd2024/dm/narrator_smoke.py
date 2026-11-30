@@ -2,7 +2,7 @@
 
 Plays the fixture with the director on a 127.0.0.1 server (one human seat played by this script,
 two AI seats), and walks the human seat into every room. It prints each line's source, the
-generated scene lines, latency, fallback and judge counts by reason code, tokens and estimated
+generated scene and ending lines, latency, fallback and judge counts by reason code, tokens and estimated
 USD. It never prints a key, a prompt, a response body, or any other model text.
 
 `--probe` instead makes one tiny call per entry of `THINKING_CANDIDATES` and reports which
@@ -131,7 +131,8 @@ def report(live: LiveNarrator, run: dict[str, Any], module: dict[str, Any], seed
     for w in run["lines"]:
         line = w["line"]
         room = scenes.get(line["request_id"])
-        text = f" scene={room}: {line['text']}" if room and line["source"] == "llm" else f" scene={room}: (template kept)" if room else ""
+        what = f"scene={room}" if room else "ending" if w["beat"] == "resolution" else ""
+        text = f" {what}: {line['text'] if line['source'] == 'llm' else '(template kept)'}" if what else ""
         print(f"line {line['request_id']} beat={w['beat']} source={line['source']} rev={line['rev']}{text}")
     print(f"scenes: generated={len(generated)} template={len(scenes) - len(generated)} not_entered={sorted({r['id'] for r in module['rooms']} - set(scenes.values()))}")
     print(f"latency_ms: p50={_pct(live.latency_ms, 0.5)} p95={_pct(live.latency_ms, 0.95)} calls={len(live.latency_ms)}")
