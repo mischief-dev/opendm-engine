@@ -2865,6 +2865,30 @@ def _resolve_monster_action(
 # ----------------------------------------------------------------------
 
 
+def weapon_target_refusal(
+    actor: dict[str, Any], target: dict[str, Any], weapon: dict[str, Any], terrain: dict[str, Any] | None, target_id: str
+) -> tuple[str, str] | None:
+    """Why `weapon` can't be used on `target` from here, or None. Distance and walls only.
+
+    Returns (code, message). The code is `out_of_range`, `out_of_reach` or `no_line_of_sight`.
+    `step` refuses a weapon attack with this message, and the DM table (#232) uses the code.
+    """
+    dist = distance_ft(actor["position"], target["position"])
+    if str(weapon.get("weapon_range") or "melee").lower() == "ranged":
+        max_r = int(weapon.get("range_long_ft") or weapon.get("range_normal_ft") or 80)
+        if dist > max_r:
+            return "out_of_range", f"Target '{target_id}' out of weapon range ({dist} ft > {max_r} ft)."
+    else:
+        reach_ft = int(weapon.get("reach_ft") or 5)
+        throw_range = weapon.get("throw_range")
+        max_throw = int(throw_range.get("long_ft") or throw_range.get("normal_ft") or 0) if isinstance(throw_range, dict) else 0
+        if dist > reach_ft and dist > max_throw:
+            return "out_of_reach", f"Target '{target_id}' out of reach ({dist} ft > {reach_ft} ft)."
+    if not has_line_of_sight(actor["position"], target["position"], terrain):
+        return "no_line_of_sight", f"No line of sight to '{target_id}': blocked by a wall."
+    return None
+
+
 def compute_legal_actions(state: dict[str, Any], rules: RulesStore) -> dict[str, Any]:
     ssv3 = int(state.get("state_shape_version", 1)) >= 3
     turn_order = state.get("turn_order") or []
@@ -3995,26 +4019,13 @@ def step(
 
         tid = tids[0]
         target = s["combatants"][tid]
+        refusal = weapon_target_refusal(actor, target, weapon, s.get("terrain"), tid)
+        if refusal is not None:
+            return _invalid(copy.deepcopy(state), refusal[1], rules)
         dist = distance_ft(actor["position"], target["position"])
         w_range = str(weapon.get("weapon_range") or "melee").lower()
         reach_ft = int(weapon.get("reach_ft") or 5)
         throw_range = weapon.get("throw_range")
-
-        if w_range == "ranged":
-            max_r = int(weapon.get("range_long_ft") or weapon.get("range_normal_ft") or 80)
-            if dist > max_r:
-                return _invalid(copy.deepcopy(state), f"Target '{tid}' out of weapon range ({dist} ft > {max_r} ft).", rules)
-        else:
-            max_throw = int(throw_range.get("long_ft") or throw_range.get("normal_ft") or 0) if isinstance(throw_range, dict) else 0
-            if dist > reach_ft and dist > max_throw:
-                return _invalid(copy.deepcopy(state), f"Target '{tid}' out of reach ({dist} ft > {reach_ft} ft).", rules)
-
-        if not has_line_of_sight(actor["position"], target["position"], s.get("terrain")):
-            return _invalid(
-                copy.deepcopy(state),
-                f"No line of sight to '{tid}': blocked by a wall.",
-                rules,
-            )
 
         offhand = bool(intent.get("offhand", False))
         use_mastery = bool(intent.get("use_mastery", True))

@@ -23,6 +23,7 @@ import { LEGEND, createMap } from "./dm-map.js";
 import {
   EXPLORATION_MOVE_FT,
   applyDeltas,
+  attackOptions,
   authHeaders,
   choiceModel,
   chooseIntent,
@@ -43,8 +44,8 @@ import {
   tileId,
   tileState,
   titleWords,
-  visibleEnemies,
 } from "./dm-model.js";
+import { createPoll } from "./dm-poll.js";
 import { mountSay } from "./dm-say.js";
 
 const TABLE = "table";
@@ -95,7 +96,7 @@ function note(kind, text) {
   status.replaceChildren(text ? el("p", { class: `notice ${kind}`, role: kind === "err" ? "alert" : "status", text }) : "");
 }
 
-async function api(method, path, body) {
+async function api(method, path, body, { quiet = false } = {}) {
   const headers = authHeaders(token);
   const init = { method, headers, cache: "no-store", credentials: "omit", redirect: "error" };
   if (body !== undefined) {
@@ -108,10 +109,11 @@ async function api(method, path, body) {
     res = await fetch(path, init);
     data = await res.json();
   } catch (err) {
-    note("err", `The local server did not answer. ${err && err.message ? err.message : ""}`);
+    if (!quiet) note("err", `The local server did not answer. ${err && err.message ? err.message : ""}`);
     return null;
   }
   if (res.status === 401 || res.status === 403) {
+    if (quiet) return null;
     if (!token) note("err", "No session token. Open the full URL that bin/srd-web printed (it ends in #token=...).");
     else note("err", `Refused: ${typeof data.error === "string" ? data.error : `HTTP ${res.status}`}`);
     return null;
@@ -324,8 +326,21 @@ async function loadViewer(viewer) {
   } else {
     emit({ viewer, event_id: v.event_id, mode: v.mode, events: [], hooks: [], narration: [] });
   }
+  poll.watch(isTable ? null : viewer, r.body.narration_rev);
   renderAll();
 }
+
+// Model narration (#253). It only passes narration on: no render, so nothing being typed or confirmed is touched.
+const poll = createPoll({
+  fetchView: async (viewer) => {
+    const r = await api("GET", `/api/dm/view?viewer=${encodeURIComponent(viewer)}`, undefined, { quiet: true });
+    return r && r.status === 200 ? r.body : null;
+  },
+  getEventId: () => game.eventId,
+  apply: (viewer, narration) => {
+    if (viewer === game.viewer) emit({ viewer, event_id: game.eventId, mode: game.mode, events: [], hooks: [], narration });
+  },
+});
 
 function emit(detail) {
   for (const id of narratedObjectEvents(detail.narration)) game.narrated.add(id);
@@ -459,10 +474,20 @@ function renderCombatBar(mine) {
   ui.combatBar.hidden = !combat;
   if (!combat) return ui.combatBar.replaceChildren();
   const targets = el("select", { "aria-label": "Target" });
-  for (const t of visibleEnemies(game.model)) targets.append(el("option", { value: t.id, text: `${t.name || t.id}${t.hp_band ? ` (${t.hp_band})` : ""}` }));
   const weapons = el("select", { "aria-label": "Weapon" });
   for (const w of game.controls.weapons || []) weapons.append(el("option", { value: w.slug, text: w.name }));
-  const attack = el("button", { class: "btn primary", type: "button", text: "Attack", disabled: !mine || !targets.options.length });
+  const attack = el("button", { class: "btn primary", type: "button", text: "Attack" });
+  const why = el("span", { class: "muted", "aria-live": "polite" });
+  const offer = (wanted) => {
+    const o = attackOptions(game.model, game.controls.weapons, wanted);
+    if (o.weapon) weapons.value = o.weapon;
+    targets.replaceChildren(...o.targets.map((t) => el("option", { value: t.id, text: `${t.name || t.id}${t.hp_band ? ` (${t.hp_band})` : ""}` })));
+    targets.disabled = !o.targets.length;
+    attack.disabled = !mine || !o.targets.length;
+    why.textContent = o.note;
+  };
+  offer(null);
+  weapons.addEventListener("change", () => offer(weapons.value));
   attack.addEventListener("click", () => {
     const intent = { type: "attack", actor_id: game.viewer, target_id: targets.value };
     if (weapons.value) intent.weapon = weapons.value;
@@ -473,6 +498,7 @@ function renderCombatBar(mine) {
     targets,
     weapons,
     attack,
+    why,
   );
 }
 

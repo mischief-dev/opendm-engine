@@ -21,7 +21,8 @@ Ground rules (docs/dm/CONTRACTS.md has the long form):
 
 After I1, changes to this file go through CTO only. Additive fields are versioned by
 `CONTRACTS_VERSION`. Version 2 is the post-freeze tightening: `ScoutIntent.toward_kind`,
-the interact actor-id gate, and the closed `EngineEvent.type` set.
+the interact actor-id gate, and the closed `EngineEvent.type` set. Version 3 adds the
+`llm` narrator mode and `NarrationLine.rev` (#253).
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ try:  # Python 3.11+ has NotRequired in typing.
 except ImportError:  # pragma: no cover
     from typing_extensions import NotRequired  # type: ignore[assignment]
 
-CONTRACTS_VERSION = 2
+CONTRACTS_VERSION = 3
 
 # ---------------------------------------------------------------------------
 # Grid primitives
@@ -708,9 +709,10 @@ class EventSnapshot(TypedDict):
 # Narration (PROVISIONAL: the DM swarm drafts it by 4 PM ET, CTO fixes it at I1)
 # ---------------------------------------------------------------------------
 
-NarratorMode = Literal["off", "offline", "broker"]
+NarratorMode = Literal["off", "offline", "broker", "llm"]
 """Matches the shipping `--narrator` modes: `offline` is the template narrator, `broker` is
-the LLM (Gemini) through the gateway's model broker. Game state is identical in all three."""
+the LLM (Gemini) through the gateway's model broker, and `llm` is the local AI DM table's own
+model narrator. Game state is identical in all of them."""
 NARRATION_TEXT_MAX = 1200
 
 
@@ -734,6 +736,7 @@ class NarrationLine(TypedDict):
     event_id: int
     text: str  # plain text, <= NARRATION_TEXT_MAX, no markup
     source: NarratorMode
+    rev: int  # 0 for the first text; a client replaces a line's text only with a higher rev
     audience: HookScope
     viewer_ids: list[str]
 

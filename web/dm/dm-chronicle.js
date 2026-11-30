@@ -28,7 +28,8 @@ const OUTCOMES = {
   retreat: { title: "Epilogue: the story is unfinished", label: "Retreated" },
   choice: { title: "Epilogue: the choice is made", label: "Choice made" },
 };
-const SOURCES = { offline: "template", broker: "llm" };
+const SOURCES = { offline: "template", broker: "llm", llm: "llm" };
+const revOf = (entry) => (Number.isInteger(entry.line.rev) ? entry.line.rev : 0);
 const own = (map, key) => (typeof key === "string" && Object.hasOwn(map, key) ? map[key] : undefined);
 
 const labelKey = (choiceId, optionId) => (typeof choiceId === "string" && typeof optionId === "string" ? JSON.stringify([choiceId, optionId]) : null);
@@ -59,7 +60,8 @@ function validEntry(entry, viewer, eventId) {
 /**
  * Fold one `dm:event` detail into the Chronicle and return the new state. Lines
  * are kept per viewer, in event order, once per `request_id`, so a reconnect or
- * a viewer switch (which sends the whole Chronicle again) never repeats one.
+ * a viewer switch (which sends the whole Chronicle again) never repeats one. A
+ * known `request_id` takes the new text only when its `rev` is higher (#253).
  */
 export function applyEvent(state, detail) {
   if (!detail || typeof detail.viewer !== "string" || !Number.isInteger(detail.event_id)) return state;
@@ -78,11 +80,15 @@ export function applyEvent(state, detail) {
       book.resolution = { outcome: p.outcome, key: labelKey(facts.choice_id, facts.option_id) };
     }
   }
-  const seen = new Set(book.lines.map((e) => e.line.request_id));
+  const at = new Map(book.lines.map((e, i) => [e.line.request_id, i]));
   for (const entry of Array.isArray(detail.narration) ? detail.narration : []) {
-    if (!validEntry(entry, viewer, detail.event_id) || seen.has(entry.line.request_id)) continue;
-    seen.add(entry.line.request_id);
-    book.lines.push(entry);
+    if (!validEntry(entry, viewer, detail.event_id)) continue;
+    const i = at.get(entry.line.request_id);
+    if (i === undefined) at.set(entry.line.request_id, book.lines.push(entry) - 1);
+    else if (revOf(entry) > revOf(book.lines[i])) {
+      const { text, source, rev } = entry.line; // the line keeps its place, event and speaker
+      book.lines[i] = { ...book.lines[i], line: { ...book.lines[i].line, text, source, rev } };
+    }
   }
   book.lines.sort((a, b) => a.line.event_id - b.line.event_id); // stable: same-event lines keep their order
   if (book.lines.length > MAX_LINES) book.lines.splice(1, book.lines.length - MAX_LINES);
@@ -95,7 +101,7 @@ export function speakerLabel(speaker) {
   return typeof speaker.name === "string" && speaker.name ? `NPC · ${speaker.name}` : "NPC";
 }
 
-/** Rows for the current viewer: `{ id, speaker, npc, beat, text, source }`. The epilogue has its own panel. */
+/** Rows for the current viewer: `{ id, rev, speaker, npc, beat, text, source }`. The epilogue has its own panel. */
 export function chronicleRows(state) {
   const book = own(state.byViewer, state.viewer);
   if (!book) return [];
@@ -103,6 +109,7 @@ export function chronicleRows(state) {
     .filter((e) => !(book.resolution && e.beat === "resolution"))
     .map((e) => ({
       id: e.line.request_id,
+      rev: revOf(e),
       speaker: speakerLabel(e.speaker),
       npc: Boolean(e.speaker && e.speaker.kind === "npc"),
       beat: own(BEATS, e.beat) || "",
@@ -148,10 +155,11 @@ function node(tag, cls, text) {
 function rowNode(row) {
   const li = node("li", "dm-chron-row");
   const text = node("span", "dm-narration", row.text);
+  const source = node("span", "pill tone-warning", row.source);
   li.append(node("span", `pill ${row.npc ? "tone-npc" : "tone-narrator"}`, row.speaker), text);
   if (row.beat) li.append(node("span", "muted", row.beat));
-  li.append(node("span", "pill tone-warning", row.source));
-  return li;
+  li.append(source);
+  return { rev: row.rev, li, text, source };
 }
 
 function renderEpilogue(host, ep) {
@@ -168,7 +176,7 @@ function renderEpilogue(host, ep) {
 /** Build the panels in `root` and follow `dm:event` on `document`. */
 export function mountChronicle(root) {
   let state = emptyChronicle();
-  let shown = { viewer: null, ids: [] };
+  let shown = { viewer: null, ids: [], nodes: new Map() };
   const epilogue = node("section", "card dm-epilogue");
   epilogue.hidden = true;
   const card = node("section", "card dm-chron");
@@ -187,11 +195,21 @@ export function mountChronicle(root) {
     const ids = rows.map((r) => r.id);
     // Append when only new rows were added, so a screen reader hears just those.
     const extend = shown.viewer === state.viewer && shown.ids.every((id, i) => id === ids[i]);
-    const fresh = (extend ? rows.slice(shown.ids.length) : rows).map(rowNode);
-    if (extend) list.append(...fresh);
-    else list.replaceChildren(...fresh);
+    const nodes = extend ? shown.nodes : new Map();
+    for (const row of extend ? rows.slice(0, shown.ids.length) : []) {
+      const old = nodes.get(row.id);
+      if (row.rev <= old.rev) continue;
+      old.rev = row.rev; // replaced in place, so the list keeps its scroll position
+      old.text.textContent = row.text;
+      old.source.textContent = row.source;
+    }
+    const fresh = extend ? rows.slice(shown.ids.length) : rows;
+    for (const row of fresh) nodes.set(row.id, rowNode(row));
+    const added = fresh.map((row) => nodes.get(row.id).li);
+    if (extend) list.append(...added);
+    else list.replaceChildren(...added);
     if (fresh.length) list.scrollTop = list.scrollHeight; // keep the newest line in view
-    shown = { viewer: state.viewer, ids };
+    shown = { viewer: state.viewer, ids, nodes };
     empty.hidden = rows.length > 0;
     empty.textContent = state.viewer === "table" ? "Pick a seat to read its Chronicle." : "Nothing has been narrated yet.";
     renderEpilogue(epilogue, epilogueModel(state));

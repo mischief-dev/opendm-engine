@@ -7,6 +7,7 @@ import { crisisModel, playPaused } from "../dm/dm-crisis.js";
 import {
   applyDelta,
   applyDeltas,
+  attackOptions,
   choiceModel,
   chooseIntent,
   defaultSeats,
@@ -131,6 +132,22 @@ test("no token stays on a remembered or hidden tile (own token excepted)", () =>
   s.tokens.push({ id: "ghost", pos: { x: 5, y: 5 }, side: "enemy", detail: "full" });
   assert.equal(mapFromSnapshot(s).tokens.ghost, undefined);
   assert.deepEqual(visibleEnemies(m0).map((t) => t.id), ["gob"]);
+});
+
+test("attack controls offer only targets the chosen weapon can be used on", () => {
+  const m = mapFromSnapshot(snapshot());
+  const sword = { slug: "longsword", name: "Longsword", targets: [] };
+  const javelin = { slug: "javelin", name: "Javelin", targets: ["gob", "unseen"] };
+  const ids = (o) => [o.weapon, o.targets.map((t) => t.id)];
+  assert.deepEqual(ids(attackOptions(m, [sword, javelin])), ["javelin", ["gob"]], "starts on a weapon with a target; never offers an unseen one");
+  const chosen = attackOptions(m, [sword, javelin], "longsword");
+  assert.deepEqual(ids(chosen), ["longsword", []], "keeps the player's weapon");
+  assert.match(chosen.note, /Longsword.*Move closer/);
+  assert.equal(attackOptions(m, [javelin]).note, "");
+  assert.deepEqual(ids(attackOptions(m, [{ slug: "club", name: "Club" }])), ["club", ["gob"]], "no list from the server: every visible enemy");
+  assert.deepEqual(ids(attackOptions(m, undefined)), [null, ["gob"]]);
+  assert.deepEqual(ids(attackOptions(m, [sword], "gone")), ["longsword", []]);
+  assert.equal(attackOptions({ ...m, tokens: {} }, [javelin]).note, "No enemy in view.");
 });
 
 test("drag preview uses only known, open tiles and the move budget", () => {
@@ -296,7 +313,7 @@ test("chronicle: event order, no duplicates on reconnect, never ahead of the eve
   // A dropped early line shows once its event has arrived.
   s = applyEvent(again, detail({ event_id: 11, narration: [told(11, "Too early")] }));
   assert.equal(chronicleRows(s).at(-1).text, "Too early");
-  assert.deepEqual({ ...chronicleRows(s)[0] }, { id: "bram:1:0", speaker: "Narrator", npc: false, beat: "Scene opening", text: "Opening", source: "template" });
+  assert.deepEqual({ ...chronicleRows(s)[0] }, { id: "bram:1:0", rev: 0, speaker: "Narrator", npc: false, beat: "Scene opening", text: "Opening", source: "template" });
 });
 
 test("chronicle: each viewer has its own lines, the party view has none, junk is ignored", () => {

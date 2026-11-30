@@ -100,15 +100,44 @@ class IntentError(ValueError):
 
 
 NOT_YOUR_TURN = "It isn't your turn."
+# Fixed, player-safe reasons for a refused attack on a target the attacker can see (#232).
+ATTACK_REFUSALS = {
+    "out_of_reach": "Out of reach: move closer first.",
+    "out_of_range": "Out of range: move closer first.",
+    "no_line_of_sight": "You don't have a clear line to that target.",
+}
 
 
-def _player_combat_error(ctx: "_Ctx", intent: dict[str, Any]) -> str:
-    """A player-safe reason for a refused combat intent: no other creature's id or name."""
+def _player_combat_error(ctx: "_Ctx", intent: dict[str, Any], error: str) -> str:
+    """A player-safe reason for a refused combat intent: no other creature's id or name.
+    `error` is the engine's own (DM-scope) reason; it is only compared, never shown."""
     cs = _cstate(ctx.st) or {}
     order = cs.get("turn_order") or []
     if order and intent.get("actor_id") is not None and intent.get("actor_id") != order[int(cs.get("active_index", 0)) % len(order)]:
         return NOT_YOUR_TURN
+    if intent.get("type") == "attack":
+        # Only for a target this actor sees now, so a guessed id never learns whether it exists.
+        actor, target_id = intent.get("actor_id"), intent.get("target_id")
+        if isinstance(actor, str) and isinstance(target_id, str) and actor in ctx.party_ids:
+            seen = {t["id"] for t in ctx.vis.snapshot(actor)["tokens"] if t.get("side") == "enemy" and t.get("detail") != "marker"}
+            why = weapon_refusal(cs, actor, target_id, intent.get("weapon")) if target_id in seen else None
+            if why and why[1] == error:  # the actual reason, not just another thing that's true
+                return ATTACK_REFUSALS.get(why[0], "The engine refused that combat action.")
     return "The engine refused that combat action."
+
+
+def weapon_refusal(cs: dict[str, Any], actor_id: str, target_id: str, weapon_slug: Any) -> tuple[str, str] | None:
+    """`combat.weapon_target_refusal`, with ("", "") if the weapon can be used on that target, or
+    None if either creature or the weapon isn't there. DM scope: the message names the target,
+    and the caller checks what a player may know."""
+    actor, target = ((cs.get("combatants") or {}).get(c) for c in (actor_id, target_id))
+    if not actor or not target or not target.get("alive") or not isinstance(weapon_slug, str):
+        return None
+    slug = strip_prefix(weapon_slug)
+    weapon = next((w for w in actor.get("weapons") or [] if strip_prefix(w.get("slug", "")) == slug), None)
+    if weapon is None:
+        return None
+    return combat.weapon_target_refusal(actor, target, weapon, cs.get("terrain"), target_id) or ("", "")
 
 
 def _canon(obj: Any) -> str:
@@ -677,7 +706,8 @@ def _apply_combat_step(ctx: _Ctx, intent: dict[str, Any], *, auto: bool = False)
     before = cb["state"]
     res = combat.step(before, intent, ctx.rules)
     if res.get("status") != "ok":
-        raise IntentError(_player_combat_error(ctx, intent), dm_detail=str(res.get("error") or ""))
+        error = str(res.get("error") or "")
+        raise IntentError(_player_combat_error(ctx, intent, error), dm_detail=error)
     cb["state"] = res["state"]
     for cev in res.get("events") or []:
         if cev.get("type") == "encounter_ended":

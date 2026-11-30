@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Run a command with GEMINI_API_KEY in its environment only (#253):
+#   bin/srd-with-gemini-key bin/srd-web --dm-module fixture --director --narrator llm
+#
+# Where the key comes from, in order:
+#   1. GEMINI_API_KEY, if it's already set
+#   2. the host keyring: secret-tool lookup service agent-srd-2024 key gemini-api-key
+#   3. a file outside the repo, owned by you with mode 0600, with a GEMINI_API_KEY=... line:
+#      $SRD_GEMINI_ENV_FILE, or ~/.config/agent-srd-2024/gemini.env. It's read, never executed.
+# The key is never printed, and never an argument to any command.
+set +x
+set -u
+
+if [ "$#" -eq 0 ]; then
+  echo "usage: srd-with-gemini-key COMMAND [ARGS...]" >&2
+  exit 2
+fi
+
+key="${GEMINI_API_KEY:-}"
+if [ -z "$key" ] && command -v secret-tool >/dev/null 2>&1; then
+  key="$(secret-tool lookup service agent-srd-2024 key gemini-api-key 2>/dev/null || true)"
+fi
+file="${SRD_GEMINI_ENV_FILE:-$HOME/.config/agent-srd-2024/gemini.env}"
+if [ -z "$key" ] && { [ -e "$file" ] || [ -L "$file" ]; }; then
+  if [ -L "$file" ] || [ ! -f "$file" ] || [ ! -O "$file" ] || [ "$(stat -c %a -- "$file")" != 600 ]; then
+    echo "Error: the key file must be a regular file that you own, with mode 0600." >&2
+    exit 2
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in GEMINI_API_KEY=*) key="${line#GEMINI_API_KEY=}" ;; esac
+  done < "$file"
+fi
+if [ -z "$key" ]; then
+  echo "Error: no Gemini key found. Set GEMINI_API_KEY, or add the keyring entry (service agent-srd-2024, key gemini-api-key)." >&2
+  exit 2
+fi
+
+export GEMINI_API_KEY="$key"
+unset key line
+exec "$@"

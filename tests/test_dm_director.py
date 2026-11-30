@@ -74,7 +74,8 @@ class StubParityTests(unittest.TestCase):
         with mock.patch.object(d, "settle", side_effect=AssertionError("director ran with the stub on")):
             _, view = live.api("GET", "/api/dm/view?viewer=bram", viewer="bram")
             _, reply = live.intent({"type": "wait", "actor_id": "bram"})
-        self.assertEqual(set(view), {"view", "controls", "viewers", "narration"})
+        self.assertEqual(set(view), {"view", "controls", "viewers", "narration", "narration_rev"})
+        self.assertIsNone(view["narration_rev"])  # a number only with --narrator llm (#253)
         self.assertEqual(
             set(reply),
             {"ok", "error", "event_id", "mode", "room_id", "deltas", "hooks", "events", "narration", "party", "open_choice", "active_actor_id", "controls", "ai_steps", "ai_stopped"},

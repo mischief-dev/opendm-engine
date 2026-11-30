@@ -2727,6 +2727,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional AI DM / Narrator spec: 'offline' or a live LLM spec (anthropic:<model>, openai:<model>, xai:<model>, gemini:<model>, openai-compat:<model>, typesafe:<model>). With --gateway: only 'offline' or 'broker' (model calls through the gateway's broker on the run's pass).",
     )
+    p.add_argument("--narrator-model", default=None, help="With --dm-module --narrator llm: only gemini:gemini-4-neon (the default) (#253).")
+    p.add_argument("--narrator-timeout-s", type=float, default=None, help="With --narrator llm: overall deadline for each background model call (default 20).")
+    p.add_argument("--narrator-budget-usd", type=float, default=None, help="With --narrator llm: spend cap for the session (default 1.00).")
+    p.add_argument("--scene-context", default=None, help="With --narrator llm: dm (default; the room story and hook set the tone, and a judge checks the text) or public (visible facts only).")
     p.add_argument(
         "--dm-style",
         dest="dm_style",
@@ -2964,6 +2968,11 @@ def build_nl_driver(config: TabletopConfig, rules: RulesStore) -> BaseLLMDriver 
 def main(argv: list[str] | None = None) -> int:
     from srd2024.runtime.rules_bridge import load_rules_store
 
+    words = [str(a) for a in (sys.argv[1:] if argv is None else argv)]
+    if any(w.startswith("--dm-m") for w in words) and any(re.match(r"--?[\w-]*key", w, re.IGNORECASE) for w in words):
+        # Before argparse, which would take --api-key as --api-key-env or echo its value (#253).
+        print("Error: AI DM mode takes no API key option. Set $GEMINI_API_KEY in the environment.", file=sys.stderr)
+        return 2
     args = build_parser().parse_args(argv)
     if args.dm_module is not None:  # AI DM mode (#224): its own handler, same security helpers
         from srd2024.dm.web import main_dm
@@ -2971,6 +2980,9 @@ def main(argv: list[str] | None = None) -> int:
         return main_dm(args)
     if args.director:
         print("Error: --director needs --dm-module.", file=sys.stderr)
+        return 2
+    if any(v is not None for v in (args.narrator_model, args.narrator_timeout_s, args.narrator_budget_usd, args.scene_context)):
+        print("Error: --narrator-model, --narrator-timeout-s, --narrator-budget-usd and --scene-context need --dm-module.", file=sys.stderr)
         return 2
     try:
         config = config_from_args(args)

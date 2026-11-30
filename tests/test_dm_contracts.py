@@ -52,7 +52,7 @@ class ContractsTests(unittest.TestCase):
             self.assertIn(r, reasons)
 
     def test_v1_light_level_and_narrator_modes(self) -> None:
-        self.assertEqual(set(typing.get_args(C.NarratorMode)), {"off", "offline", "broker"})
+        self.assertEqual(set(typing.get_args(C.NarratorMode)), {"off", "offline", "broker", "llm"})
         self.assertEqual(set(typing.get_args(C.TileVisibility)), {"hidden", "remembered", "visible"})
 
 
