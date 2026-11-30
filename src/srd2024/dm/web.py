@@ -29,6 +29,9 @@ Endpoints (all need the bearer token; POSTs also need a matching Origin):
 
 There is no DM view over HTTP.
 
+Model narration (#253, `--narrator llm`): template lines go out first, and guarded model text
+replaces them later through `view` (`narration_rev`). See `srd2024.dm.llm_narrator`.
+
 Narration (#238): `view` carries the viewer's whole Chronicle so far and `intent` only its new
 lines, both as `narration: [{speaker, beat, line: NarrationLine}]`. See `srd2024.dm.narration`.
 
@@ -41,10 +44,12 @@ from __future__ import annotations
 
 import argparse
 import copy
+import functools
 import re
 import secrets
 import sys
 import threading
+from collections import deque
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
@@ -55,6 +60,7 @@ from . import director as _director
 from .contracts import TALK_TEXT_MAX
 from .dm_stub import stub_choice_emit
 from .intent_mapper import ASK_AGAIN, SAY_TEXT_MAX, map_text
+from .llm_narrator import Job, LiveChronicle, LiveNarrator, NarratorConfigError, check_config, check_key
 from .module import ModuleError, load_fixture, load_module
 from .narration import NARRATOR_SETTINGS, ViewerChronicle
 
@@ -77,6 +83,7 @@ DM_STATIC_FILES: dict[str, str] = {
     "/dm/dm-map.js": "dm/dm-map.js",
     "/dm/dm-crisis.js": "dm/dm-crisis.js",
     "/dm/dm-chronicle.js": "dm/dm-chronicle.js",
+    "/dm/dm-poll.js": "dm/dm-poll.js",
     "/dm/dm-say.js": "dm/dm-say.js",
     "/dm/dm.css": "dm/dm.css",
     "/styles.css": "styles.css",
@@ -333,6 +340,19 @@ def events_for_viewer(events: list[dict[str, Any]], seen_ids: set[str]) -> list[
 # ---------------------------------------------------------------------------
 
 
+def _then_flush(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Queue this commit's model jobs once `fn` has returned, so after it released the game lock."""
+
+    @functools.wraps(fn)
+    def run(self: "DMGame", *args: Any) -> Any:
+        try:
+            return fn(self, *args)
+        finally:
+            self._flush_jobs()
+
+    return run
+
+
 class DMGame:
     """One module, one session, one browser. Thread-safe: every call holds the lock."""
 
@@ -344,11 +364,17 @@ class DMGame:
         seed: int = 42,
         ai_max_steps: int = AI_MAX_STEPS,
         dm_stub: bool = True,  # DM STUB (default until I2). False runs dm.director instead (#237)
-        narrator: str = "offline",  # "offline" (templates, #238) or "off"
+        narrator: str = "offline",  # "offline" (templates, #238), "off", or "llm" (needs `live`, #253)
+        live: LiveNarrator | None = None,
     ) -> None:
         if narrator not in NARRATOR_SETTINGS:
             raise ValueError(f"the AI DM narrator must be one of: {', '.join(NARRATOR_SETTINGS)}.")
+        if (narrator == "llm") != (live is not None):
+            raise ValueError("the llm narrator needs a LiveNarrator, and no other narrator takes one.")
         self.narrator = narrator
+        self.live = live
+        self._jobs: dict[str, Job] = {}  # this commit's model work by seat; only touched under the lock
+        self._ready: deque[Job] = deque()  # finished jobs, queued after the lock is released
         self._chronicles: dict[str, ViewerChronicle] = {}  # per human seat; never part of the game state
         self.module = module
         self.seed = int(seed)
@@ -478,10 +504,50 @@ class DMGame:
                 pv = copy.deepcopy(self.engine.player_view(state, v))
                 raw = pv.get("hooks") or [] if results is None else [h for r in results for h in r.get("hooks") or []]
                 events = [e for r in results or [] for e in events_for_viewer(r.get("events") or [], self._seen_ids(pv))]
-                out[v] = self._chronicles.setdefault(v, ViewerChronicle(v)).add(pv, hooks_for_viewer(raw, v), events)
+                if v not in self._chronicles:
+                    self._chronicles[v] = ViewerChronicle(v) if self.live is None else LiveChronicle(v)
+                book = self._chronicles[v]
+                out[v] = book.add(pv, hooks_for_viewer(raw, v), events)
+                if self.live is not None and isinstance(book, LiveChronicle):
+                    job = self._jobs.setdefault(v, Job(v, self._replace_lines))
+                    self.live.stage(job, copy.deepcopy(pv), book, out[v], state.get("hooks"), self._party_prefabs())
             except Exception as exc:  # noqa: BLE001 - narration must never fail a game response
                 print(f"srd-web: DM narration skipped ({type(exc).__name__})", file=sys.stderr)
         return out
+
+    def _party_prefabs(self) -> list[dict[str, str]]:
+        prefabs = {p["id"]: str(p.get("name") or p["id"]) for p in self.module.get("prefabs") or []}
+        return [{"name": str(s["name"] or ""), "prefab": prefabs.get(str(s["prefab_id"]), "")} for s in self._seats()]
+
+    def _over(self) -> bool:
+        return self.state is None or self.state.get("mode") == "ended" or bool(self.director and self.director["outcome"])
+
+    def _seal_jobs(self) -> None:
+        """Under the lock, once per commit. Once the run is over, results would be dropped, so nothing is sent."""
+        if not self._over():
+            self._ready.extend(self._jobs.values())
+        self._jobs = {}
+
+    def _flush_jobs(self) -> None:
+        """Never under the lock, never waits and never raises."""
+        while self.live is not None:
+            try:
+                self.live.enqueue(self._ready.popleft())
+            except IndexError:
+                return
+            except Exception as exc:  # noqa: BLE001 - the template lines are already in place
+                print(f"srd-web: DM narration job skipped ({type(exc).__name__})", file=sys.stderr)
+
+    def _replace_lines(self, viewer: str, texts: dict[str, str]) -> int:
+        """Guarded model text for one seat's existing lines. Called by a worker, with no model
+        call in progress under the lock. Touches only that seat's Chronicle."""
+        with self.lock:
+            book = self._chronicles.get(viewer)
+            return book.replace(texts) if isinstance(book, LiveChronicle) and not self._over() else 0
+
+    def close(self) -> None:
+        if self.live is not None:
+            self.live.close()
 
     # -- API ------------------------------------------------------------------
 
@@ -495,6 +561,7 @@ class DMGame:
                 "seats": [s for s in self._seats() if s["seat"] == "human"],
             }
 
+    @_then_flush
     def start(self, body: dict[str, Any]) -> dict[str, Any]:
         if set(body) != {"seats"}:
             raise ApiError(400, "start takes exactly {seats: [{seat_id, prefab_id, seat}]}.")
@@ -530,6 +597,7 @@ class DMGame:
             self.state, more, ai = self._settle(state)
             self._narrate(state)  # the opening, as it was before any AI seat acted
             self._narrate(self.state, more)
+            self._seal_jobs()
             humans = self._human_ids()
             return {"ok": True, "seats": self._seats(), "viewers": humans, "ai_steps": int(ai.get("steps") or 0)}
 
@@ -539,7 +607,15 @@ class DMGame:
             pv = self.engine.player_view(self.state, v)
             told = self._chronicles.get(v)
             narration = copy.deepcopy(told.lines) if told else []
-            return {"view": pv, "controls": self._controls(v, pv), "viewers": self._human_ids(), "narration": narration, **self._director_fields(v)}
+            rev = None if self.live is None else told.rev if isinstance(told, LiveChronicle) else 0
+            return {
+                "view": pv,
+                "controls": self._controls(v, pv),
+                "viewers": self._human_ids(),
+                "narration": narration,
+                "narration_rev": rev,  # null unless the narrator is llm; the client polls only for a number
+                **self._director_fields(v),
+            }
 
     def table(self) -> dict[str, Any]:
         with self.lock:
@@ -548,6 +624,7 @@ class DMGame:
             tv = self.engine.table_view(self.state)
             return {"table": tv, "viewers": self._human_ids()}
 
+    @_then_flush
     def intent(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         if set(body) != {"viewer", "intent"}:
             raise ApiError(400, "intent takes exactly {viewer, intent}.")
@@ -576,6 +653,7 @@ class DMGame:
             self.state, more, ai = self._settle(res["state"])
             return 200, self._reply(viewer, [res, *more], ai)
 
+    @_then_flush
     def decision(self, body: dict[str, Any]) -> dict[str, Any]:
         """One human seat's crisis answer, or give-up. Only `_settle` may then step the engine."""
         if set(body) != {"viewer", "decision_id", "option"}:
@@ -595,6 +673,7 @@ class DMGame:
         """Everything `viewer` may receive for these committed steps. Call it once per commit:
         it also adds the steps to every human seat's Chronicle (#238)."""
         narration = self._narrate(self.state, results).get(viewer, [])  # type: ignore[arg-type]
+        self._seal_jobs()
         pv = self.engine.player_view(self.state, viewer)
         seen = self._seen_ids(pv)
         deltas, hooks, events = [], [], []
@@ -717,6 +796,10 @@ class DMServer(ThreadingHTTPServer):
         self.allowed_hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
         self.allowed_origins = {f"http://{h}" for h in self.allowed_hosts}
 
+    def server_close(self) -> None:
+        self.game.close()  # never waits for a model call
+        super().server_close()
+
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}/#token={self.token}"
@@ -731,14 +814,31 @@ def main_dm(args: argparse.Namespace) -> int:
             raise ValueError(f"srd-web only binds {BIND_HOST}; refusing --host {args.host!r}.")
         if getattr(args, "gateway", False):
             raise ValueError("--dm-module is local only; it does not run behind --gateway.")
+        narrator = getattr(args, "narrator", None) or "offline"
+        options = {
+            "spec": getattr(args, "narrator_model", None),
+            "timeout_s": getattr(args, "narrator_timeout_s", None),
+            "budget_usd": getattr(args, "narrator_budget_usd", None),
+            "scene_context": getattr(args, "scene_context", None),
+        }
+        if getattr(args, "api_base", None) is not None or getattr(args, "api_key_env", None) is not None:
+            raise NarratorConfigError("AI DM mode uses only Google's endpoint and $GEMINI_API_KEY; --api-base, --api-key and --api-key-env are refused.")
+        config: dict[str, Any] = {}
+        if narrator == "llm":
+            config = check_config(**options)
+            check_key()
+        elif any(v is not None for v in options.values()):
+            raise NarratorConfigError("--narrator-model, --narrator-timeout-s, --narrator-budget-usd and --scene-context need --narrator llm.")
         module = load_dm_module(args.dm_module)
         rules = load_rules_store(args.rules)
+        live = LiveNarrator(module, **config) if narrator == "llm" else None
         game = DMGame(
             module,
             engine_factory=lambda: ExplorationEngine(rules),
             seed=int(args.seed),
             dm_stub=not getattr(args, "director", False),  # --director (#246); the stub is the default
-            narrator=getattr(args, "narrator", None) or "offline",
+            narrator=narrator,
+            live=live,
         )
         server = DMServer(game, port=int(args.port))
     except (ValueError, FileNotFoundError, OSError) as exc:

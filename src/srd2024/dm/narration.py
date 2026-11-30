@@ -31,7 +31,7 @@ from typing import Any, Callable
 
 from .contracts import HOOK_TYPES, NARRATION_TEXT_MAX, NarrationLine, NarrationRequest, hook_fact_keys
 
-NARRATOR_SETTINGS = ("off", "offline")
+NARRATOR_SETTINGS = ("off", "offline", "llm")
 MAX_LINES_KEPT = 200  # per viewer; the first line (the opening) is always kept too
 NAME_MAX = 60
 LIST_MAX = 6
@@ -309,6 +309,7 @@ def narrate_request(req: NarrationRequest, names: ViewNames, labels: dict[str, s
         "event_id": req["event_id"],
         "text": clean_text(template(_dict(req.get("facts")), names, labels or {}), limit),
         "source": "offline",
+        "rev": 0,
         "audience": req["audience"],
         "viewer_ids": list(req["viewer_ids"]),
     }
@@ -342,6 +343,7 @@ class ViewerChronicle:
     def __init__(self, viewer: str) -> None:
         self.viewer = viewer
         self.lines: list[dict[str, Any]] = []
+        self.requests: dict[str, NarrationRequest] = {}  # request_id -> request, for the last add's lines
         self._labels: dict[str, str] = {}
         self._status: dict[str, str] = {}
         self._mode: Any = None
@@ -352,6 +354,7 @@ class ViewerChronicle:
         names, known, last = ViewNames(view), _strs(view.get("known_secrets")), view.get("event_id")
         labels, status, mode = dict(self._labels), dict(self._status), self._mode
         new: list[dict[str, Any]] = []
+        requests: dict[str, NarrationRequest] = {}
         told: set[tuple[int, str]] = set()
         good = [h for h in hooks if self._ours(h) and _is_int(last) and 0 < h["event_id"] <= last]
         for index, h in enumerate(sorted(good, key=lambda h: h["event_id"])):
@@ -371,26 +374,32 @@ class ViewerChronicle:
                 status, mode = now, p.get("mode")
                 if not (changed or stopped):
                     continue
-            line = narrate_request(build_request(h, self.viewer, index=index), names, labels)
+            req = build_request(h, self.viewer, index=index)
+            line = narrate_request(req, names, labels)
             if stopped:
                 line["text"] = clean_text(f"The fighting stops. {line['text'] if changed else ''}")
             if not line["text"] or (line["event_id"], line["text"]) in told:
                 continue  # two secrets from one source read as one line
             told.add((line["event_id"], line["text"]))
             new.append(wrap_line(line, hook, names))
+            requests[req["request_id"]] = req
         for ev in events:
-            req = build_combat_request(ev, self.viewer)
-            if req is None or not (_is_int(last) and 0 < req["event_id"] <= last):
+            attack = build_combat_request(ev, self.viewer)
+            if attack is None or not (_is_int(last) and 0 < attack["event_id"] <= last):
                 continue
-            line = narrate_request(req, names)
+            line = narrate_request(attack, names)
             if line["text"]:
                 new.append(wrap_line(line, COMBAT_OUTCOME, names))
+                requests[attack["request_id"]] = attack
         new.sort(key=lambda w: w["line"]["event_id"])  # stable: hooks for an event stay in order
-        self._labels, self._status, self._mode = labels, status, mode
+        self._labels, self._status, self._mode, self.requests = labels, status, mode, requests
+        self._keep(new)
+        return copy.deepcopy(new)
+
+    def _keep(self, new: list[dict[str, Any]]) -> None:
         self.lines.extend(new)
         if len(self.lines) > MAX_LINES_KEPT + 1:
             del self.lines[1:-MAX_LINES_KEPT]
-        return copy.deepcopy(new)
 
     def _ours(self, h: Any) -> bool:
         """Defence in depth behind `hooks_for_viewer`."""
