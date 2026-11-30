@@ -313,7 +313,7 @@ class GuardTests(Base):
         texts = [*ex._module_texts(self.module), self.module["description"]]
         self.assertIn("the lever is up.", texts)
         for t in texts:
-            forms = [t, t.upper(), t.rstrip("."), f"Look: {t}", t.replace(" ", "  "), t.replace("'", "’").replace("-", "‑"), t.replace("e", "e​")]
+            forms = [t, t.upper(), t.rstrip("."), f"Look: {t}", t.replace(" ", "\u00a0 "), t.replace("'", "\u2019").replace("-", "\u2011"), t.replace("e", "e\u200b")]
             forms += [t[:20], t[-20:], t[len(t) // 2 - 10 : len(t) // 2 + 10]] if len(t) >= 24 else []
             forms = [f for f in forms if len(sc.norm(f)) >= 20 or sc.norm(f).rstrip(".") == sc.norm(t).rstrip(".")]
             for form, scene in itertools.product(forms, (False, True)):
@@ -321,6 +321,15 @@ class GuardTests(Base):
                     continue  # wholly inside a public name
                 reply = self.guard.check(form, cap=5000, template="x", scene=scene)
                 self.assertEqual(reply[0], "", (form, scene))
+
+    def test_look_alike_characters_do_not_hide_short_strings_or_names(self) -> None:
+        wide = str.maketrans({chr(c): chr(c + 0xFEE0) for c in range(0x21, 0x7F)})
+        for text, why in (("the lever is up", "guard_leak"), ("Wren", "guard_name"), ("goblin-a", "guard_name"), ("toll-keeper's ledger", "guard_name")):
+            for form in (text.translate(wide), text.upper().translate(wide)):
+                for scene in (False, True):
+                    self.assertEqual(self.why(f"Look: {form}", scene=scene), why, form)
+        for form in ("toll-keeper\u2019s ledger", "toll\u2011keeper's ledger", "goblin\u2013a"):
+            self.assertEqual(self.why(form), "guard_name", form)
 
     def test_names_are_not_masked_in_the_run_check(self) -> None:
         guard = sc.Guard(self.strings, ["Wren", "iron-bound door", "iron-strapped chest"])
@@ -344,7 +353,7 @@ class GuardTests(Base):
         self.assertEqual(self.why("The wrens sing outdoors."), "", "whole words only")
 
     def test_numbers(self) -> None:
-        for text in ("It deals 7.", "Round 2", "²", "½", "Ⅳ", "٣", "①", "x9y"):
+        for text in ("It deals 7.", "Round 2", "\u00b2", "\u00bd", "\u2163", "\u0663", "\u2460", "x9y"):
             for scene in (False, True):
                 self.assertEqual(self.why(text, scene=scene), "guard_number", text)
         self.assertEqual(self.why("It is 12.", template="There are 12."), "")
@@ -357,12 +366,14 @@ class GuardTests(Base):
         self.assertEqual(self.why("a" * 301), "guard_length")
         self.assertEqual(self.why("a" * 600, scene=True), "")
         self.assertEqual(self.why("a" * 601, scene=True), "guard_length")
-        for text in ("", "   ", "\x00​", "<>"):
+        for pad in (" ", "\u200b", "<"):  # short once cleaned, but the raw reply is over the cap
+            self.assertEqual(self.why("Bram waits." + pad * 300), "guard_length", repr(pad))
+        for text in ("", "   ", "\x00\u200b", "<>"):
             self.assertEqual(self.why(text), "guard_length", repr(text))
         for text in (None, 5, [], {}, b"x", True):
             self.assertEqual(self.why(text), "guard_type", repr(text))
         self.assertEqual(self.why(f"Psst: {FAKE_KEY}", secrets=[FAKE_KEY]), "guard_secret")
-        self.assertEqual(self.why(f"Psst: {FAKE_KEY[:9]}​{FAKE_KEY[9:]}", secrets=[FAKE_KEY]), "guard_secret")
+        self.assertEqual(self.why(f"Psst: {FAKE_KEY[:9]}\u200b{FAKE_KEY[9:]}", secrets=[FAKE_KEY]), "guard_secret")
         for text in ("Bram falls dead.", "The foe is bloodied.", "Talia is wounded!", "He takes damage.", "It is slain.", "A critical blow.", "Her HP drops.", "Talia collapses."):
             self.assertEqual(self.why(text), "guard_outcome", text)
         self.assertEqual(self.why("It takes damage, loudly.", template="It takes damage."), "")
@@ -393,7 +404,7 @@ class GuardTests(Base):
 
     def test_fuzz_never_raises_or_goes_over_the_cap(self) -> None:
         rnd = random.Random(253)
-        alphabet = ["a", " ", "\n", "\x00", "‮", "​", "\ud800", "<", ">", "&", "²", "9", "\U0001f600", "é", "{", "}", '"', "\\", "Wren", "the lever is up."]
+        alphabet = ["a", " ", "\n", "\x00", "\u202e", "\u200b", "\ud800", "<", ">", "&", "\u00b2", "9", "\U0001f600", "e\u0301", "{", "}", '"', "\\", "Wren", "the lever is up."]
         for _ in range(1500):
             text: Any = "".join(rnd.choice(alphabet) for _ in range(rnd.choice([0, 1, 5, 40, 320, 900])))
             if rnd.random() < 0.1:
@@ -402,7 +413,7 @@ class GuardTests(Base):
                 clean, why = self.guard.check(text, cap=cap, template="A 9.", scene=scene, secrets=[FAKE_KEY])
                 self.assertEqual(bool(clean), not why)
                 self.assertLessEqual(len(clean), cap)
-                self.assertNotRegex(clean, r"[<>\x00-\x1f​‮]")
+                self.assertNotRegex(clean, r"[<>\x00-\x1f\u200b\u202e]")
             for parse in (sc.parse_json, sc.parse_scene, sc.judge_clears, lambda t: sc.parse_rewrites(t, ["a"])):
                 parse(text)
 
@@ -720,7 +731,9 @@ class GameTests(Base):
             status, body = live.api("POST", "/api/dm/decision", td.decide_body(who, "crisis-1", "continue"), viewer=who)
             self.assertEqual(status, 200, body)
         self.assertGreater(len(unlocked), before)
+        self.assertFalse(game.live._closed)
         live.close()
+        self.assertTrue(game.live._closed, "closing the server stops the narrator")
         self.assertLess(time.monotonic() - start, 10, "nothing waited for the model")
         self.assertTrue(all(unlocked))
         self.assertTrue(fake.calls)
@@ -800,6 +813,17 @@ class GameTests(Base):
         self.settle(game)
         calls = len(fake.calls)
         game.decision(td.decide_body("bram"))
+        self.settle(game)
+        self.assertEqual((len(fake.calls), len(game._ready), game._jobs), (calls, 0, {}))
+        # The same for an ending with lines of its own: the choice that resolves the story.
+        game = self.game(fake)
+        self.settle(game)
+        place(game, "bram", 10, 10)
+        game.state = ex.emit_dm_hook(game.state, ex.choice_prompt_emit(game.module, "wren-fate"))["state"]
+        calls = len(fake.calls)
+        status, body = game.intent({"viewer": "bram", "intent": {"type": "choose", "actor_id": "bram", "choice_id": "wren-fate", "option_id": "free"}})
+        self.assertEqual((status, body["mode"]), (200, "ended"))
+        self.assertIn("resolution", [w["beat"] for w in body["narration"]])
         self.settle(game)
         self.assertEqual((len(fake.calls), len(game._ready), game._jobs), (calls, 0, {}))
 

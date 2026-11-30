@@ -294,7 +294,7 @@ def judge_clears(text: Any) -> bool:
 # Guards
 # ---------------------------------------------------------------------------
 
-_FOLD = str.maketrans({"‘": "'", "’": "'", "ʼ": "'", "“": '"', "”": '"', "‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-", "…": "."})
+_FOLD = str.maketrans({"\u2018": "'", "\u2019": "'", "\u02bc": "'", "\u201c": '"', "\u201d": '"', "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2026": "."})
 _EDGE = " .,;:!?'\"-()"
 # Best effort, for rewrites: an outcome the template doesn't state. TEMPLATE_ONLY is the real guard.
 _OUTCOME_RE = re.compile(
