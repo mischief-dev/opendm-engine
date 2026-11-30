@@ -1,7 +1,8 @@
 """Deterministic template narrator for the AI DM table (DM Voice, #238). No LLM, no broker.
 
 It works for one viewer, from what that viewer's client already receives: its `PlayerView`,
-and hooks already filtered by `web.hooks_for_viewer`. It never sees the module, the session
+and hooks and events already filtered by `web.hooks_for_viewer` and
+`web.events_for_viewer`. It never sees the module, the session
 state or `dm_view`, so it can't repeat DM text (story, secret, hook or resolution text).
 
 - Creature and object names come only from that view's party, tokens and objects. Anything
@@ -10,6 +11,9 @@ state or `dm_view`, so it can't repeat DM text (story, secret, hook or resolutio
   are player-facing module text (the one exception in docs/dm/CONTRACTS.md).
 - `NarrationRequest.facts` is the hook payload, cut to `hook_fact_keys(hook)` (minus
   `result_dm`). Nothing is added to it.
+- A `combat_outcome` request (#249; narration-only, never a hook) comes from one filtered
+  attack event, and takes only `COMBAT_FACTS` from it: never damage, HP, AC or a roll total.
+  It says whether the attack hit, and never how hurt anyone is. That event has no `hp_band`.
 - Every string is untrusted: control and format characters and angle brackets are dropped,
   and a line is at most `max_chars` (and `NARRATION_TEXT_MAX`) long.
 - No clock and no RNG: the same input always gives the same text.
@@ -31,6 +35,9 @@ NARRATOR_SETTINGS = ("off", "offline")
 MAX_LINES_KEPT = 200  # per viewer; the first line (the opening) is always kept too
 NAME_MAX = 60
 LIST_MAX = 6
+COMBAT_OUTCOME = "combat_outcome"  # a `NarrationRequest.hook` value only; not in HOOK_TYPES
+COMBAT_EVENTS = ("attack_roll", "spell_attack_roll")
+COMBAT_FACTS = ("actor_id", "crit", "hit", "target_id", "type")
 _WORD_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _STAGE_TEXT = {
     "setup": "The story begins.",
@@ -146,6 +153,38 @@ def build_request(hook: dict[str, Any], viewer: str, *, index: int = 0, max_char
         "style": "dm_voice",
         "max_chars": max_chars,
     }
+
+
+def build_combat_request(event: Any, viewer: str, *, max_chars: int = NARRATION_TEXT_MAX) -> NarrationRequest | None:
+    """One viewer's request for one attack from `events_for_viewer`, or None for anything else."""
+    ev = _dict(event)
+    data = _dict(ev.get("data"))
+    if ev.get("mode") != "combat" or ev.get("type") not in COMBAT_EVENTS or not _is_int(ev.get("event_id")) or not isinstance(data.get("hit"), bool):
+        return None
+    found = {**{k: data.get(k) for k in ("crit", "hit", "target_id")}, "actor_id": ev.get("actor_id"), "type": ev["type"]}
+    return {
+        "request_id": f"{viewer}:{ev['event_id']}:{COMBAT_OUTCOME}",
+        "event_id": ev["event_id"],
+        "hook": COMBAT_OUTCOME,
+        "audience": "viewer",
+        "viewer_ids": [viewer],
+        "facts": {k: found[k] for k in COMBAT_FACTS if isinstance(found[k], (str, bool))},
+        "style": "dm_voice",
+        "max_chars": max_chars,
+    }
+
+
+def _combat_outcome(f: dict[str, Any], n: ViewNames, labels: dict[str, str]) -> str:
+    actor, target = n.who(f.get("actor_id"), ""), n.who(f.get("target_id"), "")
+    hit = f.get("hit") is True
+    crit = hit and f.get("crit") is True
+    if actor and target:
+        return f"{actor} {'lands a critical hit on' if crit else 'hits' if hit else 'misses'} {target}."
+    if actor:
+        return f"{actor} {'lands a critical hit' if crit else 'lands a hit' if hit else 'misses'}."
+    if target:
+        return f"{'A critical hit lands on' if crit else 'An attack hits' if hit else 'An attack misses'} {target}."
+    return ""  # neither is named in this viewer's view: say nothing
 
 
 def _scene_enter(f: dict[str, Any], n: ViewNames, labels: dict[str, str]) -> str:
@@ -264,10 +303,11 @@ def narrate_request(req: NarrationRequest, names: ViewNames, labels: dict[str, s
     """The template line for one request. `labels` are option labels this viewer was shown."""
     cap = req.get("max_chars")
     limit = min(cap, NARRATION_TEXT_MAX) if _is_int(cap) else NARRATION_TEXT_MAX
+    template = _combat_outcome if req["hook"] == COMBAT_OUTCOME else TEMPLATES[req["hook"]]
     return {
         "request_id": req["request_id"],
         "event_id": req["event_id"],
-        "text": clean_text(TEMPLATES[req["hook"]](_dict(req.get("facts")), names, labels or {}), limit),
+        "text": clean_text(template(_dict(req.get("facts")), names, labels or {}), limit),
         "source": "offline",
         "audience": req["audience"],
         "viewer_ids": list(req["viewer_ids"]),
@@ -306,8 +346,8 @@ class ViewerChronicle:
         self._status: dict[str, str] = {}
         self._mode: Any = None
 
-    def add(self, view: dict[str, Any], hooks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Narrate newly received hooks. Returns the new wrapped lines, in event order. If
+    def add(self, view: dict[str, Any], hooks: list[dict[str, Any]], events: list[dict[str, Any]] = ()) -> list[dict[str, Any]]:  # type: ignore[assignment]
+        """Narrate newly received hooks and (from `events_for_viewer`) attacks. Returns the new wrapped lines, in event order. If
         anything raises, nothing from this call is kept."""
         names, known, last = ViewNames(view), _strs(view.get("known_secrets")), view.get("event_id")
         labels, status, mode = dict(self._labels), dict(self._status), self._mode
@@ -338,6 +378,14 @@ class ViewerChronicle:
                 continue  # two secrets from one source read as one line
             told.add((line["event_id"], line["text"]))
             new.append(wrap_line(line, hook, names))
+        for ev in events:
+            req = build_combat_request(ev, self.viewer)
+            if req is None or not (_is_int(last) and 0 < req["event_id"] <= last):
+                continue
+            line = narrate_request(req, names)
+            if line["text"]:
+                new.append(wrap_line(line, COMBAT_OUTCOME, names))
+        new.sort(key=lambda w: w["line"]["event_id"])  # stable: hooks for an event stay in order
         self._labels, self._status, self._mode = labels, status, mode
         self.lines.extend(new)
         if len(self.lines) > MAX_LINES_KEPT + 1:
@@ -352,11 +400,15 @@ class ViewerChronicle:
 
 
 __all__ = [
+    "COMBAT_EVENTS",
+    "COMBAT_FACTS",
+    "COMBAT_OUTCOME",
     "MAX_LINES_KEPT",
     "NARRATOR_SETTINGS",
     "TEMPLATES",
     "ViewNames",
     "ViewerChronicle",
+    "build_combat_request",
     "build_request",
     "clean_text",
     "narrate_request",

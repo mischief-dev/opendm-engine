@@ -470,14 +470,15 @@ class DMGame:
 
     def _narrate(self, state: dict[str, Any], results: list[dict[str, Any]] | None = None) -> dict[str, list[dict[str, Any]]]:
         """Template narration (#238), called only after a commit. Each human seat's lines come
-        from that seat's own view and filtered hooks (`results`, or the view's hooks at the
+        from that seat's own view and filtered hooks and events (`results`, or the view's hooks at the
         start). Never raises and never changes `state`: a failure means no new lines."""
         out: dict[str, list[dict[str, Any]]] = {}
         for v in self._human_ids() if self.narrator != "off" else []:
             try:
                 pv = copy.deepcopy(self.engine.player_view(state, v))
                 raw = pv.get("hooks") or [] if results is None else [h for r in results for h in r.get("hooks") or []]
-                out[v] = self._chronicles.setdefault(v, ViewerChronicle(v)).add(pv, hooks_for_viewer(raw, v))
+                events = [e for r in results or [] for e in events_for_viewer(r.get("events") or [], self._seen_ids(pv))]
+                out[v] = self._chronicles.setdefault(v, ViewerChronicle(v)).add(pv, hooks_for_viewer(raw, v), events)
             except Exception as exc:  # noqa: BLE001 - narration must never fail a game response
                 print(f"srd-web: DM narration skipped ({type(exc).__name__})", file=sys.stderr)
         return out

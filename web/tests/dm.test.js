@@ -292,6 +292,11 @@ test("chronicle: each viewer has its own lines, the party view has none, junk is
   }
 });
 
+test("chronicle: attack lines get their own label", () => {
+  const s = applyEvent(emptyChronicle(), detail({ narration: [told(6, "Bram hits Goblin.", { beat: "combat_outcome" })] }));
+  assert.deepEqual(chronicleRows(s).map((r) => [r.beat, r.text]), [["Combat", "Bram hits Goblin."]]);
+});
+
 test("chronicle: speaker labels and narrated object results", () => {
   assert.equal(speakerLabel({ kind: "narrator" }), "Narrator");
   assert.equal(speakerLabel(undefined), "Narrator");

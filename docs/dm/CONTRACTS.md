@@ -82,7 +82,7 @@ v1 resolves `door` (open, close, pick, force, bash with HP), `lever` (check with
 
 `NarratorMode` is `off`, `offline` (the template narrator) or `broker` (an LLM through the gateway's model broker). These match the shipping `--narrator` modes.
 
-`NarrationRequest {request_id, event_id, hook, audience, viewer_ids, facts, style?, max_chars}` goes to the narrator, which sends back `NarrationLine {request_id, event_id, text, source, audience, viewer_ids}`. `source` is a `NarratorMode`. The template narrator (`offline`) is the default, and Gemini runs only through the existing gateway routing (`broker`).
+`NarrationRequest {request_id, event_id, hook, audience, viewer_ids, facts, style?, max_chars}` goes to the narrator, which sends back `NarrationLine {request_id, event_id, text, source, audience, viewer_ids}`. `hook` is one of `HOOK_TYPES`, or the narration-only value `combat_outcome`, which is never an engine hook and can't be emitted. Its `facts` (`type`, `actor_id`, `target_id`, `hit`, `crit`) come from a single `events_for_viewer` attack record, with no damage, HP, AC or roll total. `source` is a `NarratorMode`. The template narrator (`offline`) is the default, and Gemini runs only through the existing gateway routing (`broker`).
 
 ## 8. Module format v1
 
