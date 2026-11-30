@@ -44,6 +44,7 @@ import {
   titleWords,
   visibleEnemies,
 } from "./dm-model.js";
+import { createPoll } from "./dm-poll.js";
 import { mountSay } from "./dm-say.js";
 
 const TABLE = "table";
@@ -94,7 +95,7 @@ function note(kind, text) {
   status.replaceChildren(text ? el("p", { class: `notice ${kind}`, role: kind === "err" ? "alert" : "status", text }) : "");
 }
 
-async function api(method, path, body) {
+async function api(method, path, body, { quiet = false } = {}) {
   const headers = authHeaders(token);
   const init = { method, headers, cache: "no-store", credentials: "omit", redirect: "error" };
   if (body !== undefined) {
@@ -107,10 +108,11 @@ async function api(method, path, body) {
     res = await fetch(path, init);
     data = await res.json();
   } catch (err) {
-    note("err", `The local server did not answer. ${err && err.message ? err.message : ""}`);
+    if (!quiet) note("err", `The local server did not answer. ${err && err.message ? err.message : ""}`);
     return null;
   }
   if (res.status === 401 || res.status === 403) {
+    if (quiet) return null;
     if (!token) note("err", "No session token. Open the full URL that bin/srd-web printed (it ends in #token=...).");
     else note("err", `Refused: ${typeof data.error === "string" ? data.error : `HTTP ${res.status}`}`);
     return null;
@@ -323,8 +325,21 @@ async function loadViewer(viewer) {
   } else {
     emit({ viewer, event_id: v.event_id, mode: v.mode, events: [], hooks: [], narration: [] });
   }
+  poll.watch(isTable ? null : viewer, r.body.narration_rev);
   renderAll();
 }
+
+// Model narration (#253). It only passes narration on: no render, so nothing being typed or confirmed is touched.
+const poll = createPoll({
+  fetchView: async (viewer) => {
+    const r = await api("GET", `/api/dm/view?viewer=${encodeURIComponent(viewer)}`, undefined, { quiet: true });
+    return r && r.status === 200 ? r.body : null;
+  },
+  getEventId: () => game.eventId,
+  apply: (viewer, narration) => {
+    if (viewer === game.viewer) emit({ viewer, event_id: game.eventId, mode: game.mode, events: [], hooks: [], narration });
+  },
+});
 
 function emit(detail) {
   for (const id of narratedObjectEvents(detail.narration)) game.narrated.add(id);
