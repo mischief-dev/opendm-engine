@@ -248,6 +248,24 @@ export function visibleEnemies(model) {
   return Object.values(model.tokens).filter((t) => t.side === "enemy" && tileState(model, tileId(t.pos)) === "visible");
 }
 
+/**
+ * What the Attack controls offer: the weapon to select, the visible enemies it
+ * can be used on from here, and a note when there are none. The server works
+ * out each weapon's `targets`; without them every visible enemy is offered. The
+ * wanted weapon is kept if the viewer has it, else the first with a target.
+ */
+export function attackOptions(model, weapons, wanted = null) {
+  const list = weapons || [];
+  const enemies = visibleEnemies(model);
+  const inReach = (w) => (w && Array.isArray(w.targets) ? enemies.filter((t) => w.targets.includes(t.id)) : enemies);
+  const weapon = list.find((w) => w.slug === wanted) || list.find((w) => inReach(w).length) || list[0] || null;
+  const targets = inReach(weapon);
+  let note = "";
+  if (!enemies.length) note = "No enemy in view.";
+  else if (!targets.length) note = `No target in reach or range with ${weapon.name}. Move closer or try another weapon.`;
+  return { weapon: weapon ? weapon.slug : null, targets, note };
+}
+
 /** Objects on the clicked tile that the viewer knows of. */
 export function objectsAt(model, id) {
   return Object.values(model.objects).filter((o) => tileId(o.pos) === id);

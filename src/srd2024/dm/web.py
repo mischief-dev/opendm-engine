@@ -178,6 +178,9 @@ class ExplorationEngine:
     def emit_dm_hook(self, state: dict[str, Any], emit: dict[str, Any]) -> dict[str, Any]:
         return self._x.emit_dm_hook(state, emit)
 
+    def can_attack(self, cs: dict[str, Any], actor_id: str, target_id: str, weapon: str) -> bool:
+        return self._x.weapon_refusal(cs, actor_id, target_id, weapon) == ("", "")
+
     def choice_prompt_emit(self, module: dict[str, Any], choice_id: str) -> dict[str, Any]:
         return self._x.choice_prompt_emit(module, choice_id)
 
@@ -400,7 +403,8 @@ class DMGame:
 
     def _controls(self, viewer: str, pv: dict[str, Any]) -> dict[str, Any]:
         """The viewer's own options. Combat: its weapons and movement, read from its own
-        combatant only."""
+        combatant. Each weapon lists the enemies it can be used on from here (`targets`),
+        chosen only from the enemy tokens in this viewer's own view (#232)."""
         mode = pv.get("mode")
         out: dict[str, Any] = {"your_turn": self._active(pv) == viewer, "mode": mode}
         if mode == "combat":
@@ -408,8 +412,14 @@ class DMGame:
             me = (cs.get("combatants") or {}).get(viewer) or {}
             out["round"] = cs.get("round") if isinstance(cs.get("round"), int) else None
             out["movement_remaining_ft"] = me.get("movement_remaining_ft") if isinstance(me.get("movement_remaining_ft"), int) else None
+            foes = [t["id"] for t in (pv.get("map") or {}).get("tokens") or [] if t.get("side") == "enemy" and t.get("detail") != "marker"]
+            check = getattr(self.engine, "can_attack", None)  # test stand-ins may not have it
             out["weapons"] = [
-                {"slug": str(w.get("slug"))[:MAX_ID_CHARS], "name": str(w.get("name") or w.get("slug"))[:80]}
+                {
+                    "slug": str(w.get("slug"))[:MAX_ID_CHARS],
+                    "name": str(w.get("name") or w.get("slug"))[:80],
+                    **({"targets": [f for f in foes if check(cs, viewer, f, str(w.get("slug")))]} if check else {}),
+                }
                 for w in me.get("weapons") or []
                 if isinstance(w, dict) and w.get("slug")
             ]
