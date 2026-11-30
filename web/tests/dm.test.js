@@ -13,6 +13,7 @@ import {
   hookLine,
   mapFromSnapshot,
   mechanicsLine,
+  panelRows,
   parseMoveCommand,
   previewPath,
   readToken,
@@ -200,6 +201,29 @@ test("open choice: prompt, options, who may answer", () => {
   assert.equal(choiceModel({ ...oc, for_actor_ids: [] }, "talia").canAnswer, true);
   assert.equal(choiceModel(null, "bram"), null);
   assert.deepEqual(chooseIntent("bram", "wren-fate", "free"), { type: "choose", actor_id: "bram", choice_id: "wren-fate", option_id: "free" });
+});
+
+test("viewer panel shows the latest room and event, not the map's last change", () => {
+  const model = { ...mapFromSnapshot(snapshot()), eventId: 90 };
+  const rows = (over) => Object.fromEntries(panelRows({ isTable: false, name: "Bram", roomId: "guardroom", model, eventId: 92, ...over }));
+  assert.equal(rows().Event, "#92");
+  assert.equal(rows().Viewer, "Bram (Guardroom)");
+  assert.equal(rows().Tiles, "4 visible, 2 remembered");
+  assert.equal(rows({ roomId: null }).Viewer, "Bram", "left the module");
+  assert.match(rows({ roomId: null })["Room status"], /Unexplored/);
+  assert.equal(rows({ isTable: true, name: "" }).Viewer, "Table / stream - party union");
+  assert.match(rows({ isTable: true })["Room status"], /Unexplored/);
+});
+
+test("an accepted reply clears the old message and updates the room; a refused one does neither", () => {
+  const src = readFileSync(new URL("../dm/dm.js", import.meta.url), "utf8");
+  const post = src.slice(src.indexOf("async function post(")).split("\n}\n")[0];
+  const accepted = post.slice(post.indexOf("if (r.status !== 200)"));
+  assert.match(accepted, /ui\.mapNote\.textContent = "";/);
+  assert.match(accepted, /game\.roomId = b\.room_id \?\? null;/);
+  assert.match(accepted, /game\.eventId = b\.event_id;/);
+  assert.doesNotMatch(post.slice(0, post.indexOf("if (r.status !== 200)")), /mapNote\.textContent = ""|game\.roomId =/);
+  assert.match(src, /panelRows\(\{[^}]*eventId: game\.eventId/);
 });
 
 test("lobby seats and token", () => {

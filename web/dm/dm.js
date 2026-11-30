@@ -33,6 +33,7 @@ import {
   mechanicsLine,
   moveIntent,
   objectIntent,
+  panelRows,
   parseMoveCommand,
   readToken,
   rejectionLine,
@@ -365,9 +366,11 @@ async function post(path, fields) {
     ui.mapNote.textContent = b.error || `HTTP ${r.status}`;
     return;
   }
+  ui.mapNote.textContent = ""; // accepted, so an earlier refusal or typo no longer applies
   const applied = applyDeltas(game.model, b.deltas || []);
   game.model = applied.model;
   game.mode = b.mode;
+  game.roomId = b.room_id ?? null;
   game.eventId = b.event_id;
   game.party = b.party || game.party;
   game.active = b.active_actor_id ?? null;
@@ -446,16 +449,8 @@ function renderTokenKey(colors) {
 }
 
 function renderProps() {
-  const m = game.model;
-  const counts = { visible: 0, remembered: 0 };
-  for (const st of Object.values(m.vis)) counts[st] += 1;
-  const rows = [
-    ["Viewer", game.viewer === TABLE ? "Table / stream - party union" : `${nameOf(game.viewer)}${game.roomId ? ` (${titleWords(game.roomId)})` : ""}`],
-    ["Tiles", `${counts.visible} visible, ${counts.remembered} remembered`],
-    ["Room status", game.viewer !== TABLE && game.roomId ? "Entered, revealed in line of sight" : "Unexplored rooms stay black"],
-    ["Shared memory", "On (module default)"],
-    ["Event", `#${m.eventId}`],
-  ];
+  const isTable = game.viewer === TABLE;
+  const rows = panelRows({ isTable, name: isTable ? "" : nameOf(game.viewer), roomId: game.roomId, model: game.model, eventId: game.eventId });
   ui.props.replaceChildren(...rows.flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]));
 }
 

@@ -392,3 +392,20 @@ export function tokenLetter(name, id) {
   const s = String(name || id || "?").trim();
   return (s[0] || "?").toUpperCase();
 }
+
+/**
+ * The Viewer panel's `[label, value]` rows. `eventId` is the last event this
+ * viewer was told about, which can be newer than the map's last change.
+ */
+export function panelRows({ isTable, name, roomId, model, eventId }) {
+  const counts = { visible: 0, remembered: 0 };
+  for (const st of Object.values(model.vis)) counts[st] += 1;
+  const room = !isTable && roomId ? roomId : null;
+  return [
+    ["Viewer", isTable ? "Table / stream - party union" : `${name}${room ? ` (${titleWords(room)})` : ""}`],
+    ["Tiles", `${counts.visible} visible, ${counts.remembered} remembered`],
+    ["Room status", room ? "Entered, revealed in line of sight" : "Unexplored rooms stay black"],
+    ["Shared memory", "On (module default)"],
+    ["Event", `#${eventId}`],
+  ];
+}

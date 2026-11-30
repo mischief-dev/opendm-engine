@@ -609,6 +609,7 @@ class DMGame:
             "error": None,
             "event_id": pv.get("event_id"),
             "mode": pv.get("mode"),
+            "room_id": pv.get("room_id"),
             "deltas": deltas,
             "hooks": hooks,
             "events": events,

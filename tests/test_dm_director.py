@@ -77,7 +77,7 @@ class StubParityTests(unittest.TestCase):
         self.assertEqual(set(view), {"view", "controls", "viewers", "narration"})
         self.assertEqual(
             set(reply),
-            {"ok", "error", "event_id", "mode", "deltas", "hooks", "events", "narration", "party", "open_choice", "active_actor_id", "controls", "ai_steps", "ai_stopped"},
+            {"ok", "error", "event_id", "mode", "room_id", "deltas", "hooks", "events", "narration", "party", "open_choice", "active_actor_id", "controls", "ai_steps", "ai_stopped"},
         )
         for method in ("GET", "POST"):
             self.assertEqual(live.api(method, "/api/dm/decision", decide_body())[0], 404)
@@ -89,6 +89,37 @@ class StubParityTests(unittest.TestCase):
         out, results, _ = game._settle(st)
         self.assertEqual(out["open_choice"], "wren-fate")
         self.assertEqual([h["hook"] for r in results for h in r["hooks"]][0], "choice_prompt")
+
+
+class ReplyRoomTests(unittest.TestCase):
+    """Every reply carries the viewer's own `PlayerView.room_id`, so its room label can't lag (#233)."""
+
+    def test_room_follows_each_seat_and_clears_on_leaving(self) -> None:
+        module = copy.deepcopy(MOD)
+        next(o for o in module["objects"] if o["id"] == "door-guard")["start_state"] = "open"
+        module["encounters"][0]["trigger"] = {"type": "manual"}
+        module["start"]["positions"] = [{"x": 20, "y": 30}, {"x": 10, "y": 35}, {"x": 15, "y": 35}]
+        seats = [{"seat_id": p, "prefab_id": p, "seat": "human"} for p in ("bram", "talia")]
+        for director in (False, True):
+            with self.subTest(director=director):
+                live = live_director(seats, module) if director else tw._Live(module)
+                self.addCleanup(live.close)
+                if not director:
+                    self.assertEqual(live.api("POST", "/api/dm/start", {"seats": seats})[0], 200)
+                leaks = tw.LeakChecker(self, live)
+
+                def act(viewer: str, intent: dict[str, Any]) -> Any:
+                    status, body = live.intent({"actor_id": viewer, **intent}, viewer)
+                    self.assertEqual(status, 200, body)
+                    _, view = live.api("GET", f"/api/dm/view?viewer={viewer}", viewer=viewer)
+                    self.assertEqual(body["room_id"], view["view"]["room_id"])
+                    leaks.check_new()
+                    return body["room_id"]
+
+                self.assertEqual(act("bram", {"type": "move", "to": {"x": 30, "y": 30}}), "guardroom")
+                self.assertEqual(act("talia", {"type": "wait"}), "gatehouse", "her own room, not Bram's")
+                self.assertEqual(act("bram", {"type": "wait"}), "guardroom")
+                self.assertIsNone(act("talia", {"type": "retreat", "exit_id": "stair-up"}))
 
 
 class DirectorFlagTests(unittest.TestCase):
