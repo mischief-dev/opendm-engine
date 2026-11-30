@@ -264,6 +264,7 @@
   {
    "id": "gatehouse",
    "name": "Gatehouse",
+   "public_description": "Damp stone walls close in around a small guard post. Empty lamp hooks run along them in rows, and worn steps lead up to the open air.",
    "area": [
     [
      5,
@@ -289,6 +290,7 @@
   {
    "id": "guardroom",
    "name": "Guardroom",
+   "public_description": "Worn benches crowd this long room. The air smells of smoke and spilled oil.",
    "area": [
     [
      30,
@@ -302,6 +304,7 @@
   {
    "id": "alcove",
    "name": "Lever Alcove",
+   "public_description": "This side passage was cut from rough rock. Water has left long orange streaks down the stone.",
    "area": [
     [
      30,
@@ -315,6 +318,7 @@
   {
    "id": "vault",
    "name": "The Vault",
+   "public_description": "The air is cold in this windowless chamber. Dust lies thick on row after row of unlit lamps.",
    "area": [
     [
      5,
@@ -706,6 +710,7 @@
    "max_rounds": 10
   }
  ],
+ "public_intro": "Travellers no longer use the marsh road after sunset. The guild that tends its lamps has hired you to go into a closed gatehouse, find out who is moving around in there, and come back with an answer.",
  "hook": "For a month the lamps on the marsh road have gone dark on the same nights caravans vanished. The lamplighters' old gatehouse below the road is shut, but light moves inside it. The guild wants it opened and wants no questions asked.",
  "arc": {
   "id": "lamplighter-arc",

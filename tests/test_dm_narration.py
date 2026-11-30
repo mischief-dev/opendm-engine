@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import io
 import json
 import random
 import unicodedata
 import unittest
 from contextlib import redirect_stderr
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest import mock
@@ -19,7 +21,7 @@ from srd2024.dm import exploration as ex
 from srd2024.dm import narration as nar
 from srd2024.dm import web as dmweb
 from srd2024.dm.contracts import HOOK_TYPES, NARRATION_TEXT_MAX, NarrationLine, NarrationRequest, hook_fact_keys, tile_id
-from srd2024.dm.module import load_fixture
+from srd2024.dm.module import PUBLIC_TEXT_MAX, ModuleError, dm_texts, engine_module, load_fixture, load_module, public_text, validate_module
 from srd2024.dm.visibility import VisibilityService
 from srd2024.dm.web import DMGame, ExplorationEngine, hooks_for_viewer
 from srd2024.engine.store import RulesStore
@@ -326,6 +328,239 @@ def dm_fragments(module: dict[str, Any]) -> set[str]:
     return out
 
 
+class PublicTextTests(unittest.TestCase):
+    """#251: `public_intro` and `rooms[].public_description` are display only and said word for word."""
+
+    INTRO, HERE, THERE = "Welcome, travellers.", "A dusty hall.", "A cold cellar."
+    PUBLIC = {"intro": INTRO, "rooms": {"room-1": HERE, "room-2": THERE}}
+
+    def at(self, room: Any = "room-1", event_id: int = 99, know: tuple[str, ...] = ("room-1", "room-2")) -> dict[str, Any]:
+        v = view(event_id=event_id, room_id=room)
+        v["map"] = {**v["map"], "tiles": [{"room_id": r} for r in know]}
+        return v
+
+    def enter(self, how: str, event_id: int, room: str = "room-1", by: tuple[str, ...] = ("bram", "talia")) -> dict[str, Any]:
+        h = copy.deepcopy(hook("scene_enter", event_id))
+        h["payload"].update(how=how, room_id=room, entered_by=list(by))
+        return h
+
+    def said(self, lines: list[dict[str, Any]]) -> list[str]:
+        return [w["line"]["text"] for w in lines if w["beat"] == "public_text"]
+
+    def test_start_order_shape_and_word_for_word(self) -> None:
+        new = nar.ViewerChronicle("bram", self.PUBLIC).add(self.at(), [self.enter("start", 1)])
+        self.assertEqual([w["beat"] for w in new], ["public_text", "scene_enter", "public_text"])
+        self.assertEqual(self.said(new), [self.INTRO, self.HERE])
+        for w in new:
+            self.assertEqual(set(w["line"]), set(NarrationLine.__annotations__))
+            self.assertEqual((w["line"]["event_id"], w["line"]["viewer_ids"], w["speaker"]), (1, ["bram"], {"kind": "narrator"}))
+        self.assertEqual(len({w["line"]["request_id"] for w in new}), 3)
+        req = nar.build_public_request(1, "bram", "intro", self.INTRO)
+        self.assertEqual((req["hook"], req["facts"]), ("scene_enter", {"public_text": self.INTRO}))
+        self.assertLessEqual(set(req), set(NarrationRequest.__annotations__))
+        self.assertNotIn("public_text", hook_fact_keys("scene_enter"))
+        longest = "x" * PUBLIC_TEXT_MAX
+        self.assertEqual(self.said(nar.ViewerChronicle("bram", {"intro": longest, "rooms": {"room-1": longest}}).add(self.at(), [self.enter("start", 1)])), [longest, longest])
+
+    def test_a_hook_cannot_supply_public_text(self) -> None:
+        h = self.enter("start", 1)
+        h["payload"]["public_text"] = "injected"
+        for w in nar.ViewerChronicle("bram").add(self.at(), [h]):
+            self.assertNotIn("injected", w["line"]["text"])
+
+    def test_each_viewer_hears_a_room_on_its_own_first_entry(self) -> None:
+        a, b = nar.ViewerChronicle("bram", self.PUBLIC), nar.ViewerChronicle("talia", self.PUBLIC)
+        for c in (a, b):
+            c.add(self.at(event_id=1), [self.enter("start", 1)])
+        hooks = [self.enter("enter", 5, "room-2", ("bram",))]  # A enters; B hears of it but stays put
+        self.assertEqual(self.said(a.add(self.at("room-2", 5), hooks)), [self.THERE])
+        told = b.add(self.at("room-1", 5), hooks)
+        self.assertEqual([w["beat"] for w in told], ["scene_enter"])
+        (line,) = b.add(self.at("room-2", 9), [])  # B enters later: the engine sends no second hook
+        self.assertEqual((line["beat"], line["line"]["text"], line["line"]["event_id"]), ("public_text", self.THERE, 9))
+        for c in (a, b):  # leaving and coming back says nothing again
+            for room, event_id in (("room-1", 11), ("room-2", 12)):
+                self.assertEqual(c.add(self.at(room, event_id), []), [])
+
+    def test_scouts_unknown_rooms_and_missing_text_say_nothing(self) -> None:
+        c = nar.ViewerChronicle("bram", self.PUBLIC)
+        c.add(self.at(event_id=1), [self.enter("start", 1)])
+        self.assertEqual(self.said(c.add(self.at(event_id=3), [self.enter("scout", 3, "room-2", ("bram",))])), [])
+        self.assertEqual(self.said(c.add(self.at("room-2", 4, know=("room-1",)), [self.enter("enter", 4, "room-2", ("bram",))])), [], "no tile of it is known")
+        self.assertEqual(self.said(c.add(self.at("room-2", 5), [])), [self.THERE], "said once a tile is known")
+        for public in (None, {}, {"intro": None, "rooms": None}, {"intro": 5, "rooms": {"room-1": 5}}, {"intro": "", "rooms": []}):
+            lines = nar.ViewerChronicle("bram", public).add(self.at(), [self.enter("start", 1)])
+            self.assertEqual([w["beat"] for w in lines], ["scene_enter"], public)
+        for room in (None, 5, [], {}):
+            self.assertEqual(c.add(self.at(room, 8), []), [])
+
+    def test_the_cap_keeps_the_whole_opening(self) -> None:
+        c = nar.ViewerChronicle("bram", self.PUBLIC)
+        opening = c.add(self.at(event_id=1), [self.enter("start", 1)])
+        for i in range(3, 3 + nar.MAX_LINES_KEPT + 20):
+            c.add(self.at(event_id=i), [hook("retreat", i)])
+        self.assertEqual(c.lines[:3], opening)
+        self.assertEqual(len(c.lines), 3 + nar.MAX_LINES_KEPT)
+
+    def test_web_seat_b_hears_a_room_only_on_its_own_entry(self) -> None:
+        """CTO's case over HTTP, on the real engine: A enters the vault, and B only later."""
+        live = webtests._Live(engine_factory=lambda: ExplorationEngine(RULES))
+        self.addCleanup(live.close)
+        self.assertEqual(live.api("POST", "/api/dm/start", {"seats": SEATS[:2]})[0], 200)
+        public = public_text(load_fixture())
+        self.assertNotIn(public["intro"], json.dumps(live.game.state, ensure_ascii=False))
+        self.assertNotIn(public["rooms"]["vault"], json.dumps(live.game.state, ensure_ascii=False))
+        live.game.dm_stub = False  # no choice prompt: this test is about the room
+        spots = {"bram": {"x": 10, "y": 10}, "talia": {"x": 15, "y": 35}}
+
+        def told(viewer: str) -> list[str]:
+            status, body = live.api("GET", f"/api/dm/view?viewer={viewer}", viewer=viewer)
+            self.assertEqual(status, 200)
+            return self.said(body["narration"])
+
+        def step(who: str) -> dict[str, Any]:
+            ctx = ex._Ctx(copy.deepcopy(live.game.state), RULES)
+            ctx.st["positions"].update(spots)
+            ctx.st["active_index"] = [p["id"] for p in ctx.st["party"]].index(who)
+            ctx.update_vis()
+            live.game.state = ctx.finish()
+            here = spots[who]
+            status, body = live.intent({"type": "move", "actor_id": who, "to": {"x": here["x"] - 5, "y": here["y"]}}, who)
+            self.assertEqual(status, 200, body)
+            spots[who] = {"x": here["x"] - 5, "y": here["y"]}
+            return body
+
+        start = [public["intro"], public["rooms"]["gatehouse"]]
+        self.assertEqual((told("bram"), told("talia")), (start, start))
+        body = step("bram")
+        self.assertIn("scene_enter", [h["hook"] for h in body["hooks"]])
+        self.assertEqual(self.said(body["narration"]), [public["rooms"]["vault"]])
+        self.assertEqual((told("bram"), told("talia")), ([*start, public["rooms"]["vault"]], start))
+        spots["talia"] = {"x": 15, "y": 10}
+        body = step("talia")
+        self.assertNotIn("scene_enter", [h["hook"] for h in body["hooks"]])
+        self.assertEqual(self.said(body["narration"]), [public["rooms"]["vault"]])
+        self.assertEqual((told("bram"), told("talia")), ([*start, public["rooms"]["vault"]],) * 2)
+
+    def test_hash_and_session_leave_out_only_the_two_keys(self) -> None:
+        mod = load_fixture()
+        before = json.dumps(mod, sort_keys=True)
+        base = ex.module_sha256(mod)
+        self.assertTrue(mod["public_intro"] and all(r["public_description"] for r in mod["rooms"]))
+        # (c) without the fields, the hash is the plain hash of the whole module
+        bare = copy.deepcopy(mod)
+        del bare["public_intro"]
+        for r in bare["rooms"]:
+            del r["public_description"]
+        plain = hashlib.sha256(ex._canon(bare).encode("utf-8")).hexdigest()
+        self.assertEqual((ex.module_sha256(bare), base), (plain, plain))
+        self.assertEqual(engine_module(mod), bare)
+        # (b) only the public text changes: same hash, and every committed DM trace replays
+        other = copy.deepcopy(mod)
+        other["public_intro"] = "Something else."
+        other["rooms"][0]["public_description"] = None
+        del other["rooms"][1]["public_description"]
+        self.assertEqual(ex.module_sha256(other), base)
+        traces = sorted((Path(__file__).resolve().parents[1] / "examples" / "sessions" / "dm").glob("*.dm-trace.json"))
+        self.assertTrue(traces)
+        for path in traces:
+            for m in (mod, bare, other):
+                res = ex.replay_exploration(json.loads(path.read_text(encoding="utf-8")), m, RULES)
+                self.assertTrue(res["module_match"] and res["deterministic_match"], (path.name, res))
+        # (a) any other value anywhere changes the hash, DM text and look-alike keys included
+        changed = 0
+
+        def walk(node: Any, path: tuple[Any, ...] = ()) -> Any:
+            for k, v in node.items() if isinstance(node, dict) else enumerate(node):
+                if k in ("public_intro", "public_description"):
+                    continue
+                if isinstance(v, (dict, list)) and v:
+                    yield from walk(v, (*path, k))
+                else:
+                    yield (*path, k)
+
+        for path in walk(mod):
+            m = copy.deepcopy(mod)
+            node = m
+            for k in path[:-1]:
+                node = node[k]
+            node[path[-1]] = "changed!"
+            self.assertNotEqual(ex.module_sha256(m), base, path)
+            changed += 1
+        self.assertGreater(changed, 300)
+        for put in (lambda m: m["objects"][0].update(public_description="x"), lambda m: m["settings"].update(public_intro="x"), lambda m: m.update(public_description="x"), lambda m: m["rooms"][0].update(public_intro="x")):
+            m = copy.deepcopy(mod)
+            put(m)
+            self.assertNotEqual(ex.module_sha256(m), base)
+        # (d) a deep copy: neither the helper nor a session touches the caller's module
+        out = engine_module(mod)
+        out["rooms"][0]["name"] = out["hook"] = "changed"
+        out["secrets"][0]["text"] = "changed"
+        state = ex.new_session(mod, [{**x, "seat": "ai"} for x in SEATS], 7, RULES)
+        self.assertEqual(json.dumps(mod, sort_keys=True), before)
+        self.assertEqual(public_text(state["module"]), {"intro": "", "rooms": {}})
+        game = DMGame(mod, engine_factory=lambda: ExplorationEngine(RULES))
+        game.start({"seats": SEATS})
+        self.assertEqual(json.dumps(game.module, sort_keys=True), before)
+
+    def test_validator_refuses_unsafe_public_text(self) -> None:
+        mod = load_fixture()
+        self.assertEqual(validate_module(mod), [])
+        self.assertEqual(sorted(t.lower() for t in dm_texts(mod)), sorted(ex._module_texts(mod) + [mod["description"].lower()]))
+
+        def problems(text: Any) -> list[list[str]]:
+            out = []
+            for where in ("intro", "room"):
+                m = copy.deepcopy(mod)
+                if where == "intro":
+                    m["public_intro"] = text
+                else:
+                    m["rooms"][0]["public_description"] = text
+                out.append(validate_module(m))
+                if out[-1]:
+                    for load in (lambda m=m: load_module(m), lambda m=m: ex.new_session(m, SEATS, 7, RULES)):
+                        with self.assertRaises((ModuleError, ValueError)):
+                            load()
+            return out
+
+        for good in (None, "Plain words.", "y" * PUBLIC_TEXT_MAX, "An iron-bound door.", "Wren", "Caf\u00e9 \u2014 quiet."):
+            self.assertEqual(problems(good), [[], []], good)
+        for bad in ("", " ", " padded", "two  spaces", "two\nlines", "tab\there", "a\u00a0b", "x\u200by", "x\u202ey", "\x00", "\ud800", "<b>hi</b>", "y" * (PUBLIC_TEXT_MAX + 1), 5, [], {}, True):
+            for got in problems(bad):
+                self.assertEqual(len(got), 1, repr(bad))
+        for t in dm_texts(mod):
+            for leak in (t, t.upper(), t.rstrip("."), f"Note: {t[:300]}", t[:20], t[-20:].upper()):
+                leak = " ".join(leak.split())
+                if leak.lower().strip(" .") in public_names(mod):
+                    continue  # exactly a public name, such as "iron-strapped chest."
+                if len(leak) >= 20 or leak.lower().rstrip(".") == t.lower().rstrip("."):
+                    for got in problems(leak[:PUBLIC_TEXT_MAX]):
+                        self.assertEqual(len(got), 1, leak)
+        spaced = copy.deepcopy(mod)
+        spaced["secrets"][0]["text"] = "The  Duke\n secretly\tburned   the old granary down."
+        for text in ("They say the duke secretly burned things.", "THE DUKE SECRETLY BURNED it."):
+            spaced["public_intro"] = text
+            self.assertTrue(any("public_intro shares a run" in p for p in validate_module(spaced)), text)
+        named = copy.deepcopy(mod)  # a public name doesn't excuse the words around it, but may be used itself
+        named["rooms"][0]["name"] = "The Hall of a Thousand Lanterns"
+        named["secrets"][0]["text"] = "Beneath the Hall of a Thousand Lanterns lies a tomb."
+        for text, ok in (("You see the Hall of a Thousand Lanterns.", True), ("Beneath the Hall of a Thousand Lanterns you wait.", False)):
+            named["public_intro"] = text
+            self.assertEqual(validate_module(named) == [], ok, text)
+        short = copy.deepcopy(mod)
+        short["rooms"][0]["story"] = "Zap!"
+        short["public_intro"] = "They must zap now."
+        self.assertEqual(validate_module(short), ["public_intro contains DM text"])
+        for junk in (None, 5, "x", [], {}):  # never raises on a malformed module
+            for key in ("secrets", "rooms", "objects", "choices", "resolutions", "cast", "items", "hook"):
+                m = copy.deepcopy(mod)
+                m[key] = junk if key == "hook" else [junk, {"id": junk, "name": junk, "text": junk, "story": junk, "options": junk, "prompt": junk}]
+                self.assertIsInstance(validate_module(m), list)
+                self.assertIsInstance(dm_texts(m), list)
+                public_text(m)
+        self.assertEqual(public_text(None), {"intro": "", "rooms": {}})
+
+
 def public_names(module: dict[str, Any]) -> set[str]:
     return {x["name"].lower() for key in ("rooms", "objects", "cast") for x in module[key]}
 
@@ -365,7 +600,10 @@ class WebNarrationTests(unittest.TestCase):
                 self.assertIn(beat, beats, viewer)
             texts = [w["line"]["text"] for w in self.final(viewer)["narration"]]
             self.assertIn("The choice is made: Free Wren. The adventure ends.", texts)
-            self.assertTrue(texts[0].startswith("The adventure opens: Gatehouse."), "kept after its hook left the view")
+            public = public_text(load_fixture())
+            self.assertEqual(texts[0], public["intro"], "kept after its hook left the view")
+            self.assertTrue(texts[1].startswith("The adventure opens: Gatehouse."))
+            self.assertEqual(texts[2], public["rooms"]["gatehouse"])
             self.assertFalse(any(h["event_id"] == 1 for h in self.final(viewer)["view"]["hooks"]))
             self.assertLess(beats.count("party_status"), 12)
 
@@ -414,7 +652,7 @@ class WebNarrationTests(unittest.TestCase):
         self.assertEqual([h["payload"]["to_stage"] for h in arcs], ["complication", "choice", "resolved"])
         live = SimpleNamespace(module=module, game=SimpleNamespace(state=None), bodies=[])
         leaks = webtests.LeakChecker(self, live)  # type: ignore[arg-type]
-        books = {s["seat_id"]: nar.ViewerChronicle(s["seat_id"]) for s in SEATS}
+        books = {s["seat_id"]: nar.ViewerChronicle(s["seat_id"], public_text(module)) for s in SEATS}
         for st, hooks in [(state, state["hooks"]), *((r["state"], r["hooks"]) for r in results)]:
             live.game.state = st
             for viewer, book in books.items():
@@ -428,6 +666,7 @@ class WebNarrationTests(unittest.TestCase):
         for viewer, book in books.items():
             beats = [w["beat"] for w in book.lines]
             self.assertEqual((beats.count("arc_stage_changed"), beats.count("resolution")), (3, 1), viewer)
+            self.assertGreaterEqual(beats.count("public_text"), 2, viewer)
 
     def test_the_leak_gate_catches_leaky_templates(self) -> None:
         """A template that says any whole DM string, however short, or a `reason` must fail the gate."""
@@ -518,7 +757,8 @@ class WebNarrationTests(unittest.TestCase):
         game = make_game()
         game.start({"seats": [{**SEATS[0], "seat": "ai"}, SEATS[1], {**SEATS[2], "seat": "ai"}]})
         first = game.view("talia")["narration"]
-        self.assertEqual(first[0]["line"]["text"], "The adventure opens: Gatehouse.")
+        public = public_text(load_fixture())
+        self.assertEqual([w["line"]["text"] for w in first[:3]], [public["intro"], "The adventure opens: Gatehouse.", public["rooms"]["gatehouse"]])
         self.assertEqual(first[0]["line"]["event_id"], 1)
         self.assertEqual(first, game.view("talia")["narration"])
 

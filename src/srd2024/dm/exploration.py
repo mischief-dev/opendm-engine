@@ -64,7 +64,7 @@ from .contracts import (
     screen_exploration_intent,
     tile_id,
 )
-from .module import engine_terrain, room_cells, room_of, validate_module
+from .module import engine_module, engine_terrain, room_cells, room_of, validate_module
 from .visibility import VisibilityService
 
 SESSION_SCHEMA = "srd2024.dm.session/1"
@@ -116,7 +116,8 @@ def _canon(obj: Any) -> str:
 
 
 def module_sha256(module: dict[str, Any]) -> str:
-    return hashlib.sha256(_canon(module).encode("utf-8")).hexdigest()
+    """Covers everything that can affect play: the module without its display-only public text (#251)."""
+    return hashlib.sha256(_canon(engine_module(module)).encode("utf-8")).hexdigest()
 
 
 def _is_int(v: Any) -> bool:
@@ -341,7 +342,7 @@ def new_session(module: dict[str, Any], party: list[dict[str, Any]], seed: int, 
         raise ValueError("invalid module: " + "; ".join(problems[:5]))
     if not _is_int(seed):
         raise ValueError("seed must be an integer")
-    mod = copy.deepcopy(module)
+    mod = engine_module(module)  # a deep copy: public text never enters the session (#251)
     settings = mod.setdefault("settings", {})
     settings.setdefault("shared_memory", True)
     settings.setdefault("sight_range_ft", 120)

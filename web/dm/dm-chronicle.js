@@ -9,9 +9,10 @@
  * The model functions touch no DOM, so web/tests can run them under node.
  */
 
-const MAX_LINES = 201; // the server's cap: the opening plus the last 200
+const MAX_LINES = 200; // the server's cap: this many, plus every line of the opening event
 const BEATS = {
   scene_enter: "Scene opening",
+  public_text: "Scene",
   encounter_start: "Encounter",
   secret_revealed: "Secret",
   object_used: "Object",
@@ -84,7 +85,8 @@ export function applyEvent(state, detail) {
     book.lines.push(entry);
   }
   book.lines.sort((a, b) => a.line.event_id - b.line.event_id); // stable: same-event lines keep their order
-  if (book.lines.length > MAX_LINES) book.lines.splice(1, book.lines.length - MAX_LINES);
+  const opening = book.lines.filter((e) => e.line.event_id === book.lines[0].line.event_id).length;
+  if (book.lines.length > opening + MAX_LINES) book.lines.splice(opening, book.lines.length - opening - MAX_LINES);
   return { viewer, byViewer: { ...state.byViewer, [viewer]: book } };
 }
 

@@ -24,6 +24,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +65,8 @@ SECRET_FALLBACKS = ("enter_room", "choice")  # reveal to the party on entering t
 MAX_PARTY_LIMIT = 6
 ID_MAX = 64
 TEXT_MAX = 4000
+PUBLIC_TEXT_MAX = 600
+PUBLIC_TEXT_WINDOW = 20  # public text may share no run this long with DM text, unless it is all inside one public name or choice text
 
 
 class ModuleError(ValueError):
@@ -192,6 +195,66 @@ def engine_terrain(module: dict[str, Any], object_states: dict[str, str] | None 
 # ---------------------------------------------------------------------------
 
 
+def _recs(raw: Any, key: str) -> list[dict[str, Any]]:
+    v = raw.get(key) if isinstance(raw, dict) else None
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def public_text(module: Any) -> dict[str, Any]:
+    """The only module prose a narrator may say as written: `{"intro": str, "rooms": {room id: str}}`.
+    Declaring a text makes it player-visible. Nothing else from the module is included."""
+    intro = module.get("public_intro") if isinstance(module, dict) else None
+    rooms = {r["id"]: r["public_description"] for r in _recs(module, "rooms") if isinstance(r.get("id"), str) and isinstance(r.get("public_description"), str)}
+    return {"intro": intro if isinstance(intro, str) else "", "rooms": rooms}
+
+
+def engine_module(module: dict[str, Any]) -> dict[str, Any]:
+    """A deep copy of `module` without exactly `public_intro` and `rooms[].public_description`,
+    which are display only (#251). The engine hashes and stores this copy, so the text can't
+    change play, a digest or a replay. Everything else, DM text included, is kept."""
+    out = copy.deepcopy(module)
+    out.pop("public_intro", None)
+    for room in _recs(out, "rooms"):
+        room.pop("public_description", None)
+    return out
+
+
+def dm_texts(raw: Any) -> list[str]:
+    """Every DM-only prose string in a module, as written. Never raises."""
+    out: list[Any] = [raw.get("hook"), raw.get("description")] if isinstance(raw, dict) else []
+    out += [x.get("text") for key in ("secrets", "resolutions") for x in _recs(raw, key)]
+    out += [x.get("story") for key in ("rooms", "cast", "items") for x in _recs(raw, key)]
+    for o in _recs(raw, "objects"):
+        if isinstance(o.get("story"), dict):
+            out += list(o["story"].values())
+    return [t for t in out if isinstance(t, str) and t.strip()]
+
+
+def _public_text_problem(raw: dict[str, Any], text: Any) -> str | None:
+    """Why `text` can't be public, or None. At least as strict as the narration leak gate: whole
+    DM strings of any length, and any shared 20-character run, ignoring case and spacing."""
+    if not isinstance(text, str) or not text or len(text) > PUBLIC_TEXT_MAX:
+        return f"must be a non-empty string of at most {PUBLIC_TEXT_MAX} characters"
+    if " ".join(text.split()) != text or any(ch in "<>" or unicodedata.category(ch)[0] == "C" for ch in text):
+        return "must be one line of plain text (no control characters, angle brackets or extra spaces)"
+    low = text.lower()
+    names = {x["name"].lower() for key in ("rooms", "objects", "cast") for x in _recs(raw, key) if isinstance(x.get("name"), str) and x["name"].strip()}
+    dm = [" ".join(t.lower().split()) for t in dm_texts(raw)]
+    if any(w and w in low for t in dm for w in (t, t.rstrip(" .!?")) if w not in names):
+        return "contains DM text"
+    public = set(names)
+    for ch in _recs(raw, "choices"):
+        public |= {" ".join(t.lower().split()) for t in (ch.get("prompt"), *(o.get("label") for o in _recs(ch, "options"))) if isinstance(t, str) and t.strip()}
+    n = PUBLIC_TEXT_WINDOW
+    runs = {low[i : i + n] for i in range(len(low) - n + 1)}
+    # Only a run wholly inside one public string (edge spaces and punctuation aside) is allowed. Names aren't masked: that would
+    # split "Wren lit the false l" into pieces too short to match.
+    runs = {r for r in runs if not any(r.strip(" .,;:!?") in name for name in public)}
+    if any(t[i : i + n] in runs for t in dm for i in range(len(t) - n + 1)):
+        return f"shares a run of {n} or more characters with DM text"
+    return None
+
+
 def validate_module(raw: Any) -> list[str]:
     """Every problem with `raw` as a module v1 document (empty when valid). Never raises."""
     if not isinstance(raw, dict):
@@ -309,6 +372,8 @@ def _validate(raw: dict[str, Any], p: list[str]) -> None:  # noqa: C901 - a flat
     for rid, room in rooms.items():
         text_ok(room.get("name"), f"rooms.{rid}.name", required=True)
         text_ok(room.get("story"), f"rooms.{rid}.story")
+        if room.get("public_description") is not None and (why := _public_text_problem(raw, room["public_description"])):
+            p.append(f"rooms.{rid}.public_description {why}")
         area = room.get("area")
         if not isinstance(area, list) or not area:
             p.append(f"rooms.{rid}.area must be a non-empty list of [x1, y1, x2, y2]")
@@ -549,6 +614,8 @@ def _validate(raw: dict[str, Any], p: list[str]) -> None:  # noqa: C901 - a flat
 
     # Story: hook, arc, choices, resolutions (PROVISIONAL) -------------------------
     text_ok(raw.get("hook"), "hook", required=True)
+    if raw.get("public_intro") is not None and (why := _public_text_problem(raw, raw["public_intro"])):
+        p.append(f"public_intro {why}")
     arc = raw.get("arc")
     stage_ids: set[str] = set()
     if not isinstance(arc, dict) or not _is_id(arc.get("id")):
@@ -770,4 +837,9 @@ __all__ = [
     "object_state_flags",
     "engine_terrain",
     "player_safe_object_fields",
+    "PUBLIC_TEXT_MAX",
+    "PUBLIC_TEXT_WINDOW",
+    "public_text",
+    "engine_module",
+    "dm_texts",
 ]

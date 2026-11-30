@@ -292,6 +292,16 @@ test("chronicle: each viewer has its own lines, the party view has none, junk is
   }
 });
 
+test("chronicle: public text keeps its order and label, and the cap keeps the whole opening", () => {
+  const opening = [told(1, "Intro", { beat: "public_text", n: "public-intro" }), told(1, "Opens"), told(1, "Room", { beat: "public_text", n: "public-room-hall" })];
+  const later = Array.from({ length: 230 }, (_, i) => told(i + 2, `Line ${i + 2}`));
+  const s = applyEvent(emptyChronicle(), detail({ event_id: 500, narration: [...opening, ...later] }));
+  const rows = chronicleRows(s);
+  assert.deepEqual(rows.slice(0, 3).map((r) => [r.beat, r.text]), [["Scene", "Intro"], ["Scene opening", "Opens"], ["Scene", "Room"]]);
+  assert.equal(rows.length, 203);
+  assert.equal(rows.at(-1).text, "Line 231");
+});
+
 test("chronicle: speaker labels and narrated object results", () => {
   assert.equal(speakerLabel({ kind: "narrator" }), "Narrator");
   assert.equal(speakerLabel(undefined), "Narrator");

@@ -55,7 +55,7 @@ from . import director as _director
 from .contracts import TALK_TEXT_MAX
 from .dm_stub import stub_choice_emit
 from .intent_mapper import ASK_AGAIN, SAY_TEXT_MAX, map_text
-from .module import ModuleError, load_fixture, load_module
+from .module import ModuleError, load_fixture, load_module, public_text
 from .narration import NARRATOR_SETTINGS, ViewerChronicle
 
 DM_MAX_BODY_BYTES = 4 * 1024
@@ -351,6 +351,7 @@ class DMGame:
         self.narrator = narrator
         self._chronicles: dict[str, ViewerChronicle] = {}  # per human seat; never part of the game state
         self.module = module
+        self._public = public_text(module)  # the only module text the narrator is given (#251)
         self.seed = int(seed)
         self.ai_max_steps = int(ai_max_steps)
         self._engine_factory = engine_factory
@@ -477,7 +478,7 @@ class DMGame:
             try:
                 pv = copy.deepcopy(self.engine.player_view(state, v))
                 raw = pv.get("hooks") or [] if results is None else [h for r in results for h in r.get("hooks") or []]
-                out[v] = self._chronicles.setdefault(v, ViewerChronicle(v)).add(pv, hooks_for_viewer(raw, v))
+                out[v] = self._chronicles.setdefault(v, ViewerChronicle(v, self._public)).add(pv, hooks_for_viewer(raw, v))
             except Exception as exc:  # noqa: BLE001 - narration must never fail a game response
                 print(f"srd-web: DM narration skipped ({type(exc).__name__})", file=sys.stderr)
         return out

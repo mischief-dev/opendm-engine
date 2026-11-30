@@ -10,6 +10,11 @@ state or `dm_view`, so it can't repeat DM text (story, secret, hook or resolutio
   are player-facing module text (the one exception in docs/dm/CONTRACTS.md).
 - `NarrationRequest.facts` is the hook payload, cut to `hook_fact_keys(hook)` (minus
   `result_dm`). Nothing is added to it.
+- The one authored prose it may say is the module's declared public text (#251), passed in
+  as `module.public_text(module)`: the intro at the start, and a room's description the
+  first time this viewer enters it (its own `entered_by` or `PlayerView.room_id`, never
+  another seat's entry or a scout). Each is its own `public_text` line, word for word in
+  every narrator mode, from a `scene_enter` request whose only fact is `public_text`.
 - Every string is untrusted: control and format characters and angle brackets are dropped,
   and a line is at most `max_chars` (and `NARRATION_TEXT_MAX`) long.
 - No clock and no RNG: the same input always gives the same text.
@@ -28,9 +33,10 @@ from typing import Any, Callable
 from .contracts import HOOK_TYPES, NARRATION_TEXT_MAX, NarrationLine, NarrationRequest, hook_fact_keys
 
 NARRATOR_SETTINGS = ("off", "offline")
-MAX_LINES_KEPT = 200  # per viewer; the first line (the opening) is always kept too
+MAX_LINES_KEPT = 200  # per viewer; every line of the opening event is always kept too
 NAME_MAX = 60
 LIST_MAX = 6
+PUBLIC_BEAT = "public_text"  # the web wrapper's beat for text that is always said word for word
 _WORD_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _STAGE_TEXT = {
     "setup": "The story begins.",
@@ -148,7 +154,15 @@ def build_request(hook: dict[str, Any], viewer: str, *, index: int = 0, max_char
     }
 
 
+def build_public_request(event_id: int, viewer: str, kind: str, text: str) -> NarrationRequest:
+    """A `scene_enter` request to say one declared public text (`kind`: intro or room-<id>) as written."""
+    req = build_request({"hook": "scene_enter", "event_id": event_id, "payload": {}}, viewer)
+    return {**req, "request_id": f"{viewer}:{event_id}:public-{kind}", "facts": {"public_text": text}}
+
+
 def _scene_enter(f: dict[str, Any], n: ViewNames, labels: dict[str, str]) -> str:
+    if isinstance(f.get("public_text"), str):  # only build_public_request sets it: it isn't a hook key
+        return f["public_text"]
     rid = f.get("room_id")
     room = clean_text(f.get("room_name"), NAME_MAX) if isinstance(rid, str) and rid in n.rooms else ""
     who = _join(n.people(f.get("entered_by"))) or "Someone"
@@ -299,8 +313,12 @@ class ViewerChronicle:
     the same `request_id`s even when the view has changed or the hook has aged out of it.
     """
 
-    def __init__(self, viewer: str) -> None:
+    def __init__(self, viewer: str, public: dict[str, Any] | None = None) -> None:
+        """`public` is `module.public_text(module)`: text every player may read."""
         self.viewer = viewer
+        self._intro = _dict(public).get("intro")
+        self._rooms = _dict(_dict(public).get("rooms"))
+        self._described: set[str] = set()  # rooms whose description this viewer has been told
         self.lines: list[dict[str, Any]] = []
         self._labels: dict[str, str] = {}
         self._status: dict[str, str] = {}
@@ -310,7 +328,14 @@ class ViewerChronicle:
         """Narrate newly received hooks. Returns the new wrapped lines, in event order. If
         anything raises, nothing from this call is kept."""
         names, known, last = ViewNames(view), _strs(view.get("known_secrets")), view.get("event_id")
-        labels, status, mode = dict(self._labels), dict(self._status), self._mode
+        labels, status, mode, described = dict(self._labels), dict(self._status), self._mode, set(self._described)
+
+        def describe(rid: Any, event_id: int) -> list[dict[str, Any]]:
+            if not isinstance(rid, str) or rid in described or rid not in names.rooms:
+                return []
+            described.add(rid)
+            return self._public_line(event_id, f"room-{rid}", self._rooms.get(rid), names)
+
         new: list[dict[str, Any]] = []
         told: set[tuple[int, str]] = set()
         good = [h for h in hooks if self._ours(h) and _is_int(last) and 0 < h["event_id"] <= last]
@@ -337,12 +362,25 @@ class ViewerChronicle:
             if not line["text"] or (line["event_id"], line["text"]) in told:
                 continue  # two secrets from one source read as one line
             told.add((line["event_id"], line["text"]))
+            if hook == "scene_enter" and p.get("how") == "start":
+                new += self._public_line(h["event_id"], "intro", self._intro, names)
             new.append(wrap_line(line, hook, names))
-        self._labels, self._status, self._mode = labels, status, mode
+            if hook == "scene_enter" and p.get("how") in ("start", "enter") and self.viewer in _list(p.get("entered_by")):
+                new += describe(p.get("room_id"), h["event_id"])
+        if _is_int(last) and last > 0:  # the engine's hook is once per room, so a later seat's own entry has none
+            new += describe(view.get("room_id"), last)
+        self._labels, self._status, self._mode, self._described = labels, status, mode, described
         self.lines.extend(new)
-        if len(self.lines) > MAX_LINES_KEPT + 1:
-            del self.lines[1:-MAX_LINES_KEPT]
+        first = [w["line"]["event_id"] for w in self.lines[:1]]
+        opening = sum(w["line"]["event_id"] in first for w in self.lines)
+        if len(self.lines) > opening + MAX_LINES_KEPT:
+            del self.lines[opening:-MAX_LINES_KEPT]
         return copy.deepcopy(new)
+
+    def _public_line(self, event_id: int, kind: str, text: Any, names: ViewNames) -> list[dict[str, Any]]:
+        if not isinstance(text, str) or not text:
+            return []
+        return [wrap_line(narrate_request(build_public_request(event_id, self.viewer, kind, text), names), PUBLIC_BEAT, names)]
 
     def _ours(self, h: Any) -> bool:
         """Defence in depth behind `hooks_for_viewer`."""
@@ -357,6 +395,7 @@ __all__ = [
     "TEMPLATES",
     "ViewNames",
     "ViewerChronicle",
+    "build_public_request",
     "build_request",
     "clean_text",
     "narrate_request",

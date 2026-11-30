@@ -82,13 +82,14 @@ v1 resolves `door` (open, close, pick, force, bash with HP), `lever` (check with
 
 `NarratorMode` is `off`, `offline` (the template narrator) or `broker` (an LLM through the gateway's model broker). These match the shipping `--narrator` modes.
 
-`NarrationRequest {request_id, event_id, hook, audience, viewer_ids, facts, style?, max_chars}` goes to the narrator, which sends back `NarrationLine {request_id, event_id, text, source, audience, viewer_ids}`. `source` is a `NarratorMode`. The template narrator (`offline`) is the default, and Gemini runs only through the existing gateway routing (`broker`).
+`NarrationRequest {request_id, event_id, hook, audience, viewer_ids, facts, style?, max_chars}` goes to the narrator, which sends back `NarrationLine {request_id, event_id, text, source, audience, viewer_ids}`. For a module's declared public text (section 8), `hook` is `scene_enter` and `facts` is exactly `{public_text: str}`. `public_text` is a `NarrationRequest` fact only: it is not in `SceneEnterPayload`, and a hook can't supply it. Every narrator mode that narrates says it word for word, as its own line. The intro goes to every human seat at the start, before the opening line. A room's description goes to a viewer the first time that viewer enters the room, never on another seat's entry or a scout. The `scene_enter` hook is sent once per room, so a later seat's own entry is read from its `PlayerView.room_id`, and the line has the view's `event_id`. `source` is a `NarratorMode`. The template narrator (`offline`) is the default, and Gemini runs only through the existing gateway routing (`broker`).
 
 ## 8. Module format v1
 
 The schema is `srd2024.dm.module/1`. One JSON document has these top-level keys:
 
 - `id`, `title`, `license`, `description`
+- `public_intro` and `rooms[].public_description`: optional player-facing text. Declaring one makes it public. Each is one line of plain text, at most 600 characters. A module fails to load if either contains a whole DM string of any length, or shares a run of 20 or more characters with DM text, ignoring case and spacing. The only run allowed is one wholly inside a public name or choice text (edge spaces and punctuation aside). The check can't catch a secret told in other words, so authors must. Describe only things that don't change. Both are display only: `module.engine_module` leaves out exactly these two keys, and `module_sha256` and the session's module copy use its result. Editing this text therefore never breaks a replay, and a trace doesn't record it. All other fields are hashed, DM text included.
 - `settings`: `shared_memory`, `sight_range_ft`, `max_party`, `min_party`
 - `map`: `bounds`, `walls`, `difficult_terrain`, `cover`. Engine feet, on a 5-ft grid.
 - `rooms[]`: `id`, `name`, `area` (inclusive `[x1, y1, x2, y2]` rectangles), `story` (DM), and `exits[]` (`id`, `label`, `pos`, `to_room`, `leaves_module`).
