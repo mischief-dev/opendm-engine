@@ -7,11 +7,14 @@ trigger is deterministic. Replay and digest tests only use untouched, fully reco
 from __future__ import annotations
 
 import copy
+import io
 import json
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from typing import Any
 from unittest import mock
 
+from srd2024.arena import web_server
 from srd2024.dm import director as d
 from srd2024.dm import exploration as x
 from srd2024.dm.module import load_fixture, validate_module
@@ -86,6 +89,48 @@ class StubParityTests(unittest.TestCase):
         out, results, _ = game._settle(st)
         self.assertEqual(out["open_choice"], "wren-fate")
         self.assertEqual([h["hook"] for r in results for h in r["hooks"]][0], "choice_prompt")
+
+
+class DirectorFlagTests(unittest.TestCase):
+    """`bin/srd-web --dm-module ... --director` (#246). The stub stays the default."""
+
+    def run_cli(self, *flags: str) -> tuple[int, Any, str]:
+        """Run the real CLI entry point up to the point where it would serve."""
+        made: list[DMGame] = []
+
+        class Server:
+            url = "http://127.0.0.1:0/"
+
+            def __init__(self, game: DMGame, *, port: int) -> None:
+                made.append(game)
+
+            def serve_forever(self, poll_interval: float) -> None:
+                raise KeyboardInterrupt
+
+            def server_close(self) -> None:
+                pass
+
+        err = io.StringIO()
+        with mock.patch("srd2024.dm.web.DMServer", Server), redirect_stderr(err), redirect_stdout(io.StringIO()):
+            code = web_server.main(list(flags))
+        return code, made[0] if made else None, err.getvalue()
+
+    def test_flag_selects_the_director_and_the_default_is_the_stub(self) -> None:
+        for flags, stub, layer in (((), True, "stub"), (("--director",), False, "director")):
+            with self.subTest(flags=flags):
+                code, game, err = self.run_cli("--dm-module", "fixture", *flags)
+                self.assertEqual((code, game.dm_stub, game.narrator), (0, stub, "offline"))
+                self.assertIn(f"DM layer: {layer}.", err)
+                game.start({"seats": tw.SEATS})
+                self.assertEqual(game.director is None, stub)
+                self.assertEqual("director" in game.view("bram"), not stub)
+
+    def test_director_combines_with_narrator_and_needs_a_module(self) -> None:
+        code, game, _ = self.run_cli("--dm-module", "fixture", "--director", "--narrator", "off")
+        self.assertEqual((code, game.dm_stub, game.narrator), (0, False, "off"))
+        code, game, err = self.run_cli("--director")
+        self.assertEqual((code, game), (2, None))
+        self.assertIn("--director needs --dm-module", err)
 
 
 class RunTests(unittest.TestCase):
