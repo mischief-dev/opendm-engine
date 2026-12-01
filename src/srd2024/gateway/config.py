@@ -54,7 +54,9 @@ class ProviderConfig:
     pricing: Pricing
     api_key_env: str | None = None
     api_key_file: str | None = None
-    auth: str = "bearer"  # "bearer" (gateway holds the key) or "none" (the platform's connector attaches it)
+    # "bearer" (gateway holds the key; sent as x-goog-api-key when api == "gemini", else Authorization: Bearer)
+    # or "none" (the platform's connector attaches it).
+    auth: str = "bearer"
     # Upstream wire format (#190). "openai": POST {base_url}/chat/completions. "gemini": native
     # POST {base_url}/v1beta/models/{model}:generateContent (or :streamGenerateContent?alt=sse with gemini_stream).
     # Children always speak the OpenAI-compatible broker contract either way.
@@ -164,6 +166,8 @@ class GatewayConfig:
     # #217: the narrator each child runs. "off" passes no --narrator; "offline" is the deterministic narrator;
     # "broker" is the AI DM, whose model calls go through this gateway's broker on the run's pass (metered by caps).
     narrator: str = "off"
+    # OpenDM Freeze F8: opt-in for kind="dm" broker runs. Off by default so arena configs stay byte-unchanged.
+    dm_enabled: bool = False
 
     @property
     def public_host(self) -> str:
@@ -259,9 +263,17 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
     )
 
     c = raw.get("caps") or {}
+    if not isinstance(c, dict):
+        raise ConfigError("caps must be an object.")
+    if "per_run_usd" in c and "run_usd" in c:
+        raise ConfigError("caps: set only one of per_run_usd or run_usd.")
+    if "per_tester_day_usd" in c and "host_day_usd" in c:
+        raise ConfigError("caps: set only one of per_tester_day_usd or host_day_usd.")
+    run_key = "run_usd" if "run_usd" in c else "per_run_usd"
+    day_key = "host_day_usd" if "host_day_usd" in c else "per_tester_day_usd"
     caps = Caps(
-        per_run_usd=_num(c, "per_run_usd", 1.00, lo=0.01, hi=10),
-        per_tester_day_usd=_num(c, "per_tester_day_usd", 2.00, lo=0.01, hi=100),
+        per_run_usd=_num(c, run_key, 1.00, lo=0.01, hi=10),
+        per_tester_day_usd=_num(c, day_key, 2.00, lo=0.01, hi=100),
         global_day_usd=_num(c, "global_day_usd", 25.00, lo=0.01, hi=1000),
     )
     if not (caps.per_run_usd <= caps.per_tester_day_usd <= caps.global_day_usd):
@@ -313,6 +325,9 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
         after_playtest_days=int(_num(rr, "after_playtest_days", 30, lo=0, hi=365)),
         audit_days=int(_num(rr, "audit_days", 90, lo=1, hi=3650)),
     )
+    dm_enabled = raw.get("dm_enabled", False)
+    if not isinstance(dm_enabled, bool):
+        raise ConfigError("dm_enabled must be a boolean.")
     return GatewayConfig(
         public_origin=origin,
         data_dir=data_dir,
@@ -329,4 +344,5 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
         client_ip_header=cih,
         retention=retention,
         narrator=narrator,
+        dm_enabled=dm_enabled,
     )

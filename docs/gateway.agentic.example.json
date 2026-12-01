@@ -1,0 +1,21 @@
+{
+  "public_origin": "https://opendm-agentic-orgid.sprites.app",
+  "data_dir": "/srv/opendm-agentic/data",
+  "dm_enabled": true,
+  "srd_web_cmd": ["/usr/bin/python3", "/opt/opendm/app/bin/srd-web"],
+  "provider": {
+    "auth": "bearer",
+    "api_key_file": "/run/secrets/ai-studio-api-key",
+    "api": "gemini",
+    "base_url": "https://generativelanguage.googleapis.com",
+    "model": "gemini-4-neon",
+    "max_tokens": 1024,
+    "thinking_level": "low",
+    "extra_body": {"responseMimeType": "application/json"},
+    "pricing": {"input_per_mtok": 3.0, "output_per_mtok": 15.0, "cached_input_per_mtok": 0.15}
+  },
+  "caps": {"run_usd": 2.00, "host_day_usd": 4.00, "global_day_usd": 6.00},
+  "limits": {"max_testers": 5, "max_children": 5, "idle_reap_s": 1800, "invite_ip_per_hour": 10, "invite_global_per_hour": 60},
+  "tokens": {"start": 2, "cap": 3, "expiry_days": 7},
+  "retention": {"playtest_end": null, "after_playtest_days": 30, "audit_days": 90}
+}
