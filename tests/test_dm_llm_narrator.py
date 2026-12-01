@@ -823,42 +823,67 @@ class CallTests(Base):
 # ---------------------------------------------------------------------------
 
 
+class OwnedLock:
+    """A plain (non-reentrant) lock that records which thread holds it. A test can then ask
+    whether a given thread holds it, which doesn't depend on what other threads are doing (#265)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.owner: int | None = None
+
+    def __enter__(self) -> None:
+        self._lock.acquire()
+        self.owner = threading.get_ident()
+
+    def __exit__(self, *_: Any) -> None:
+        self.owner = None
+        self._lock.release()
+
+
 class GameTests(Base):
     def test_a_blocked_model_never_blocks_the_game(self) -> None:
-        """Over HTTP, for start, intent, decision, view, table and shutdown. Each queues its job
-        only after the lock is free."""
-        release, held = threading.Event(), []
-        self.addCleanup(release.set)
+        """Over HTTP, for start, intent, decision, view, table and shutdown. No thread queues a
+        job, or waits for a model call, while it holds the game lock.
+
+        The model never answers and its calls never time out, so a step that waits for it can't
+        finish. The only time limits (60 s here, 120 s in the HTTP client) just make a broken
+        build fail instead of hanging."""
+        release, called = threading.Event(), threading.Event()
+        callers: set[int] = set()  # the threads that wait for a model call
+        held: list[bool] = []
         box: dict[str, DMGame] = {}
 
         def reply(kind: str, data: dict[str, Any]) -> Any:
-            free = box["game"].lock.acquire(timeout=5)
-            held.append(not free)
-            if free:
-                box["game"].lock.release()
-            release.wait(30)
+            held.append(box["game"].lock.owner in callers)
+            called.set()
+            release.wait()
             return good(kind, data)
 
         fake = Fake(reply)
-        game = box["game"] = self.game(fake, start=False)
-        enqueue, unlocked = game.live.enqueue, []
+        game = box["game"] = self.game(fake, start=False, timeout_s=threading.TIMEOUT_MAX / 2)
+        self.addCleanup(release.set)  # added after the game's own cleanup, so it runs first
+        lock = game.lock = OwnedLock()  # type: ignore[assignment]
+        enqueue, request, unlocked = game.live.enqueue, game.live.driver.request, []
 
         def spy(job: ln.Job) -> bool:
-            unlocked.append(game.lock.acquire(blocking=False))
-            if unlocked[-1]:
-                game.lock.release()
+            unlocked.append(lock.owner != threading.get_ident())
             return enqueue(job)
 
+        def spy_request(*args: Any, **kw: Any) -> Any:  # runs on the thread that then waits
+            callers.add(threading.get_ident())
+            return request(*args, **kw)
+
         game.live.enqueue = spy  # type: ignore[method-assign]
+        game.live.driver.request = spy_request  # type: ignore[method-assign]
         live = tw._Live.__new__(tw._Live)
         live.module, live.game, live.bodies = game.module, game, []
         live.server = DMServer(game, port=0)
         live.port, live.token = live.server.port, live.server.token
         live.origin = f"http://127.0.0.1:{live.port}"
         threading.Thread(target=live.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
-        start = time.monotonic()
         self.assertEqual(live.api("POST", "/api/dm/start", {"seats": seat_list(("human", "human", "ai"))})[0], 200)
         self.assertEqual(len(unlocked), 2)
+        self.assertTrue(called.wait(60), "the rest runs with a model call in progress")
         status, body = live.intent({"type": "wait", "actor_id": "bram"})
         self.assertEqual(status, 200, body)
         for path in ("/api/dm/view?viewer=bram", "/api/dm/view?viewer=talia", "/api/dm/table"):
@@ -872,10 +897,12 @@ class GameTests(Base):
             self.assertEqual(status, 200, body)
         self.assertGreater(len(unlocked), before)
         self.assertFalse(game.live._closed)
-        live.close()
+        closer = threading.Thread(target=live.close, daemon=True)
+        closer.start()
+        closer.join(60)
+        self.assertFalse(closer.is_alive(), "closing the server doesn't wait for the model")
         self.assertTrue(game.live._closed, "closing the server stops the narrator")
-        self.assertLess(time.monotonic() - start, 10, "nothing waited for the model")
-        self.assertTrue(all(unlocked))
+        self.assertTrue(all(unlocked), "no job is queued by a thread that holds the game lock")
         self.assertTrue(fake.calls)
         self.assertEqual(set(held), {False}, "no model call runs under the game lock")
 
