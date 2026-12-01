@@ -69,13 +69,17 @@ class ReplayCache:
         self._heap: list[tuple[int, str]] = []
 
     def check_and_record(self, nonce: str, now: int) -> bool:
-        """Return True and record nonce if unseen in the active window; False on replay."""
+        """Return True and record nonce if unseen in the active window; False on replay or when full.
+
+        A full cache rejects the new nonce. Dropping one that is still inside the window would let a
+        caller replay it.
+        """
         with self._lock:
             self._evict_expired_locked(now)
             if nonce in self._entries:
                 return False
-            while len(self._entries) >= self.max_entries:
-                self._evict_oldest_locked()
+            if len(self._entries) >= self.max_entries:
+                return False
             self._entries[nonce] = now
             heapq.heappush(self._heap, (now, nonce))
             return True
@@ -85,16 +89,6 @@ class ReplayCache:
             seen_ts, old_nonce = heapq.heappop(self._heap)
             if self._entries.get(old_nonce) == seen_ts:
                 del self._entries[old_nonce]
-
-    def _evict_oldest_locked(self) -> None:
-        while self._heap:
-            seen_ts, old_nonce = heapq.heappop(self._heap)
-            if self._entries.get(old_nonce) == seen_ts:
-                del self._entries[old_nonce]
-                return
-        if self._entries:
-            oldest_key = next(iter(self._entries))
-            del self._entries[oldest_key]
 
 
 def canonical_string(
@@ -282,7 +276,10 @@ def verify_platform_header(
     if not hmac.compare_digest(sig, expected):
         raise PlatformHeaderError("Invalid platform header signature.")
 
-    if replay_cache is not None and not replay_cache.check_and_record(nonce, now):
+    # After signature and skew, so a bad header still fails for its own reason when no cache is passed.
+    if replay_cache is None:
+        raise PlatformHeaderError("Replay cache is required.")
+    if not replay_cache.check_and_record(nonce, now):
         raise PlatformHeaderError("Platform header replay detected.")
 
     return VerifiedPrincipal(
