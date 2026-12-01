@@ -60,7 +60,8 @@ OPENDM_FORWARD_REQUEST_HEADERS: tuple[str, ...] = (
 _OPENDM_PREFIXES = ("/v1/", "/play/", "/j/", "/v/")
 _LOOPBACK_UPSTREAM_RE = re.compile(r"\Ahttp://127\.0\.0\.1:([1-9][0-9]{0,4})\Z")
 _SEAT_KEY_RE = re.compile(r"\A/v1/games/([A-Za-z0-9_-]{1,64})/seats/([A-Za-z0-9_-]{1,64})(?:/|\Z)")
-_SAY_RE = re.compile(r"\A/v1/games/[^/]+/seats/[^/]+/say\Z")
+# Case-insensitive on the last segment only; the rest of the path stays case-sensitive.
+_SAY_RE = re.compile(r"\A/v1/games/[^/]+/seats/[^/]+/(?i:say)\Z")
 _CHAT_RE = re.compile(r"\A/v1/games/[^/]+/seats/[^/]+/chat\Z")
 _ACTION_RE = re.compile(r"\A/v1/games/[^/]+/seats/[^/]+/actions\Z")
 _EVENTS_RE = re.compile(r"\A/v1/games/[^/]+/seats/[^/]+/events\Z")

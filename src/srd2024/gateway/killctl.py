@@ -81,7 +81,7 @@ class KillSwitches:
         if state not in _KILL_STATES:
             raise ValueError(f"Unknown kill state {state!r}; expected one of {_KILL_STATES}.")
 
-        self._config.data_dir.mkdir(parents=True, exist_ok=True)
+        ensure_private_data_dir(self._config.data_dir)
         target = self._file_for_scope(scope)
         target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -94,6 +94,12 @@ class KillSwitches:
             audit.write("killctl", scope=scope, state=state)
 
         return self.status()
+
+
+def ensure_private_data_dir(data_dir: Path) -> None:
+    """Create `data_dir` and force mode 0700. mkdir's mode is masked by umask."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.chmod(0o700)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -114,10 +120,10 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     config = load_config(args.config)
     switches = KillSwitches(config)
+    ensure_private_data_dir(config.data_dir)
     if args.cmd == "status":
         status = switches.status()
     else:
-        config.data_dir.mkdir(parents=True, exist_ok=True)
         audit = AuditLog(config.data_dir / "audit.jsonl", clock=time.time)
         status = switches.set_switch(args.cmd, args.state, audit=audit)
     print(json.dumps(status, indent=2, sort_keys=True))

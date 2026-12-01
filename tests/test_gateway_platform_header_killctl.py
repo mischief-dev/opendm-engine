@@ -100,6 +100,7 @@ class TestPlatformHeader(unittest.TestCase):
             ("POST", "/dm/say", "seat:seat-42", ("say2",), frozenset({"say2"})),
             ("DELETE", "/session/9", "dm:dm_99", ("say2", "ai", "ai"), frozenset({"ai", "say2"})),
         ]
+        cache = ReplayCache()
         for method, target, principal, flags_in, expected_flags in cases:
             with self.subTest(method=method, principal=principal, flags_in=flags_in):
                 hdr = sign_platform_header(
@@ -116,6 +117,7 @@ class TestPlatformHeader(unittest.TestCase):
                     method=method.upper(),
                     target=target,
                     clock=clock,
+                    replay_cache=cache,
                 )
                 self.assertIsInstance(verified, VerifiedPrincipal)
                 self.assertEqual(verified.principal, principal)
@@ -203,6 +205,7 @@ class TestPlatformHeader(unittest.TestCase):
         now = 1_750_001_000
         clock = lambda: float(now)
 
+        cache = ReplayCache()
         for delta in (-MAX_CLOCK_SKEW_S, 0, MAX_CLOCK_SKEW_S):
             hdr = sign_platform_header(
                 secret=secret,
@@ -211,7 +214,9 @@ class TestPlatformHeader(unittest.TestCase):
                 principal="platform",
                 ts=now + delta,
             )
-            verified = verify_platform_header(hdr, secret=secret, method="GET", target="/ok", clock=clock)
+            verified = verify_platform_header(
+                hdr, secret=secret, method="GET", target="/ok", clock=clock, replay_cache=cache,
+            )
             self.assertEqual(verified.ts, now + delta)
 
         for delta in (-(MAX_CLOCK_SKEW_S + 1), MAX_CLOCK_SKEW_S + 1):
@@ -307,9 +312,14 @@ class TestPlatformHeader(unittest.TestCase):
 
     def test_replay_cache_bounded_and_thread_safe(self) -> None:
         cache = ReplayCache(window_s=120, max_entries=5)
-        for i in range(20):
+        for i in range(5):
             self.assertTrue(cache.check_and_record(f"nonce_item_{i:06d}", 1000 + i))
-        self.assertLessEqual(len(cache._entries), 5)
+        for i in range(5, 20):
+            self.assertFalse(cache.check_and_record(f"nonce_item_{i:06d}", 1000 + i))
+        self.assertEqual(set(cache._entries), {f"nonce_item_{i:06d}" for i in range(5)})
+        # Still inside the window: the first nonce is a replay, and it was not evicted to make room.
+        self.assertFalse(cache.check_and_record("nonce_item_000000", 1100))
+        self.assertIn("nonce_item_000000", cache._entries)
 
         # Concurrent check_and_record for the same nonce: exactly one thread wins.
         shared_cache = ReplayCache(window_s=120, max_entries=1000)
@@ -330,6 +340,46 @@ class TestPlatformHeader(unittest.TestCase):
             t.join()
         self.assertEqual(results.count(True), 1)
         self.assertEqual(results.count(False), 15)
+
+    def test_replay_cache_full_accepts_again_after_expiry(self) -> None:
+        cache = ReplayCache(window_s=120, max_entries=1)
+        self.assertTrue(cache.check_and_record("nonce_a", 1000))
+        self.assertFalse(cache.check_and_record("nonce_b", 1000))
+        self.assertFalse(cache.check_and_record("nonce_a", 1120))
+        self.assertTrue(cache.check_and_record("nonce_b", 1121))
+
+    def test_verify_requires_replay_cache(self) -> None:
+        secret = _ephemeral_secret("cache-required")
+        now = 1_750_006_000
+        clock = lambda: float(now)
+        hdr = sign_platform_header(
+            secret=secret,
+            method="POST",
+            target="/v1/turn",
+            principal="platform",
+            ts=now,
+            clock=clock,
+        )
+        with self.assertRaises(PlatformHeaderError) as cm:
+            verify_platform_header(
+                hdr,
+                secret=secret,
+                method="POST",
+                target="/v1/turn",
+                clock=clock,
+                replay_cache=None,
+            )
+        self.assertEqual(str(cm.exception), "Replay cache is required.")
+        verified = verify_platform_header(
+            hdr,
+            secret=secret,
+            method="POST",
+            target="/v1/turn",
+            clock=clock,
+            replay_cache=ReplayCache(),
+        )
+        self.assertIsInstance(verified, VerifiedPrincipal)
+        self.assertEqual(verified.principal, "platform")
 
     def test_sign_input_validation(self) -> None:
         secret = _ephemeral_secret("val")
@@ -569,8 +619,14 @@ class TestKillSwitchesAndCli(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 return json.loads(buf.getvalue())
 
+            data_dir.mkdir(parents=True, exist_ok=True)
+            data_dir.chmod(0o755)
             self.assertEqual(run_cli("status"), {"all_off": False, "ai_off": False, "say2_off": False})
+            self.assertEqual(data_dir.stat().st_mode & 0o777, 0o700)
+
+            data_dir.chmod(0o755)
             self.assertEqual(run_cli("ai", "off"), {"all_off": False, "ai_off": True, "say2_off": False})
+            self.assertEqual(data_dir.stat().st_mode & 0o777, 0o700)
             self.assertTrue((data_dir / "KILL_AI").exists())
 
             self.assertEqual(run_cli("say2", "off"), {"all_off": False, "ai_off": True, "say2_off": True})
