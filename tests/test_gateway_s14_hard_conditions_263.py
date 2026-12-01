@@ -237,6 +237,86 @@ class TestCondition1ConflictingContentLength(unittest.TestCase):
                     self.assertEqual(raw.count(b"HTTP/1.1 "), 1, raw)
 
 
+class TestUnreadBodyClosesConnection(unittest.TestCase):
+    """MF1 (#267 review): a body the gateway doesn't read must never be parsed as the next request."""
+
+    SMUGGLED = b"GET /no-such-route HTTP/1.1\r\nHost: playtest.example.test\r\n\r\n"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.gw = Gateway(_make_config(Path(tmp.name) / "gw"), clock=_FakeClock())
+        self.gw.access_log = lambda _line: None
+        self.gw.start()
+        self.addCleanup(self.gw.shutdown)
+        code = self.gw.store.create_invite("alice", 7)
+        redeemed = self.gw.store.redeem_invite(
+            code, max_testers=5, session_ttl_days=30, start_tokens=1, token_ttl_days=30
+        )
+        assert redeemed is not None
+        self.cookie = f"Cookie: __Host-srdpt={redeemed[1]}\r\n"
+
+    def _send(self, method: str, path: str, *, cookie: str = "", then: bytes = b"") -> tuple[bytes, bool]:
+        """Send one request whose body is itself a request, then `then`. Returns everything the
+        server sent, and whether the server closed the connection. Our side stays open."""
+        head = (
+            f"{method} {path} HTTP/1.1\r\nHost: playtest.example.test\r\n{cookie}"
+            f"Content-Length: {len(self.SMUGGLED)}\r\n\r\n"
+        )
+        got = b""
+        with socket.create_connection(self.gw.public_server.server_address[:2], timeout=5) as s:
+            s.sendall(head.encode("ascii") + self.SMUGGLED + then)
+            s.settimeout(2)
+            try:
+                while chunk := s.recv(4096):
+                    got += chunk
+            except TimeoutError:
+                return got, False
+        return got, True
+
+    def _assert_one_response_then_close(self, status: int, method: str, path: str, *, cookie: str = "") -> None:
+        raw, closed = self._send(method, path, cookie=cookie)
+        self.assertTrue(raw.startswith(f"HTTP/1.1 {status} ".encode("ascii")), raw)
+        self.assertEqual(raw.count(b"HTTP/1.1 "), 1, raw)
+        self.assertIn(b"connection: close", raw.split(b"\r\n\r\n", 1)[0].lower())
+        self.assertTrue(closed, "the server must close the connection")
+
+    def test_healthz(self) -> None:
+        for method in ("POST", "GET", "HEAD"):
+            with self.subTest(method=method):
+                self._assert_one_response_then_close(200, method, "/healthz")
+
+    def test_invite(self) -> None:
+        with self.subTest(case="invalid code"):
+            self._assert_one_response_then_close(404, "GET", "/i/not-a-code")
+        with self.subTest(case="redeemed"):  # writes its own headers, without _reply
+            self._assert_one_response_then_close(200, "GET", f"/i/{self.gw.store.create_invite('bob', 7)}")
+        with self.subTest(case="rate limited"), mock.patch.object(self.gw.invite_rate, "allow", return_value=False):
+            self._assert_one_response_then_close(429, "GET", "/i/not-a-code")
+
+    def test_unauthenticated_401(self) -> None:
+        for method in ("POST", "GET"):
+            with self.subTest(method=method):
+                self._assert_one_response_then_close(401, method, "/")
+
+    def test_tester_rate_limit_429(self) -> None:
+        with mock.patch.object(self.gw.tester_rate, "allow", return_value=False):
+            self._assert_one_response_then_close(429, "POST", "/", cookie=self.cookie)
+
+    def test_feedback_pending(self) -> None:
+        self._assert_one_response_then_close(200, "GET", "/gw/feedback/pending", cookie=self.cookie)
+
+    def test_a_body_that_was_read_keeps_the_connection_open(self) -> None:
+        after = b"GET /healthz HTTP/1.1\r\nHost: playtest.example.test\r\nConnection: close\r\n\r\n"
+        with mock.patch.object(self.gw.children, "get_or_spawn", return_value=None):
+            raw, closed = self._send("POST", "/", cookie=self.cookie, then=after)
+        # The proxy reads the whole body, so the next response is for `after`, not for the body.
+        self.assertTrue(raw.startswith(b"HTTP/1.1 503 "), raw)
+        self.assertEqual(raw.count(b"HTTP/1.1 "), 2, raw)
+        self.assertIn(b"HTTP/1.1 200 ", raw)
+        self.assertTrue(closed)
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Condition 2: Kill-file check fails safe (missing file -> on; any other OSError -> off)
 # ---------------------------------------------------------------------------------------------------------------
@@ -267,6 +347,15 @@ class TestCondition2KillFileFailSafe(unittest.TestCase):
             self.assertTrue(switches.is_ai_off())
             self.assertTrue(switches.is_say2_off())
             self.assertEqual(switches.active_flags(), ("ai", "say2"))
+
+    def test_dangling_symlink_at_kill_ai_is_off(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            switches = KillSwitches(_make_config(Path(tmp)))
+            switches.ai_file.symlink_to(Path(tmp) / "missing-target")
+            self.assertFalse(switches.ai_file.exists())  # exists() follows the link, so it would say "on"
+            self.assertTrue(switches.is_ai_off())
+            self.assertEqual(switches.active_flags(), ("ai",))
+            self.assertFalse(switches.is_all_off())
 
     def test_oserrors_fail_safe_as_off(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -633,6 +722,39 @@ class TestCondition3SSECapCountsUpstreamResponses(unittest.TestCase):
             self.assertEqual(out["return_status"], 200)
         self.assertEqual(self.proxy._sse_active, {})
 
+    def test_closing_one_of_five_streams_frees_exactly_one_slot(self) -> None:
+        feed_path = "/v1/games/g1/seats/s1/feed"
+        streams = []
+        for i in range(OPENDM_MAX_SSE_PER_SEAT):
+            t, ready, out = self._open_stream(path=feed_path)
+            self.assertTrue(ready.wait(timeout=5.0), f"stream {i + 1} did not start")
+            streams.append((t, out))
+
+        # Streams start one at a time, so the upstream's list is in the same order.
+        self.upstream.sse_streams[0][1].set()
+        streams[0][0].join(timeout=5.0)
+        self.assertFalse(streams[0][0].is_alive())
+        self.assertEqual(self.proxy._sse_active.get("seat:g1:s1"), OPENDM_MAX_SSE_PER_SEAT - 1)
+
+        t_new, ready_new, out_new = self._open_stream(path=feed_path)
+        self.assertTrue(ready_new.wait(timeout=5.0))
+        self.assertEqual(out_new.get("sse_status"), 200)
+        self.assertTrue(all(t.is_alive() for t, _ in streams[1:]), "the other 4 streams stay up")
+        self.assertEqual(self.proxy._sse_active.get("seat:g1:s1"), OPENDM_MAX_SSE_PER_SEAT)
+
+        # Only one slot was freed, so the next stream is refused.
+        t_over, ready_over, out_over = self._open_stream(path=feed_path)
+        self.assertTrue(ready_over.wait(timeout=5.0))
+        t_over.join(timeout=5.0)
+        self.assertEqual(out_over["return_status"], 429)
+        self.assertTrue(all(t.is_alive() for t in (*(t for t, _ in streams[1:]), t_new)))
+
+        self.upstream.release_all_sse()
+        for t in (*(t for t, _ in streams[1:]), t_new):
+            t.join(timeout=5.0)
+            self.assertFalse(t.is_alive())
+        self.assertEqual(self.proxy._sse_active, {})
+
     def test_view_route_upstream_event_stream_is_also_capped(self) -> None:
         # /v/<tok> classifies as "view", NOT "sse" — upstream event-stream responses must still be capped at 5
         view_path = "/v/viewtok123"
@@ -749,6 +871,14 @@ class TestS14HardConditionMutants263(unittest.TestCase):
                 "TestCondition3SSECapCountsUpstreamResponses."
                 "test_non_sse_request_class_upstream_event_stream_is_capped"
             ),
+        )
+
+    def test_mutant_4_unread_body_keeps_connection_open_is_caught(self) -> None:
+        self._assert_mutant_killed(
+            rel_source="src/srd2024/gateway/server.py",
+            old_snippet="        if self._unread:\n",
+            new_snippet="        if False:\n",
+            target_test="tests.test_gateway_s14_hard_conditions_263.TestUnreadBodyClosesConnection.test_healthz",
         )
 
 
