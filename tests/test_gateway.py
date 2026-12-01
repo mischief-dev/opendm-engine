@@ -532,6 +532,32 @@ class TestKillSwitchAndAudit(GatewayCase):
         self.gw.set_kill(False)
         self.assertEqual(self.req("GET", "/healthz")[0], 200)
 
+    def test_kill_file_recreate_during_clear_keeps_killed(self) -> None:
+        """#269: recreate between the off peek and the locked clear must not drop the latch."""
+        from unittest import mock
+
+        kf = self.config.effective_kill_file
+        kf.touch()
+        self.assertTrue(self.gw.killed())
+        self.assertEqual(self.gw._kill_source, "kill_file")
+        kf.unlink()
+
+        real_is_all_off = self.gw.kill_switches.is_all_off
+        calls = {"n": 0}
+
+        def is_all_off_recreate() -> bool:
+            calls["n"] += 1
+            # First peek (outside the lock) sees the file gone; under the lock it is back.
+            if calls["n"] == 1:
+                return False
+            kf.touch()
+            return real_is_all_off()
+
+        with mock.patch.object(self.gw.kill_switches, "is_all_off", side_effect=is_all_off_recreate):
+            self.assertTrue(self.gw.killed())
+        self.assertEqual(self.gw._kill_source, "kill_file")
+        self.assertEqual(self.req("GET", "/healthz")[0], 503)
+
     def test_audit_log_has_events_and_no_secrets(self) -> None:
         code = self.gw.store.create_invite("alice", 7)
         _, headers, _ = self.req("GET", f"/i/{code}")

@@ -206,7 +206,12 @@ class Gateway:
         if self._killed:
             if self._kill_source == "kill_file" and not file_present:
                 with self._kill_lock:
-                    if self._killed and self._kill_source == "kill_file":
+                    # Re-check under the lock: a recreate between the peek and here must stay killed (#269).
+                    if (
+                        self._killed
+                        and self._kill_source == "kill_file"
+                        and not self.kill_switches.is_all_off()
+                    ):
                         self._killed = False
                         self._kill_source = None
                         self.audit.write("kill_off", source="kill_file_removed")
