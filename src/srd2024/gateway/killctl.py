@@ -23,6 +23,22 @@ KILL_SCOPES = ("ai", "say2", "all")
 _KILL_STATES = ("off", "on")
 
 
+def _kill_file_is_off(path: Path) -> bool:
+    """Fail-safe kill-file probe (#263).
+
+    Only a missing file (FileNotFoundError / ENOENT) means the capability is ON (False).
+    An existing file or any other OSError (e.g. PermissionError, NotADirectoryError,
+    ELOOP, EIO) fails safe by treating the capability as OFF (True).
+    """
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 class KillSwitches:
     """File-backed kill switch state derived from GatewayConfig."""
 
@@ -51,13 +67,13 @@ class KillSwitches:
         raise ValueError(f"Unknown kill scope {scope!r}; expected one of {KILL_SCOPES}.")
 
     def is_all_off(self) -> bool:
-        return self.all_file.exists()
+        return _kill_file_is_off(self.all_file)
 
     def is_ai_off(self) -> bool:
-        return self.ai_file.exists()
+        return _kill_file_is_off(self.ai_file)
 
     def is_say2_off(self) -> bool:
-        return self.say2_file.exists()
+        return _kill_file_is_off(self.say2_file)
 
     def active_flags(self) -> tuple[str, ...]:
         """Return sorted tuple of active non-all kill flags from ('ai', 'say2')."""

@@ -166,7 +166,7 @@ class Gateway:
         """Checked on every request and every second. A kill that the kill file engaged (`srd-gateway kill on`, run
         from another process) ends when the file is removed (`kill off`, #192); one engaged in-process with
         `set_kill(True)` stays latched until `set_kill(False)`."""
-        file_present = self.config.effective_kill_file.exists()
+        file_present = self.kill_switches.is_all_off()
         if self._killed:
             if self._kill_source == "kill_file" and not file_present:
                 with self._kill_lock:
@@ -189,9 +189,15 @@ class Gateway:
                 return
             self._killed = True
             self._kill_source = source
-        self.audit.write("kill_on", source=source)
+        try:
+            self.audit.write("kill_on", source=source)
+        except OSError:
+            pass
         n = self.children.stop_all(reason="kill")
-        self.audit.write("kill_children", stopped=n)
+        try:
+            self.audit.write("kill_children", stopped=n)
+        except OSError:
+            pass
 
     def set_kill(self, on: bool) -> None:
         kf = self.config.effective_kill_file
@@ -353,6 +359,8 @@ class _Base(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        if self.close_connection and not any(k.lower() == "connection" for k in (extra or {})):
+            self.send_header("Connection", "close")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -428,6 +436,7 @@ class _PublicHandler(_Base):
                 self.close_connection = True
                 self._json(503, {"error": "Paused."}, {"Retry-After": "300"})
                 return
+            content_length(self.headers, max_body=None)
             if path == "/healthz":
                 self._json(200, {"ok": True})
                 return
@@ -823,7 +832,7 @@ def main(argv: list[str] | None = None) -> int:
                          "tokens": store.token_balance(str(r["id"])),
                          "spent_today_usd": round(store.spent_today(str(r["id"])), 4)} for r in rows],
             "spent_today_usd": round(store.spent_today(), 4),
-            "kill": config.effective_kill_file.exists(),
+            "kill": KillSwitches(config).is_all_off(),
         }, indent=2))
         return 0
     return 2  # pragma: no cover

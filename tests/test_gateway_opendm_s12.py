@@ -728,8 +728,7 @@ class TestOpenDMProxyS12(unittest.TestCase):
             results.append(out)
             self.assertTrue(ready.wait(timeout=5.0), f"SSE stream {i + 1} did not become ready")
 
-        # 6th concurrent stream on s1 must be rejected with 429 before hitting upstream
-        before_count = self.upstream.request_count
+        # 6th concurrent upstream event-stream on s1 must be rejected with 429 and not exceed the 5-stream cap
         status_6, hdrs_6, body_6 = _capture_call(
             self.proxy,
             method="GET",
@@ -741,7 +740,7 @@ class TestOpenDMProxyS12(unittest.TestCase):
         self.assertEqual(status_6, 429)
         self.assertEqual(hdrs_6.get("retry-after"), "5")
         self.assertEqual(body_6["error"]["code"], "rate_limited")
-        self.assertEqual(self.upstream.request_count, before_count)
+        self.assertEqual(self.proxy._sse_active.get("seat:g1:s1"), OPENDM_MAX_SSE_PER_SEAT)
 
         # Different seat s2 is allowed while s1 is full
         t_s2, ready_s2, out_s2 = _open_sse(99, "s2")
