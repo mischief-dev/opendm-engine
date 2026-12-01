@@ -76,15 +76,33 @@ def read_sse_chunk(resp: Any, limit: int = SSE_MAX_LINE_BYTES) -> bytes | None:
     """Read one SSE line, or None when it is longer than `limit`.
 
     `b""` is EOF. A blank line (`b"\\n"`) is returned so the caller still forwards it.
-    `readline` is asked for `limit + 1` bytes so an over-long line cannot grow without bound.
+    Reads are issued in small `readline` asks (at most 1 KiB, and never more than one byte
+    past `limit`) so a chunked upstream cannot overshoot the cap by ~8 KiB in one call.
     A line of exactly `limit` bytes with no trailing CR/LF is treated as truncated.
     """
-    chunk = resp.readline(limit + 1)
-    if chunk == b"":
-        return b""
-    if len(chunk) > limit or (len(chunk) == limit and not chunk.endswith((b"\n", b"\r"))):
-        return None
-    return chunk
+    buf = bytearray()
+    while True:
+        room = limit + 1 - len(buf)
+        if room <= 0:
+            return None
+        ask = min(room, 1024)
+        piece = resp.readline(ask)
+        if piece == b"":
+            if not buf:
+                return b""
+            if len(buf) > limit or (len(buf) == limit and not buf.endswith((b"\n", b"\r"))):
+                return None
+            return bytes(buf)
+        buf.extend(piece)
+        if len(buf) > limit:
+            return None
+        if buf.endswith((b"\n", b"\r")):
+            return bytes(buf)
+        if len(piece) < ask:
+            # Short read without a newline: treat as the final partial line.
+            if len(buf) == limit and not buf.endswith((b"\n", b"\r")):
+                return None
+            return bytes(buf)
 
 
 # The invite interstitial (#213). A 303 from /i/<code> to / is a redirect inside a navigation that usually started
