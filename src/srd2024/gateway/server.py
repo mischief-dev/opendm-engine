@@ -18,6 +18,7 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import select
 import socket
 import sys
 import threading
@@ -70,6 +71,19 @@ GATEWAY_HEADERS = {
     "Cache-Control": "no-store",
 }
 _PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+
+def _client_disconnected(sock: socket.socket) -> bool:
+    """True when the peer has closed (or the socket is unusable). Non-blocking peek."""
+    try:
+        ready, _, _ = select.select([sock], [], [], 0)
+        if not ready:
+            return False
+        return sock.recv(1, socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)) == b""
+    except (BlockingIOError, InterruptedError):
+        return False
+    except OSError:
+        return True
 
 
 def read_sse_chunk(resp: Any, limit: int = SSE_MAX_LINE_BYTES) -> bytes | None:
@@ -705,7 +719,13 @@ class _PublicHandler(_Base):
                 return
             try:
                 while True:
-                    chunk = read_sse_chunk(resp)
+                    try:
+                        chunk = read_sse_chunk(resp)
+                    except TimeoutError:
+                        # Upstream poll woke us; free the seat slot if the client already left.
+                        if _client_disconnected(self.connection):
+                            return
+                        continue
                     if chunk is None or chunk == b"":
                         break
                     self.wfile.write(chunk)

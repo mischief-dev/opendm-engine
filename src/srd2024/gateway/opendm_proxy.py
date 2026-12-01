@@ -32,6 +32,9 @@ from .store import AuditLog
 OPENDM_MAX_BODY_BYTES = 64 * 1024
 OPENDM_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 OPENDM_MAX_SSE_PER_SEAT = 5
+# While proxying SSE, wake periodically so a dropped client can free its slot without waiting
+# for the next upstream byte (or the full 120s connect timeout).
+SSE_UPSTREAM_POLL_S = 5.0
 OPENDM_IP_RPM = 120
 OPENDM_JOIN_IP_RPM = 10
 OPENDM_SEAT_RPM = 240
@@ -89,6 +92,23 @@ def parse_loopback_upstream(url: str) -> tuple[str, int]:
 def is_opendm_path(path: str) -> bool:
     """Return True when `path` belongs to the OpenDM public route space."""
     return isinstance(path, str) and path.startswith(_OPENDM_PREFIXES)
+
+
+def _arm_sse_poll_timeout(conn: http.client.HTTPConnection, resp: Any, seconds: float) -> None:
+    """Apply a short socket timeout for SSE readline polls (client-drop detection)."""
+    socks: list[Any] = []
+    if conn.sock is not None:
+        socks.append(conn.sock)
+    fp = getattr(resp, "fp", None)
+    raw = getattr(fp, "raw", None) if fp is not None else None
+    for candidate in (getattr(raw, "_sock", None), getattr(fp, "_sock", None), getattr(resp, "_sock", None)):
+        if candidate is not None and candidate not in socks:
+            socks.append(candidate)
+    for sock in socks:
+        try:
+            sock.settimeout(seconds)
+        except OSError:
+            pass
 
 
 def extract_seat_key(path: str) -> str | None:
@@ -395,6 +415,8 @@ class OpenDMProxy:
                     return status
                 acquired_sse = True
                 if stream_sse is not None:
+                    # Short poll so a client drop during readline releases the seat slot promptly.
+                    _arm_sse_poll_timeout(conn, resp, SSE_UPSTREAM_POLL_S)
                     status = resp_status
                     stream_sse(resp_status, resp_headers, resp)
                     return status

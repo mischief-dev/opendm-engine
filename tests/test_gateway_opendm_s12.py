@@ -29,6 +29,7 @@ from srd2024.gateway.opendm_proxy import (
     OPENDM_MAX_SSE_PER_SEAT,
     OPENDM_SAY_RPM,
     OPENDM_SEAT_RPM,
+    SSE_UPSTREAM_POLL_S,
     OpenDMProxy,
     classify_opendm_route,
     extract_seat_key,
@@ -781,6 +782,35 @@ class TestOpenDMProxyS12(unittest.TestCase):
             self.assertFalse(t.is_alive())
         self.assertEqual(out_s2["return_status"], 200)
         self.assertEqual(out_new["return_status"], 200)
+        self.assertEqual(self.proxy._sse_active, {})
+
+    def test_sse_upstream_poll_timeout_is_armed(self) -> None:
+        """Event-stream proxying must not sit on the 120s connect timeout during readline."""
+        seen: dict[str, Any] = {}
+
+        def _stream_sse(status: int, headers: list[tuple[str, str]], resp: Any) -> None:
+            seen["status"] = status
+            sock = getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)
+            seen["timeout"] = sock.gettimeout() if sock is not None else None
+
+        def _write(status: int, headers: list[tuple[str, str]], data: bytes) -> None:
+            seen["write_status"] = status
+
+        status = self.proxy.forward_request(
+            method="GET",
+            path="/v1/games/g1/seats/s1/events",
+            target="/v1/games/g1/seats/s1/events",
+            incoming_headers={"Accept": "text/event-stream"},
+            body=b"",
+            client_ip="203.0.113.60",
+            principal="seat:g1:s1",
+            write_response=_write,
+            stream_sse=_stream_sse,
+        )
+        self.upstream.release_all_sse()
+        self.assertEqual(status, 200)
+        self.assertEqual(seen.get("status"), 200)
+        self.assertEqual(seen.get("timeout"), SSE_UPSTREAM_POLL_S)
         self.assertEqual(self.proxy._sse_active, {})
 
     # ---- 7. Upstream unavailable -> 502 ----
