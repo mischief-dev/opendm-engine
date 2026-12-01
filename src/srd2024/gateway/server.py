@@ -131,6 +131,9 @@ def _sse_fp_buffered_len(resp: Any) -> int:
     finally:
         if sock is not None and restore is not None:
             try:
+                # setblocking(True) clears any prior socket timeout (e.g. HTTPConnection's
+                # 120s → None). Harmless here: SSE upstream waits use select() polls, not
+                # sock.settimeout (#269 nit after #277).
                 sock.setblocking(restore)
             except OSError:
                 pass
