@@ -72,17 +72,21 @@ class ReplayCache:
         """Return True and record nonce if unseen in the active window; False on replay or when full.
 
         A full cache rejects the new nonce. Dropping one that is still inside the window would let a
-        caller replay it.
+        caller replay it. Use `reject_reason` after a False return to distinguish full vs replay.
         """
+        return self.admit(nonce, now) == "ok"
+
+    def admit(self, nonce: str, now: int) -> str:
+        """Return 'ok' and record, or 'replay' / 'full' without recording."""
         with self._lock:
             self._evict_expired_locked(now)
             if nonce in self._entries:
-                return False
+                return "replay"
             if len(self._entries) >= self.max_entries:
-                return False
+                return "full"
             self._entries[nonce] = now
             heapq.heappush(self._heap, (now, nonce))
-            return True
+            return "ok"
 
     def _evict_expired_locked(self, now: int) -> None:
         while self._heap and (now - self._heap[0][0]) > self.window_s:
@@ -279,7 +283,10 @@ def verify_platform_header(
     # After signature and skew, so a bad header still fails for its own reason when no cache is passed.
     if replay_cache is None:
         raise PlatformHeaderError("Replay cache is required.")
-    if not replay_cache.check_and_record(nonce, now):
+    admitted = replay_cache.admit(nonce, now)
+    if admitted == "full":
+        raise PlatformHeaderError("Platform header replay cache full.")
+    if admitted != "ok":
         raise PlatformHeaderError("Platform header replay detected.")
 
     return VerifiedPrincipal(

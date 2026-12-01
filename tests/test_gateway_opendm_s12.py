@@ -336,7 +336,10 @@ class TestOpenDMProxyS12(unittest.TestCase):
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/say"), "say")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/Say"), "say")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/SAY"), "say")
+        self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/say/"), "say")
+        self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/SAY/"), "say")
         self.assertEqual(classify_opendm_route("GET", "/v1/games/g1/seats/s1/SAY"), "api")
+        self.assertEqual(classify_opendm_route("GET", "/v1/games/g1/seats/s1/say/"), "api")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/Chat"), "api")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/chat"), "chat")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/actions"), "action")
@@ -888,8 +891,11 @@ class _ChunkedBody:
     def __init__(self, data: bytes) -> None:
         self._data = data
         self._pos = 0
+        self.max_ask = 0
 
     def readline(self, limit: int = -1) -> bytes:
+        if limit is not None and limit >= 0:
+            self.max_ask = max(self.max_ask, limit)
         if self._pos >= len(self._data):
             return b""
         rest = self._data[self._pos :]
@@ -960,14 +966,22 @@ class TestGatewayS12Followups(unittest.TestCase):
         exact = b"a" * (SSE_MAX_LINE_BYTES - 1) + b"\n"
         self.assertEqual(read_sse_chunk(_ChunkedBody(exact)), exact)
 
-        over = b"b" * (SSE_MAX_LINE_BYTES + 10) + b"\n"
-        self.assertIsNone(read_sse_chunk(_ChunkedBody(over)))
+        over = _ChunkedBody(b"b" * (SSE_MAX_LINE_BYTES + 10) + b"\n")
+        self.assertIsNone(read_sse_chunk(over))
+        # Never ask readline for more than 1 KiB (and never more than one byte past the cap).
+        self.assertLessEqual(over.max_ask, 1024)
 
         no_nl = b"c" * SSE_MAX_LINE_BYTES
         self.assertIsNone(read_sse_chunk(_ChunkedBody(no_nl)))
 
         # A short final line with no newline is still forwarded.
         self.assertEqual(read_sse_chunk(_ChunkedBody(b"data: tail")), b"data: tail")
+
+        # Oversized lines must not be fetched with a single (limit+8KiB)-sized ask.
+        huge = _ChunkedBody(b"d" * (SSE_MAX_LINE_BYTES + 8192) + b"\n")
+        self.assertIsNone(read_sse_chunk(huge))
+        self.assertLessEqual(huge.max_ask, 1024)
+        self.assertLessEqual(huge._pos, SSE_MAX_LINE_BYTES + 1)
 
 
 class _FakeGeminiTransport:

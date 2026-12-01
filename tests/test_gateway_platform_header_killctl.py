@@ -341,6 +341,38 @@ class TestPlatformHeader(unittest.TestCase):
         self.assertEqual(results.count(True), 1)
         self.assertEqual(results.count(False), 15)
 
+
+    def test_verify_distinguishes_replay_cache_full(self) -> None:
+        secret = _ephemeral_secret("full")
+        cache = ReplayCache(window_s=120, max_entries=1)
+        current_time = [1_000]
+        clock = lambda: current_time[0]
+        first = sign_platform_header(
+            secret=secret,
+            method="GET",
+            target="/ok",
+            principal="seat:p1",
+            ts=current_time[0],
+            nonce="nonce_full_slot_01",
+        )
+        verify_platform_header(first, secret=secret, method="GET", target="/ok", clock=clock, replay_cache=cache)
+        second = sign_platform_header(
+            secret=secret,
+            method="GET",
+            target="/ok",
+            principal="seat:p1",
+            ts=current_time[0],
+            nonce="nonce_full_slot_02",
+        )
+        with self.assertRaises(PlatformHeaderError) as ctx:
+            verify_platform_header(second, secret=secret, method="GET", target="/ok", clock=clock, replay_cache=cache)
+        self.assertIn("replay cache full", str(ctx.exception).lower())
+        # Actual replay still uses the replay wording.
+        with self.assertRaises(PlatformHeaderError) as replay_ctx:
+            verify_platform_header(first, secret=secret, method="GET", target="/ok", clock=clock, replay_cache=cache)
+        self.assertIn("replay detected", str(replay_ctx.exception).lower())
+        self.assertNotIn("cache full", str(replay_ctx.exception).lower())
+
     def test_replay_cache_full_accepts_again_after_expiry(self) -> None:
         cache = ReplayCache(window_s=120, max_entries=1)
         self.assertTrue(cache.check_and_record("nonce_a", 1000))
