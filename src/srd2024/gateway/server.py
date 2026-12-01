@@ -92,35 +92,74 @@ def _client_disconnected(sock: socket.socket) -> bool:
         return True
 
 
-def _sse_fp_has_buffered(resp: Any) -> bool:
-    """True when resp.fp.peek shows buffered bytes (may be chunk framing, not body)."""
+def _sse_fp_buffered_len(resp: Any) -> int:
+    """Count bytes already in ``resp.fp``'s buffer without blocking.
+
+    Never call ``BufferedReader.peek`` while the underlying socket may block: on an empty
+    buffer peek issues a raw read. Prefer private buffer attrs when exposed; otherwise peek
+    with the socket temporarily non-blocking (#277 r2 MF1).
+    """
     fp = getattr(resp, "fp", None)
     if fp is None:
-        return False
-    peek = getattr(fp, "peek", None)
-    if callable(peek):
-        try:
-            return bool(peek(1))
-        except (OSError, ValueError):
-            return False
+        return 0
+    read_buf = getattr(fp, "_read_buf", None)
+    if isinstance(read_buf, (bytes, bytearray, memoryview)):
+        pos = int(getattr(fp, "_read_pos", 0) or 0)
+        return max(0, len(read_buf) - pos)
     for attr in ("_rbuf", "_buffer"):
         buf = getattr(fp, attr, None)
-        if isinstance(buf, (bytes, bytearray, memoryview)) and len(buf) > 0:
-            return True
-    return False
+        if isinstance(buf, (bytes, bytearray, memoryview)):
+            return len(buf)
+
+    peek = getattr(fp, "peek", None)
+    if not callable(peek):
+        return 0
+    raw = getattr(fp, "raw", None)
+    sock = getattr(raw, "_sock", None) if raw is not None else None
+    restore: bool | None = None
+    try:
+        if sock is not None:
+            restore = sock.getblocking()
+            sock.setblocking(False)
+        try:
+            buffered = peek()
+        except (BlockingIOError, InterruptedError):
+            return 0
+        except (OSError, ValueError):
+            return 0
+        return len(buffered) if buffered else 0
+    finally:
+        if sock is not None and restore is not None:
+            try:
+                sock.setblocking(restore)
+            except OSError:
+                pass
+
+
+def _sse_fp_has_buffered(resp: Any) -> bool:
+    """True when ``resp.fp`` already holds buffered bytes (may be chunk framing, not body)."""
+    return _sse_fp_buffered_len(resp) > 0
 
 
 def _sse_http_body_ready(resp: Any) -> bool:
     """True when http.client has decoded body bytes ready (safe to readline without blocking).
 
-    For chunked responses, `fp.peek` can show end-of-chunk framing (`\\r\\n`) while
-    `chunk_left == 0`; readline would then block on the next chunk. Only treat the buffer
-    as ready while still inside a chunk (`chunk_left > 0`).
+    For chunked responses:
+    - ``chunk_left > 0``: ready if any bytes are already buffered in the current chunk.
+    - ``chunk_left == 0``: finished a chunk; the next 2 buffered bytes are the chunk CRLF.
+      Anything beyond that means the next chunk size/body is already in ``http.client``'s
+      buffer — treat as ready so we do not ``select()``-stall on a quiet socket while a
+      second event from the same TCP burst sits unread (#277 r2 MF1).
+    Never use blocking ``BufferedReader.peek`` to decide readiness.
     """
+    n = _sse_fp_buffered_len(resp)
     chunk_left = getattr(resp, "chunk_left", None)
-    if chunk_left is not None:
-        return bool(chunk_left) and _sse_fp_has_buffered(resp)
-    return _sse_fp_has_buffered(resp)
+    if chunk_left is None:
+        return n > 0
+    if chunk_left > 0:
+        return n > 0
+    # End of chunk: trailer CRLF is 2 bytes; more means the next chunk is buffered.
+    return n > 2
 
 
 def _sse_upstream_selectable(resp: Any) -> Any | None:

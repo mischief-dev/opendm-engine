@@ -49,6 +49,7 @@ from srd2024.gateway.server import (
     SSE_MAX_LINE_BYTES,
     Gateway,
     _PublicHandler,
+    _sse_http_body_ready,
     read_sse_chunk,
     wait_sse_upstream_readable,
 )
@@ -79,7 +80,7 @@ class _FakeOpenDMServer(ThreadingHTTPServer):
         self._lock = threading.Lock()
         self.request_count = 0
         self.sse_streams: list[tuple[threading.Event, threading.Event]] = []
-        # "default" | "idle_then_extra" | "split_line" — see _handle_sse (#277 MF2).
+        # "default" | "idle_then_extra" | "split_line" | "two_chunks_one_write" — see _handle_sse.
         self.sse_mode = "default"
         self.sse_idle_s = 0.35
         super().__init__(("127.0.0.1", 0), _FakeOpenDMHandler)
@@ -193,6 +194,27 @@ class _FakeOpenDMHandler(BaseHTTPRequestHandler):
                 self._write_chunk(b"event: sp")
                 time.sleep(idle_s)
                 self._write_chunk(b"lit\ndata: across-wake\n\n")
+                release.set()
+                self._end_chunked()
+                return
+            if mode == "two_chunks_one_write":
+                # Two full SSE events in one TCP write (two chunk frames). After the gateway
+                # finishes event 1, chunk_left==0 while event 2 still sits in http.client's
+                # buffer — readiness must not wait on select() (#277 r2 MF1).
+                e1 = f"event: ready\ndata: {payload}\n\n".encode("utf-8")
+                e2 = b"event: second\ndata: already-buffered\n\n"
+                blob = (
+                    f"{len(e1):x}\r\n".encode("ascii")
+                    + e1
+                    + b"\r\n"
+                    + f"{len(e2):x}\r\n".encode("ascii")
+                    + e2
+                    + b"\r\n"
+                )
+                self.wfile.write(blob)
+                self.wfile.flush()
+                entered.set()
+                time.sleep(idle_s)
                 release.set()
                 self._end_chunked()
                 return
@@ -1038,6 +1060,75 @@ class TestOpenDMProxyS12(unittest.TestCase):
         t0 = time.monotonic()
         self.assertFalse(wait_sse_upstream_readable(_Resp(), 0.12))
         self.assertGreaterEqual(time.monotonic() - t0, 0.10)
+
+    def test_sse_http_body_ready_chunk_left_zero_needs_more_than_trailer(self) -> None:
+        """Unit: chunk_left==0 is ready only when more than the 2-byte chunk CRLF is buffered."""
+
+        class _FP:
+            def __init__(self, buf: bytes) -> None:
+                self._read_buf = buf
+                self._read_pos = 0
+
+        class _Resp:
+            def __init__(self, chunk_left: int | None, buf: bytes) -> None:
+                self.chunk_left = chunk_left
+                self.fp = _FP(buf)
+
+        self.assertFalse(_sse_http_body_ready(_Resp(0, b"")))
+        self.assertFalse(_sse_http_body_ready(_Resp(0, b"\r\n")))
+        self.assertTrue(_sse_http_body_ready(_Resp(0, b"\r\n12\r\n")))
+        self.assertTrue(_sse_http_body_ready(_Resp(5, b"x")))
+        self.assertFalse(_sse_http_body_ready(_Resp(5, b"")))
+        self.assertTrue(_sse_http_body_ready(_Resp(None, b"x")))
+
+    def test_sse_two_chunks_one_write_both_arrive_before_idle(self) -> None:
+        """#277 r2 MF1: two chunked events in one TCP write both arrive before upstream idle ends."""
+        idle_s = 0.40
+        self.upstream.sse_mode = "two_chunks_one_write"
+        self.upstream.sse_idle_s = idle_s
+        gw, host, port = self._start_gateway_over_upstream()
+        out: dict[str, Any] = {"body": b"", "elapsed": None}
+
+        def _read() -> None:
+            conn = http.client.HTTPConnection(host, port, timeout=10)
+            try:
+                conn.request("GET", "/v1/games/g1/seats/s1/events", headers={"Accept": "text/event-stream"})
+                resp = conn.getresponse()
+                out["status"] = resp.status
+                t0 = time.monotonic()
+                chunks: list[bytes] = []
+                while True:
+                    line = resp.readline()
+                    if not line:
+                        break
+                    chunks.append(line)
+                    if b"already-buffered" in line:
+                        out["elapsed"] = time.monotonic() - t0
+                        break
+                out["body"] = b"".join(chunks)
+            finally:
+                conn.close()
+
+        with mock.patch("srd2024.gateway.server.SSE_UPSTREAM_POLL_S", 0.15):
+            t = threading.Thread(target=_read, daemon=True)
+            t.start()
+            deadline = time.time() + 5.0
+            while time.time() < deadline and not self.upstream.sse_streams:
+                time.sleep(0.02)
+            self.assertTrue(self.upstream.sse_streams)
+            entered, release = self.upstream.sse_streams[-1]
+            self.assertTrue(entered.wait(timeout=5.0))
+            t.join(timeout=5.0)
+            self.assertFalse(t.is_alive())
+            release.set()
+        self.assertEqual(out.get("status"), 200)
+        self.assertIn(b"event: ready", out["body"])
+        self.assertIn(b"event: second", out["body"])
+        self.assertIn(b"data: already-buffered", out["body"])
+        self.assertIsNotNone(out.get("elapsed"))
+        # Must not have waited for the upstream idle (or a later close) to unblock event 2.
+        self.assertLess(float(out["elapsed"]), idle_s)
+        assert gw.opendm_proxy is not None
 
     # ---- 7. Upstream unavailable -> 502 ----
 
