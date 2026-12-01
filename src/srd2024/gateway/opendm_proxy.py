@@ -22,6 +22,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from typing import Any
+from urllib.parse import unquote
 
 from .httputil import SESSION_COOKIE, RateLimiter
 from .platform_header import PLATFORM_HEADER_NAME, sign_platform_header
@@ -61,7 +62,8 @@ _OPENDM_PREFIXES = ("/v1/", "/play/", "/j/", "/v/")
 _LOOPBACK_UPSTREAM_RE = re.compile(r"\Ahttp://127\.0\.0\.1:([1-9][0-9]{0,4})\Z")
 _SEAT_KEY_RE = re.compile(r"\A/v1/games/([A-Za-z0-9_-]{1,64})/seats/([A-Za-z0-9_-]{1,64})(?:/|\Z)")
 # Case-insensitive on the last segment only; the rest of the path stays case-sensitive.
-_SAY_RE = re.compile(r"\A/v1/games/[^/]+/seats/[^/]+/(?i:say)/?\Z")
+# Trailing slashes (say/, say//) and a decoded say%2F must still hit the say limiter.
+_SAY_RE = re.compile(r"\A/v1/games/[^/]+/seats/[^/]+/(?i:say)/*\Z")
 _CHAT_RE = re.compile(r"\A/v1/games/[^/]+/seats/[^/]+/chat\Z")
 _ACTION_RE = re.compile(r"\A/v1/games/[^/]+/seats/[^/]+/actions\Z")
 _EVENTS_RE = re.compile(r"\A/v1/games/[^/]+/seats/[^/]+/events\Z")
@@ -108,7 +110,8 @@ def classify_opendm_route(method: str, path: str, accept: str = "") -> str:
         return "view"
     if path.startswith("/play/"):
         return "board"
-    if method_u == "POST" and _SAY_RE.match(path):
+    # Decode once for say matching so say%2F cannot skip the say limiter after upstream normalize.
+    if method_u == "POST" and (_SAY_RE.match(path) or _SAY_RE.match(unquote(path))):
         return "say"
     if method_u == "POST" and _CHAT_RE.match(path):
         return "chat"
