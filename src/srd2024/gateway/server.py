@@ -58,8 +58,10 @@ FORWARD_REQUEST_HEADERS = (
 )
 DROP_RESPONSE_HEADERS = frozenset({
     "server", "date", "connection", "keep-alive", "transfer-encoding", "set-cookie", "content-length",
-    "proxy-authenticate", "trailer", "upgrade", "strict-transport-security",
+    "proxy-authenticate", "proxy-authorization", "te", "trailer", "upgrade", "strict-transport-security",
 })
+# Cap one SSE readline. A line this long is dropped and the stream ends.
+SSE_MAX_LINE_BYTES = 64 * 1024
 GATEWAY_HEADERS = {
     "Strict-Transport-Security": HSTS,
     "X-Content-Type-Options": "nosniff",
@@ -68,6 +70,21 @@ GATEWAY_HEADERS = {
     "Cache-Control": "no-store",
 }
 _PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+
+def read_sse_chunk(resp: Any, limit: int = SSE_MAX_LINE_BYTES) -> bytes | None:
+    """Read one SSE line, or None when it is longer than `limit`.
+
+    `b""` is EOF. A blank line (`b"\\n"`) is returned so the caller still forwards it.
+    `readline` is asked for `limit + 1` bytes so an over-long line cannot grow without bound.
+    A line of exactly `limit` bytes with no trailing CR/LF is treated as truncated.
+    """
+    chunk = resp.readline(limit + 1)
+    if chunk == b"":
+        return b""
+    if len(chunk) > limit or (len(chunk) == limit and not chunk.endswith((b"\n", b"\r"))):
+        return None
+    return chunk
 
 
 # The invite interstitial (#213). A 303 from /i/<code> to / is a redirect inside a navigation that usually started
@@ -660,8 +677,8 @@ class _PublicHandler(_Base):
                 return
             try:
                 while True:
-                    chunk = resp.readline()
-                    if not chunk:
+                    chunk = read_sse_chunk(resp)
+                    if chunk is None or chunk == b"":
                         break
                     self.wfile.write(chunk)
                     self.wfile.flush()

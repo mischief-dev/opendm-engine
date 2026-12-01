@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from srd2024.gateway.config import ConfigError, GatewayConfig, OpenDMConfig, Pricing, ProviderConfig, config_from_dict, load_config
-from srd2024.gateway.httputil import SESSION_COOKIE
+from srd2024.gateway.httputil import SESSION_COOKIE, RateLimiter
 from srd2024.gateway.killctl import KillSwitches, main as killctl_main
 from srd2024.gateway.opendm_proxy import (
     OPENDM_ACTION_RPM,
@@ -41,7 +41,13 @@ from srd2024.gateway.platform_header import (
     ReplayCache,
     verify_platform_header,
 )
-from srd2024.gateway.server import Gateway
+from srd2024.gateway.server import (
+    DROP_RESPONSE_HEADERS,
+    SSE_MAX_LINE_BYTES,
+    Gateway,
+    _PublicHandler,
+    read_sse_chunk,
+)
 from srd2024.gateway.store import AuditLog
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -328,6 +334,10 @@ class TestOpenDMProxyS12(unittest.TestCase):
         self.assertEqual(classify_opendm_route("GET", "/v/token123"), "view")
         self.assertEqual(classify_opendm_route("GET", "/play/g1"), "board")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/say"), "say")
+        self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/Say"), "say")
+        self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/SAY"), "say")
+        self.assertEqual(classify_opendm_route("GET", "/v1/games/g1/seats/s1/SAY"), "api")
+        self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/Chat"), "api")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/chat"), "chat")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/actions"), "action")
         self.assertEqual(classify_opendm_route("GET", "/v1/games/g1/seats/s1/events"), "sse")
@@ -430,6 +440,7 @@ class TestOpenDMProxyS12(unittest.TestCase):
             method="GET",
             target="/v1/games/g1/state",
             clock=self.wall_clock,
+            replay_cache=ReplayCache(),
         )
         self.assertEqual(verified_built.principal, "seat:g1:s1")
 
@@ -869,6 +880,94 @@ class TestOpenDMProxyS12(unittest.TestCase):
             self.assertEqual(rec["method"], "POST")
         statuses = {rec["status"] for rec in opendm_records}
         self.assertTrue({200, 413, 429}.issubset(statuses))
+
+
+class _ChunkedBody:
+    """Minimal readline stand-in for `read_sse_chunk`."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+        self._pos = 0
+
+    def readline(self, limit: int = -1) -> bytes:
+        if self._pos >= len(self._data):
+            return b""
+        rest = self._data[self._pos :]
+        if limit is not None and limit >= 0:
+            rest = rest[:limit]
+        nl = rest.find(b"\n")
+        take = rest if nl < 0 else rest[: nl + 1]
+        self._pos += len(take)
+        return take
+
+
+class TestGatewayS12Followups(unittest.TestCase):
+    def test_rate_limiter_evicts_one_oldest_key(self) -> None:
+        clock = {"t": 1_000.0}
+        lim = RateLimiter(0.0, 1, clock=lambda: clock["t"], max_keys=2)
+        self.assertTrue(lim.allow("a"))
+        clock["t"] = 1_001.0
+        self.assertTrue(lim.allow("b"))
+        self.assertFalse(lim.allow("b"))
+        self.assertEqual(set(lim._b), {"a", "b"})
+
+        clock["t"] = 1_002.0
+        self.assertTrue(lim.allow("c"))
+        self.assertEqual(set(lim._b), {"b", "c"})
+        # b is still depleted. clear() would have given it a fresh burst.
+        self.assertFalse(lim.allow("b"))
+
+        tied = RateLimiter(0.0, 1, clock=lambda: 5.0, max_keys=2)
+        self.assertTrue(tied.allow("b"))
+        self.assertTrue(tied.allow("a"))
+        self.assertTrue(tied.allow("c"))
+        self.assertEqual(set(tied._b), {"b", "c"})
+
+    def test_response_drops_te_and_proxy_authorization(self) -> None:
+        self.assertIn("te", DROP_RESPONSE_HEADERS)
+        self.assertIn("proxy-authorization", DROP_RESPONSE_HEADERS)
+        resp_headers = [
+            ("Te", "trailers"),
+            ("Proxy-Authorization", "Basic abc"),
+            ("X-Custom", "keep"),
+            ("Set-Cookie", "other=1"),
+            ("Cache-Control", "no-cache"),
+        ]
+        child_extra = {
+            k: v
+            for k, v in resp_headers
+            if k.lower() not in DROP_RESPONSE_HEADERS and k.lower() != "content-type"
+        }
+        self.assertEqual(set(child_extra), {"X-Custom", "Cache-Control"})
+
+        handler = object.__new__(_PublicHandler)
+        ctype, extra, has_cc = handler._filter_opendm_response_headers(resp_headers)
+        self.assertEqual(ctype, "application/octet-stream")
+        self.assertTrue(has_cc)
+        forwarded = {k.lower() for k, _ in extra}
+        self.assertNotIn("te", forwarded)
+        self.assertNotIn("proxy-authorization", forwarded)
+        self.assertIn("x-custom", forwarded)
+        self.assertIn("set-cookie", forwarded)
+
+    def test_sse_readline_is_capped(self) -> None:
+        short = _ChunkedBody(b"event: ready\n\ndata: ok\n")
+        self.assertEqual(read_sse_chunk(short), b"event: ready\n")
+        self.assertEqual(read_sse_chunk(short), b"\n")
+        self.assertEqual(read_sse_chunk(short), b"data: ok\n")
+        self.assertEqual(read_sse_chunk(short), b"")
+
+        exact = b"a" * (SSE_MAX_LINE_BYTES - 1) + b"\n"
+        self.assertEqual(read_sse_chunk(_ChunkedBody(exact)), exact)
+
+        over = b"b" * (SSE_MAX_LINE_BYTES + 10) + b"\n"
+        self.assertIsNone(read_sse_chunk(_ChunkedBody(over)))
+
+        no_nl = b"c" * SSE_MAX_LINE_BYTES
+        self.assertIsNone(read_sse_chunk(_ChunkedBody(no_nl)))
+
+        # A short final line with no newline is still forwarded.
+        self.assertEqual(read_sse_chunk(_ChunkedBody(b"data: tail")), b"data: tail")
 
 
 class _FakeGeminiTransport:

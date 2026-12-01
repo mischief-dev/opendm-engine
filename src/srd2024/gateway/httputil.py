@@ -185,6 +185,8 @@ class RateLimiter:
             if ok:
                 tokens -= cost
             if key not in self._b and len(self._b) >= self.max_keys:
-                self._b.clear()  # bounded memory; a reset only ever loosens briefly
+                # Drop one key. clear() would refill every bucket and loosen the limit.
+                oldest_key = min(self._b, key=lambda k: (self._b[k][1], k))
+                del self._b[oldest_key]
             self._b[key] = (tokens, now)
             return ok
