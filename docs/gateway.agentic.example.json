@@ -1,6 +1,7 @@
 {
   "public_origin": "https://opendm-agentic-orgid.sprites.app",
   "data_dir": "/srv/opendm-agentic/data",
+  "dm_enabled": true,
   "srd_web_cmd": ["/usr/bin/python3", "/opt/opendm/app/bin/srd-web"],
   "provider": {
     "auth": "bearer",

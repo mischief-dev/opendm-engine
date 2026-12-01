@@ -134,7 +134,10 @@ class Broker:
         if tester_id is None:
             return 401, {"error": "Unknown child."}
         kind = body.get("kind") if isinstance(body, dict) else None
-        if kind not in ("encounter", "dungeon", "dm"):
+        if not self.config.dm_enabled:
+            if kind not in ("encounter", "dungeon"):
+                return 400, {"error": "kind must be 'encounter' or 'dungeon'."}
+        elif kind not in ("encounter", "dungeon", "dm"):
             return 400, {"error": "kind must be 'encounter', 'dungeon', or 'dm'."}
         if kind == "dm" and self.ai_killed():
             return 503, {"error": "AI DM paused."}
@@ -264,7 +267,7 @@ class Broker:
 
     # ---- POST /broker/v1/chat/completions
 
-    def _clean_request(self, body: Any) -> tuple[dict[str, Any], int, str | None]:
+    def _clean_request(self, body: Any, *, dm_run: bool = False) -> tuple[dict[str, Any], int, str | None]:
         p = self.config.provider
         if not isinstance(body, dict):
             raise BadRequest(400, "Body must be a JSON object.")
@@ -283,13 +286,16 @@ class Broker:
         req_max = body.get("max_tokens", body.get("max_completion_tokens", p.max_tokens))
         if isinstance(req_max, bool) or not isinstance(req_max, int) or req_max < 1:
             req_max = p.max_tokens
-        call_kind = body.get("call_kind")
-        if call_kind is not None:
-            if not isinstance(call_kind, str) or call_kind not in DM_CALL_KINDS:
-                raise BadRequest(400, "call_kind must be one of writer, judge, rewrite, ending, ending_judge, parse.")
+        call_kind: str | None = None
+        if dm_run:
+            raw_ck = body.get("call_kind")
+            if raw_ck is not None:
+                if not isinstance(raw_ck, str) or raw_ck not in DM_CALL_KINDS:
+                    raise BadRequest(400, "call_kind must be one of writer, judge, rewrite, ending, ending_judge, parse.")
+                call_kind = raw_ck
         out: dict[str, Any] = dict(p.extra_body)
         out.update({"model": p.model, "messages": clean, "max_tokens": min(int(req_max), p.max_tokens)})
-        if "temperature" in body and body["temperature"] is not None:
+        if dm_run and "temperature" in body and body["temperature"] is not None:
             temp = body["temperature"]
             if isinstance(temp, bool) or not isinstance(temp, (int, float)):
                 raise BadRequest(400, "temperature must be a finite number in [0, 1].")
@@ -325,7 +331,7 @@ class Broker:
 
     # ---- upstream wire formats (#190)
 
-    def _upstream_request(self, req: dict[str, Any]) -> tuple[str, bytes]:
+    def _upstream_request(self, req: dict[str, Any], *, dm_run: bool = False) -> tuple[str, bytes]:
         p = self.config.provider
         if p.api == "openai":
             return f"{p.base_url}/chat/completions", json.dumps(req).encode("utf-8")
@@ -335,7 +341,7 @@ class Broker:
             turns, system = [{"role": "user", "content": "\n\n".join(system)}], []
         gen: dict[str, Any] = dict(p.extra_body)
         gen.update({"maxOutputTokens": req["max_tokens"], "candidateCount": 1})
-        if "temperature" in req:
+        if dm_run and self.config.dm_enabled and "temperature" in req:
             gen["temperature"] = req["temperature"]
         if p.thinking_level != "none":
             gen["thinkingConfig"] = {"thinkingLevel": p.thinking_level}
@@ -448,8 +454,9 @@ class Broker:
             with self._lock:
                 self._finish(run_id, tester_id, "expired")
             return 402, {"error": "Run expired.", "reason": "run_ended"}
+        is_dm = str(r["kind"]) == "dm" and self.config.dm_enabled
         try:
-            req, chars, call_kind = self._clean_request(body)
+            req, chars, call_kind = self._clean_request(body, dm_run=is_dm)
         except BadRequest as exc:
             return exc.status, {"error": exc.message}
         audit_extra: dict[str, Any] = {}
@@ -481,7 +488,7 @@ class Broker:
                     headers["x-goog-api-key"] = str(self._api_key)
                 else:
                     headers["Authorization"] = f"Bearer {self._api_key}"
-            url, wire = self._upstream_request(req)
+            url, wire = self._upstream_request(req, dm_run=is_dm)
             try:
                 status, raw = self.transport(url, headers, wire, p.timeout_s)
             except Exception:  # noqa: BLE001 - a transport that raises after send: treat the call as made

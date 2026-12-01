@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from srd2024.gateway.broker import Broker
-from srd2024.gateway.config import Caps, config_from_dict, load_config
+from srd2024.gateway.config import Caps, ConfigError, config_from_dict, load_config
 from srd2024.gateway.httputil import DM_CALL_KINDS, GAME_ID_RE
 from srd2024.gateway.server import Gateway
 from srd2024.gateway.store import AuditLog, Store, sha256_hex
@@ -90,6 +90,7 @@ def make_dm_config(
     limits: dict[str, Any] | None = None,
     thinking_level: str = "none",
     max_tokens: int = 1024,
+    dm_enabled: bool = True,
 ) -> Any:
     provider: dict[str, Any] = {
         "base_url": "https://generativelanguage.googleapis.com" if api == "gemini" else "https://provider.example.test/v1",
@@ -110,6 +111,7 @@ def make_dm_config(
     raw: dict[str, Any] = {
         "public_origin": ORIGIN,
         "data_dir": str(data_dir),
+        "dm_enabled": dm_enabled,
         "srd_web_cmd": [sys.executable, str(FAKE_CHILD)],
         "provider": provider,
         "caps": caps or {"per_run_usd": 2.00, "per_tester_day_usd": 4.00, "global_day_usd": 6.00},
@@ -148,6 +150,7 @@ class _BrokerHarness(unittest.TestCase):
         limits: dict[str, Any] | None = None,
         thinking_level: str = "none",
         max_tokens: int = 1024,
+        dm_enabled: bool = True,
         transport: Any = None,
         api_key: str | None = None,
         killed: Any = None,
@@ -169,6 +172,7 @@ class _BrokerHarness(unittest.TestCase):
             limits=limits,
             thinking_level=thinking_level,
             max_tokens=max_tokens,
+            dm_enabled=dm_enabled,
         )
         store = Store(data_dir / "gateway.sqlite3", clock=clock)
         self.addCleanup(store.close)
@@ -804,6 +808,104 @@ class TestAgenticConfigAndMigration(unittest.TestCase):
         self.assertEqual(agentic.provider.auth, "bearer")
         self.assertEqual(agentic.provider.extra_body, {"responseMimeType": "application/json"})
         self.assertEqual(agentic.caps, Caps(per_run_usd=2.00, per_tester_day_usd=4.00, global_day_usd=6.00))
+        self.assertTrue(agentic.dm_enabled)
+        self.assertFalse(arena.dm_enabled)
+
+    def test_arena_example_configs_reject_dm_kind_with_old_error(self) -> None:
+        # PR #260 r2 MF1: dm_enabled defaults to False; arena configs reject kind='dm' with the pre-change error.
+        import dataclasses
+
+        for name in ("gateway.sprite.example.json", "gateway.example.json"):
+            with self.subTest(config=name):
+                loaded = load_config(REPO_ROOT / "docs" / name)
+                self.assertFalse(loaded.dm_enabled)
+                with tempfile.TemporaryDirectory() as tmp:
+                    data_dir = Path(tmp) / "gw"
+                    cfg = dataclasses.replace(loaded, data_dir=data_dir)
+                    clock = Clock()
+                    store = Store(data_dir / "gateway.sqlite3", clock=clock)
+                    self.addCleanup(store.close)
+                    audit = AuditLog(data_dir / "audit.jsonl", clock=clock)
+                    tid = store.create_tester("alice", start_tokens=2, token_ttl_days=7)
+                    ck = secrets.token_urlsafe(32)
+                    broker = Broker(
+                        cfg,
+                        store,
+                        audit,
+                        tester_for_child_key=lambda k, _ck=ck, _tid=tid: _tid if k == _ck else None,
+                        killed=lambda: False,
+                        self_url=lambda: "http://127.0.0.1:1/broker",
+                        transport=FakeGeminiTransport(),
+                        api_key=secrets.token_urlsafe(24) if cfg.provider.auth == "bearer" else None,
+                    )
+                    code, resp = broker.issue_run(ck, {"kind": "dm", "game_id": "g1"})
+                    self.assertEqual(code, 400)
+                    self.assertEqual(resp, {"error": "kind must be 'encounter' or 'dungeon'."})
+
+        # Non-boolean dm_enabled fails closed at config load time.
+        raw_agentic = json.loads((REPO_ROOT / "docs" / "gateway.agentic.example.json").read_text(encoding="utf-8"))
+        for bad in ("true", 1, 0, None):
+            with self.subTest(bad_dm_enabled=bad):
+                with self.assertRaises(ConfigError):
+                    config_from_dict({**raw_agentic, "dm_enabled": bad})
+
+    def test_arena_encounter_drops_temperature_and_ignores_call_kind(self) -> None:
+        # PR #260 r2 MF2: non-dm runs drop temperature (even 0.0 from arena/agents.py) and ignore call_kind,
+        # preserving the exact pre-change generationConfig on Gemini.
+        for dm_enabled in (False, True):
+            for kind in ("encounter", "dungeon"):
+                with self.subTest(dm_enabled=dm_enabled, kind=kind):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        data_dir = Path(tmp) / "gw"
+                        cfg = make_dm_config(
+                            data_dir,
+                            api="gemini",
+                            auth="none",
+                            thinking_level="low",
+                            max_tokens=1024,
+                            dm_enabled=dm_enabled,
+                        )
+                        clock = Clock()
+                        store = Store(data_dir / "gateway.sqlite3", clock=clock)
+                        self.addCleanup(store.close)
+                        audit_path = data_dir / "audit.jsonl"
+                        audit = AuditLog(audit_path, clock=clock)
+                        transport = FakeGeminiTransport()
+                        tid = store.create_tester("alice", start_tokens=2, token_ttl_days=7)
+                        ck = secrets.token_urlsafe(32)
+                        broker = Broker(
+                            cfg,
+                            store,
+                            audit,
+                            tester_for_child_key=lambda k, _ck=ck, _tid=tid: _tid if k == _ck else None,
+                            killed=lambda: False,
+                            self_url=lambda: "http://127.0.0.1:1/broker",
+                            transport=transport,
+                        )
+                        code, run = broker.issue_run(ck, {"kind": kind})
+                        self.assertEqual(code, 200, run)
+                        code, out = broker.chat(
+                            run["run_bearer"],
+                            chat_body(max_tokens=512, temperature=0.0, call_kind="not_a_dm_call_kind"),
+                        )
+                        self.assertEqual(code, 200, out)
+                        self.assertEqual(len(transport.calls), 1)
+                        _, _, upstream_body = transport.calls[0]
+                        self.assertEqual(
+                            upstream_body["generationConfig"],
+                            {
+                                "maxOutputTokens": 512,
+                                "candidateCount": 1,
+                                "thinkingConfig": {"thinkingLevel": "low"},
+                            },
+                        )
+                        self.assertNotIn("temperature", upstream_body["generationConfig"])
+                        row = store.one("SELECT call_kind FROM calls WHERE run_id=?", (run["run_id"],))
+                        self.assertIsNotNone(row)
+                        self.assertIsNone(row["call_kind"])
+                        model_calls = [e for e in read_audit(audit_path) if e["event"] == "model_call"]
+                        self.assertEqual(len(model_calls), 1)
+                        self.assertNotIn("call_kind", model_calls[0])
 
     def test_pre_f8_sqlite_db_migrates_cleanly(self) -> None:
         pre_f8_schema = """

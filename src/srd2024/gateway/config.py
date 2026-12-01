@@ -166,6 +166,8 @@ class GatewayConfig:
     # #217: the narrator each child runs. "off" passes no --narrator; "offline" is the deterministic narrator;
     # "broker" is the AI DM, whose model calls go through this gateway's broker on the run's pass (metered by caps).
     narrator: str = "off"
+    # OpenDM Freeze F8: opt-in for kind="dm" broker runs. Off by default so arena configs stay byte-unchanged.
+    dm_enabled: bool = False
 
     @property
     def public_host(self) -> str:
@@ -323,6 +325,9 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
         after_playtest_days=int(_num(rr, "after_playtest_days", 30, lo=0, hi=365)),
         audit_days=int(_num(rr, "audit_days", 90, lo=1, hi=3650)),
     )
+    dm_enabled = raw.get("dm_enabled", False)
+    if not isinstance(dm_enabled, bool):
+        raise ConfigError("dm_enabled must be a boolean.")
     return GatewayConfig(
         public_origin=origin,
         data_dir=data_dir,
@@ -339,4 +344,5 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
         client_ip_header=cih,
         retention=retention,
         narrator=narrator,
+        dm_enabled=dm_enabled,
     )
