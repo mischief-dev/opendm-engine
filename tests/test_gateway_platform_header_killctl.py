@@ -429,13 +429,12 @@ class TestPlatformHeader(unittest.TestCase):
                 hostile.append(";".join(segs))
             else:
                 # Near-valid fields with bad sig or bad principal/flags
-                hostile.append(
-                    f"v1;p={rng.choice(['platform', 'host:a', 'bad:x', 'host:a\u202e'])}"
-                    f";ts={rng.choice([str(now), '+' + str(now), str(now - 999), 'nan'])}"
-                    f";n={''.join(rng.choice('abcd_-; ') for _ in range(rng.randint(5, 70)))}"
-                    f";k={rng.choice(['', 'ai', 'say2,ai', 'ai,ai', 'all', 'ai,'])}"
-                    f";sig={''.join(rng.choice('0123456789abcdefgZ') for _ in range(rng.choice([0, 32, 64, 65])))}"
-                )
+                p_val = rng.choice(["platform", "host:a", "bad:x", "host:a\u202e"])
+                ts_val = rng.choice([str(now), "+" + str(now), str(now - 999), "nan"])
+                n_val = "".join(rng.choice("abcd_-; ") for _ in range(rng.randint(5, 70)))
+                k_val = rng.choice(["", "ai", "say2,ai", "ai,ai", "all", "ai,"])
+                sig_val = "".join(rng.choice("0123456789abcdefgZ") for _ in range(rng.choice([0, 32, 64, 65])))
+                hostile.append(f"v1;p={p_val};ts={ts_val};n={n_val};k={k_val};sig={sig_val}")
 
         self.assertGreaterEqual(len(hostile), 250)
         for sample in hostile:
