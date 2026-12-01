@@ -72,7 +72,7 @@ class ReplayCache:
         """Return True and record nonce if unseen in the active window; False on replay or when full.
 
         A full cache rejects the new nonce. Dropping one that is still inside the window would let a
-        caller replay it. Use `reject_reason` after a False return to distinguish full vs replay.
+        caller replay it. Use `admit` to distinguish full vs replay (`'full'` / `'replay'`).
         """
         return self.admit(nonce, now) == "ok"
 
