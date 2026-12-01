@@ -25,7 +25,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .config import GatewayConfig, reserve_output_tokens
-from .httputil import RUN_ID_RE, BadRequest
+from .httputil import DM_CALL_KINDS, GAME_ID_RE, RUN_ID_RE, BadRequest
 from .store import AuditLog, Store, sha256_hex
 
 Transport = Callable[[str, dict[str, str], bytes, float], tuple[int, bytes]]
@@ -80,12 +80,14 @@ class Broker:
                  self_url: Callable[[], str],
                  transport: Transport = urllib_transport, api_key: str | None = None,
                  trace_reader: Callable[[str, str], dict[str, Any] | None] | None = None,
-                 question_for: Callable[[dict[str, Any] | None, str], dict[str, Any] | None] | None = None) -> None:
+                 question_for: Callable[[dict[str, Any] | None, str], dict[str, Any] | None] | None = None,
+                 ai_killed: Callable[[], bool] | None = None) -> None:
         self.config = config
         self.store = store
         self.audit = audit
         self.tester_for_child_key = tester_for_child_key
         self.killed = killed
+        self.ai_killed = ai_killed or (lambda: False)
         self.self_url = self_url
         self.transport = transport
         self._api_key = (api_key if api_key is not None else config.provider.read_key()) \
@@ -132,37 +134,52 @@ class Broker:
         if tester_id is None:
             return 401, {"error": "Unknown child."}
         kind = body.get("kind") if isinstance(body, dict) else None
-        if kind not in ("encounter", "dungeon"):
-            return 400, {"error": "kind must be 'encounter' or 'dungeon'."}
+        if kind not in ("encounter", "dungeon", "dm"):
+            return 400, {"error": "kind must be 'encounter', 'dungeon', or 'dm'."}
+        if kind == "dm" and self.ai_killed():
+            return 503, {"error": "AI DM paused."}
+        game_id: str | None = None
+        if kind == "dm":
+            raw_game_id = body.get("game_id")
+            if not isinstance(raw_game_id, str) or not GAME_ID_RE.fullmatch(raw_game_id):
+                return 400, {"error": "game_id is required for kind 'dm' (1..64 of A-Za-z0-9_-)."}
+            game_id = raw_game_id
         st = self.store
         key_hash = sha256_hex(child_key or "")
+        extra_audit: dict[str, Any] = {"game_id": game_id} if game_id is not None else {}
         with self._lock, st.tx():
-            prev = st.open_run(tester_id)
+            prev = st.open_run(tester_id, game_id=game_id)
             if prev is not None and prev["child_key_hash"] != key_hash and int(prev["expires_at"]) > st.now():
                 # #72 P1: a respawned child (after an idle reap) resuming its LLM checkpoint asks again. Hand it the
                 # same open run with a fresh bearer; no new token.
                 run_bearer = st.reattach_run(str(prev["run_id"]), key_hash)
-                self.audit.write("run_reattach", tester=tester_id, run=str(prev["run_id"]))
-                return 200, self._run_response(str(prev["run_id"]), run_bearer, int(prev["expires_at"]))
+                self.audit.write("run_reattach", tester=tester_id, run=str(prev["run_id"]), **extra_audit)
+                return 200, self._run_response(str(prev["run_id"]), run_bearer, int(prev["expires_at"]),
+                                               game_id=game_id)
             if prev is not None:  # the same child starting over without ending the old pass (or an expired pass)
                 self._finish(str(prev["run_id"]), tester_id, "superseded")
-            if st.pending_feedback_run(tester_id) is not None:
+            if kind != "dm" and st.pending_feedback_run(tester_id) is not None:
                 return 402, {"reason": "feedback_required"}
             if st.runs_today(tester_id) >= self.config.limits.max_runs_per_tester_day:
                 return 429, {"error": "Too many runs today."}
             if self.daily_headroom(tester_id) < self.min_call_cost():
-                self.audit.write("run_refused", tester=tester_id, reason="cap_reached")
+                self.audit.write("run_refused", tester=tester_id, reason="cap_reached", **extra_audit)
                 return 402, {"reason": "cap_reached"}
-            if st.token_balance(tester_id) < 1:
+            if kind != "dm" and st.token_balance(tester_id) < 1:
                 return 402, {"reason": "no_tokens"}
-            run_id, run_bearer = st.create_run(tester_id, kind, self.config.limits.run_ttl_s, key_hash)
-            st.spend_token(tester_id, run_id)
+            run_id, run_bearer = st.create_run(tester_id, kind, self.config.limits.run_ttl_s, key_hash,
+                                               game_id=game_id)
+            if kind != "dm":
+                st.spend_token(tester_id, run_id)
             r = st.run(run_id)
-        self.audit.write("run_issue", tester=tester_id, run=run_id, kind=kind, tokens_left=st.token_balance(tester_id))
-        return 200, self._run_response(run_id, run_bearer, int(r["expires_at"]) if r is not None else 0)
+        self.audit.write("run_issue", tester=tester_id, run=run_id, kind=kind,
+                         tokens_left=st.token_balance(tester_id), **extra_audit)
+        return 200, self._run_response(run_id, run_bearer, int(r["expires_at"]) if r is not None else 0,
+                                       game_id=game_id)
 
-    def _run_response(self, run_id: str, run_bearer: str, expires_at: int) -> dict[str, Any]:
-        return {
+    def _run_response(self, run_id: str, run_bearer: str, expires_at: int,
+                      game_id: str | None = None) -> dict[str, Any]:
+        resp: dict[str, Any] = {
             "run_id": run_id,
             "run_bearer": run_bearer,
             "model": self.config.provider.model,
@@ -170,6 +187,9 @@ class Broker:
             "budget_usd": self.config.caps.per_run_usd,
             "expires_at": expires_at,
         }
+        if game_id is not None:
+            resp["game_id"] = game_id
+        return resp
 
     # ---- POST /broker/runs/<id>/end
 
@@ -214,7 +234,9 @@ class Broker:
         refund = False
         question: dict[str, Any] | None = None
         trace_ok = False
-        if calls == 0 or reason == "error":
+        if str(r["kind"]) == "dm":
+            state, refund = "none", False
+        elif calls == 0 or reason == "error":
             state, refund = "none", True
         elif reason == "revoked":
             state = "none"
@@ -233,14 +255,16 @@ class Broker:
             return None
         self.store.set_question(run_id, question)
         refunded = self.store.refund_token(run_id, even_with_calls=True) if refund else False
+        game_id = str(r["game_id"]) if r["game_id"] is not None else None
+        extra_audit: dict[str, Any] = {"game_id": game_id} if game_id is not None else {}
         self.audit.write("run_end", tester=tester_id, run=run_id, reason=reason, calls=calls,
                          cost_usd=round(float(r["cost_usd"]), 6), trace_ok=trace_ok, question=question is not None,
-                         capped=bool(r["capped"]), feedback=state, refunded=refunded)
+                         capped=bool(r["capped"]), feedback=state, refunded=refunded, **extra_audit)
         return self.store.run(run_id)
 
     # ---- POST /broker/v1/chat/completions
 
-    def _clean_request(self, body: Any) -> tuple[dict[str, Any], int]:
+    def _clean_request(self, body: Any) -> tuple[dict[str, Any], int, str | None]:
         p = self.config.provider
         if not isinstance(body, dict):
             raise BadRequest(400, "Body must be a JSON object.")
@@ -259,11 +283,23 @@ class Broker:
         req_max = body.get("max_tokens", body.get("max_completion_tokens", p.max_tokens))
         if isinstance(req_max, bool) or not isinstance(req_max, int) or req_max < 1:
             req_max = p.max_tokens
+        call_kind = body.get("call_kind")
+        if call_kind is not None:
+            if not isinstance(call_kind, str) or call_kind not in DM_CALL_KINDS:
+                raise BadRequest(400, "call_kind must be one of writer, judge, rewrite, ending, ending_judge, parse.")
         out: dict[str, Any] = dict(p.extra_body)
         out.update({"model": p.model, "messages": clean, "max_tokens": min(int(req_max), p.max_tokens)})
+        if "temperature" in body and body["temperature"] is not None:
+            temp = body["temperature"]
+            if isinstance(temp, bool) or not isinstance(temp, (int, float)):
+                raise BadRequest(400, "temperature must be a finite number in [0, 1].")
+            temp_f = float(temp)
+            if not math.isfinite(temp_f) or not (0.0 <= temp_f <= 1.0):
+                raise BadRequest(400, "temperature must be a finite number in [0, 1].")
+            out["temperature"] = temp_f
         if p.thinking_level != "none":
             out["reasoning_effort"] = p.thinking_level
-        return out, chars
+        return out, chars, call_kind
 
     def _usage_cost(self, usage: Any) -> tuple[int, int, int, float] | None:
         if not isinstance(usage, dict):
@@ -299,6 +335,8 @@ class Broker:
             turns, system = [{"role": "user", "content": "\n\n".join(system)}], []
         gen: dict[str, Any] = dict(p.extra_body)
         gen.update({"maxOutputTokens": req["max_tokens"], "candidateCount": 1})
+        if "temperature" in req:
+            gen["temperature"] = req["temperature"]
         if p.thinking_level != "none":
             gen["thinkingConfig"] = {"thinkingLevel": p.thinking_level}
         body: dict[str, Any] = {
@@ -400,7 +438,10 @@ class Broker:
         r = self.store.run_by_bearer(run_bearer) if run_bearer else None
         if r is None:
             return 401, {"error": "Unknown run."}
+        if str(r["kind"]) == "dm" and self.ai_killed():
+            return 503, {"error": "AI DM paused."}
         run_id, tester_id = str(r["run_id"]), str(r["tester_id"])
+        game_id = str(r["game_id"]) if r["game_id"] is not None else None
         if r["ended_at"] is not None:
             return 402, {"error": "Run ended.", "reason": "run_ended"}
         if int(r["expires_at"]) <= self.store.now():
@@ -408,9 +449,14 @@ class Broker:
                 self._finish(run_id, tester_id, "expired")
             return 402, {"error": "Run expired.", "reason": "run_ended"}
         try:
-            req, chars = self._clean_request(body)
+            req, chars, call_kind = self._clean_request(body)
         except BadRequest as exc:
             return exc.status, {"error": exc.message}
+        audit_extra: dict[str, Any] = {}
+        if game_id is not None:
+            audit_extra["game_id"] = game_id
+        if call_kind is not None:
+            audit_extra["call_kind"] = call_kind
         p, caps = self.config.provider, self.config.caps
         reserve = p.pricing.cost(math.ceil(chars / CHARS_PER_TOKEN_FLOOR) + 64, req["max_tokens"]
                                  + reserve_output_tokens(p) - p.max_tokens)
@@ -423,7 +469,7 @@ class Broker:
             if which is not None:
                 self.store.mark_capped(run_id)
                 self.audit.write("call_refused", tester=tester_id, run=run_id, cap=which,
-                                 reserve_usd=round(reserve, 6))
+                                 reserve_usd=round(reserve, 6), **audit_extra)
                 return 402, {"error": "AI budget reached.", "reason": "cap_reached", "cap": which}
             self._inflight_seq += 1
             call_id = str(self._inflight_seq)
@@ -431,7 +477,10 @@ class Broker:
         try:
             headers = {"Content-Type": "application/json"}
             if p.auth == "bearer":
-                headers["Authorization"] = f"Bearer {self._api_key}"
+                if p.api == "gemini":
+                    headers["x-goog-api-key"] = str(self._api_key)
+                else:
+                    headers["Authorization"] = f"Bearer {self._api_key}"
             url, wire = self._upstream_request(req)
             try:
                 status, raw = self.transport(url, headers, wire, p.timeout_s)
@@ -445,9 +494,9 @@ class Broker:
                 prompt, output, cached, cost = 0, 0, 0, 0.0
             else:
                 prompt, output, cached, cost = usage
-            self.store.record_call(run_id, tester_id, prompt, output, cost, status, cached)
+            self.store.record_call(run_id, tester_id, prompt, output, cost, status, cached, call_kind=call_kind)
             self.audit.write("model_call", tester=tester_id, run=run_id, status=status, prompt_tokens=prompt,
-                             output_tokens=output, cached_tokens=cached, cost_usd=round(cost, 6))
+                             output_tokens=output, cached_tokens=cached, cost_usd=round(cost, 6), **audit_extra)
         finally:
             with self._lock:
                 self._inflight.pop(call_id, None)

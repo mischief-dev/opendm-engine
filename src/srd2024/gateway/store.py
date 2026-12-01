@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS runs (
     question_json TEXT,
     token_grant_id INTEGER,
     capped INTEGER NOT NULL DEFAULT 0,
-    child_key_hash TEXT
+    child_key_hash TEXT,
+    game_id TEXT
 );
 CREATE TABLE IF NOT EXISTS calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -76,7 +77,8 @@ CREATE TABLE IF NOT EXISTS calls (
     completion_tokens INTEGER NOT NULL,
     cost_usd REAL NOT NULL,
     status INTEGER NOT NULL,
-    cached_tokens INTEGER NOT NULL DEFAULT 0
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    call_kind TEXT
 );
 CREATE TABLE IF NOT EXISTS feedback (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -97,6 +99,7 @@ CREATE INDEX IF NOT EXISTS invite_attempts_ts ON invite_attempts(ts);
 CREATE INDEX IF NOT EXISTS calls_ts ON calls(ts);
 CREATE INDEX IF NOT EXISTS calls_tester_ts ON calls(tester_id, ts);
 CREATE INDEX IF NOT EXISTS runs_tester ON runs(tester_id, created_at);
+CREATE INDEX IF NOT EXISTS runs_tester_game ON runs(tester_id, game_id, created_at);
 """
 
 DAY = 86400
@@ -106,6 +109,8 @@ DAY = 86400
 # and the spend would go unledgered.
 MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("calls", "cached_tokens", "INTEGER NOT NULL DEFAULT 0"),
+    ("runs", "game_id", "TEXT"),
+    ("calls", "call_kind", "TEXT"),
 )
 
 
@@ -151,6 +156,7 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
+        self._migrate()
         self._db.executescript(SCHEMA)
         self._migrate()
         try:
@@ -161,7 +167,7 @@ class Store:
     def _migrate(self) -> None:
         for table, column, ddl in MIGRATIONS:
             cols = {str(r[1]) for r in self._db.execute(f"PRAGMA table_info({table})")}
-            if column not in cols:
+            if cols and column not in cols:
                 self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
     def now(self) -> int:
@@ -332,19 +338,28 @@ class Store:
             (tester_id,),
         )
 
-    def open_run(self, tester_id: str) -> sqlite3.Row | None:
-        return self.one("SELECT * FROM runs WHERE tester_id=? AND ended_at IS NULL ORDER BY created_at LIMIT 1",
-                        (tester_id,))
+    def open_run(self, tester_id: str, game_id: str | None = None) -> sqlite3.Row | None:
+        if game_id is None:
+            return self.one(
+                "SELECT * FROM runs WHERE tester_id=? AND game_id IS NULL AND ended_at IS NULL "
+                "ORDER BY created_at LIMIT 1",
+                (tester_id,),
+            )
+        return self.one(
+            "SELECT * FROM runs WHERE tester_id=? AND game_id=? AND ended_at IS NULL ORDER BY created_at LIMIT 1",
+            (tester_id, game_id),
+        )
 
-    def create_run(self, tester_id: str, kind: str, ttl_s: int, child_key_hash: str) -> tuple[str, str]:
+    def create_run(self, tester_id: str, kind: str, ttl_s: int, child_key_hash: str,
+                   *, game_id: str | None = None) -> tuple[str, str]:
         """A new AI-seat run with a fresh bearer. Returns (run_id, bearer); only the bearer's hash is kept."""
         run_id = "r_" + secrets.token_urlsafe(16)  # 22 url-safe chars
         bearer = secrets.token_urlsafe(32)
         now = self.now()
         self.x(
-            "INSERT INTO runs(run_id, tester_id, bearer_hash, kind, created_at, expires_at, child_key_hash) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (run_id, tester_id, sha256_hex(bearer), kind, now, now + ttl_s, child_key_hash),
+            "INSERT INTO runs(run_id, tester_id, bearer_hash, kind, created_at, expires_at, child_key_hash, game_id) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (run_id, tester_id, sha256_hex(bearer), kind, now, now + ttl_s, child_key_hash, game_id),
         )
         return run_id, bearer
 
@@ -379,12 +394,13 @@ class Store:
         return float(row["c"]) if row else 0.0
 
     def record_call(self, run_id: str, tester_id: str, prompt_tokens: int, completion_tokens: int, cost: float,
-                    status: int, cached_tokens: int = 0) -> None:
+                    status: int, cached_tokens: int = 0, call_kind: str | None = None) -> None:
         with self.tx():
             self.x(
                 "INSERT INTO calls(run_id, tester_id, ts, prompt_tokens, completion_tokens, cost_usd, status, "
-                "cached_tokens) VALUES (?,?,?,?,?,?,?,?)",
-                (run_id, tester_id, self.now(), prompt_tokens, completion_tokens, cost, status, cached_tokens),
+                "cached_tokens, call_kind) VALUES (?,?,?,?,?,?,?,?,?)",
+                (run_id, tester_id, self.now(), prompt_tokens, completion_tokens, cost, status, cached_tokens,
+                 call_kind),
             )
             self.x(
                 "UPDATE runs SET calls=calls+1, prompt_tokens=prompt_tokens+?, completion_tokens=completion_tokens+?, "

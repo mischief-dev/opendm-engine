@@ -20,6 +20,8 @@ MAX_COOKIE_HEADER = 16 * 1024
 _SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 INVITE_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")  # token_urlsafe(16)
 RUN_ID_RE = re.compile(r"^r_[A-Za-z0-9_-]{22}$")
+GAME_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+DM_CALL_KINDS = frozenset({"writer", "judge", "rewrite", "ending", "ending_judge", "parse"})
 
 
 class BadRequest(Exception):
