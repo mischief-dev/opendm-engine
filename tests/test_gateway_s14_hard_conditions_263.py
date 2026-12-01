@@ -170,6 +170,15 @@ class TestCondition1ConflictingContentLength(unittest.TestCase):
             content_length(msg_te, 1024)
         self.assertEqual(cm_te.exception.status, 411)
 
+        # TE + Content-Length together is 400 (smuggling shape), not 411.
+        msg_both = Message()
+        msg_both["Transfer-Encoding"] = "chunked"
+        msg_both["Content-Length"] = "5"
+        with self.assertRaises(BadRequest) as cm_both:
+            content_length(msg_both, 1024)
+        self.assertEqual(cm_both.exception.status, 400)
+        self.assertIn("conflict", str(cm_both.exception).lower())
+
     def test_live_gateway_conflicting_content_length_returns_400_and_closes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             gw = Gateway(_make_config(Path(tmp) / "gw"), clock=_FakeClock())

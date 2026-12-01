@@ -139,14 +139,18 @@ def _header_values(headers: Any, name: str) -> list[str]:
 def content_length(headers: Any, max_body: int | None) -> int:
     """Parse and validate Content-Length framing (RFC 9112 §6.3, #263).
 
-    Refuses Transfer-Encoding (411), malformed tokens (400), and differing Content-Length
-    values across duplicate headers or comma-separated lists (400). Identical valid values
-    collapse to that single length. When `max_body` is provided, rejects lengths > `max_body`
-    with 413.
+    Refuses Transfer-Encoding (411), Transfer-Encoding combined with Content-Length (400),
+    malformed tokens (400), and differing Content-Length values across duplicate headers or
+    comma-separated lists (400). Identical valid values collapse to that single length. When
+    `max_body` is provided, rejects lengths > `max_body` with 413.
     """
-    if _header_values(headers, "Transfer-Encoding"):
-        raise BadRequest(411, "Chunked bodies are not accepted; send Content-Length.")
+    te_values = _header_values(headers, "Transfer-Encoding")
     raw_values = _header_values(headers, "Content-Length")
+    if te_values and raw_values:
+        # Both framings together is a request-smuggling shape: 400, not 411.
+        raise BadRequest(400, "Transfer-Encoding and Content-Length conflict.")
+    if te_values:
+        raise BadRequest(411, "Chunked bodies are not accepted; send Content-Length.")
     if not raw_values:
         return 0
     tokens: list[str] = []
