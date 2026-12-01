@@ -18,6 +18,7 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import select
 import socket
 import sys
 import threading
@@ -44,7 +45,13 @@ from .httputil import (
     session_secret_from_cookie_header,
 )
 from .killctl import KillSwitches
-from .opendm_proxy import OPENDM_MAX_BODY_BYTES, OpenDMProxy, classify_opendm_route, is_opendm_path
+from .opendm_proxy import (
+    OPENDM_MAX_BODY_BYTES,
+    SSE_UPSTREAM_POLL_S,
+    OpenDMProxy,
+    classify_opendm_route,
+    is_opendm_path,
+)
 from .platform_header import read_platform_secret
 from .store import AuditLog, Store
 
@@ -72,7 +79,137 @@ GATEWAY_HEADERS = {
 _PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 
-def read_sse_chunk(resp: Any, limit: int = SSE_MAX_LINE_BYTES) -> bytes | None:
+def _client_disconnected(sock: socket.socket) -> bool:
+    """True when the peer has closed (or the socket is unusable). Non-blocking peek."""
+    try:
+        ready, _, _ = select.select([sock], [], [], 0)
+        if not ready:
+            return False
+        return sock.recv(1, socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)) == b""
+    except (BlockingIOError, InterruptedError):
+        return False
+    except OSError:
+        return True
+
+
+def _sse_fp_buffered_len(resp: Any) -> int:
+    """Count bytes already in ``resp.fp``'s buffer without blocking.
+
+    Never call ``BufferedReader.peek`` while the underlying socket may block: on an empty
+    buffer peek issues a raw read. Prefer private buffer attrs when exposed; otherwise peek
+    with the socket temporarily non-blocking (#277 r2 MF1).
+    """
+    fp = getattr(resp, "fp", None)
+    if fp is None:
+        return 0
+    read_buf = getattr(fp, "_read_buf", None)
+    if isinstance(read_buf, (bytes, bytearray, memoryview)):
+        pos = int(getattr(fp, "_read_pos", 0) or 0)
+        return max(0, len(read_buf) - pos)
+    for attr in ("_rbuf", "_buffer"):
+        buf = getattr(fp, attr, None)
+        if isinstance(buf, (bytes, bytearray, memoryview)):
+            return len(buf)
+
+    peek = getattr(fp, "peek", None)
+    if not callable(peek):
+        return 0
+    raw = getattr(fp, "raw", None)
+    sock = getattr(raw, "_sock", None) if raw is not None else None
+    restore: bool | None = None
+    try:
+        if sock is not None:
+            restore = sock.getblocking()
+            sock.setblocking(False)
+        try:
+            buffered = peek()
+        except (BlockingIOError, InterruptedError):
+            return 0
+        except (OSError, ValueError):
+            return 0
+        return len(buffered) if buffered else 0
+    finally:
+        if sock is not None and restore is not None:
+            try:
+                sock.setblocking(restore)
+            except OSError:
+                pass
+
+
+def _sse_fp_has_buffered(resp: Any) -> bool:
+    """True when ``resp.fp`` already holds buffered bytes (may be chunk framing, not body)."""
+    return _sse_fp_buffered_len(resp) > 0
+
+
+def _sse_http_body_ready(resp: Any) -> bool:
+    """True when http.client has decoded body bytes ready (safe to readline without blocking).
+
+    For chunked responses:
+    - ``chunk_left > 0``: ready if any bytes are already buffered in the current chunk.
+    - ``chunk_left == 0``: finished a chunk; the next 2 buffered bytes are the chunk CRLF.
+      Anything beyond that means the next chunk size/body is already in ``http.client``'s
+      buffer — treat as ready so we do not ``select()``-stall on a quiet socket while a
+      second event from the same TCP burst sits unread (#277 r2 MF1).
+    Never use blocking ``BufferedReader.peek`` to decide readiness.
+    """
+    n = _sse_fp_buffered_len(resp)
+    chunk_left = getattr(resp, "chunk_left", None)
+    if chunk_left is None:
+        return n > 0
+    if chunk_left > 0:
+        return n > 0
+    # End of chunk: trailer CRLF is 2 bytes; more means the next chunk is buffered.
+    return n > 2
+
+
+def _sse_upstream_selectable(resp: Any) -> Any | None:
+    """File-like with fileno() for select(). Prefer SocketIO/fp over raw._sock (often closed)."""
+    fp = getattr(resp, "fp", None)
+    if fp is None:
+        return None
+    raw = getattr(fp, "raw", None)
+    for candidate in (raw, fp):
+        if candidate is None:
+            continue
+        try:
+            candidate.fileno()
+        except (AttributeError, OSError, ValueError):
+            continue
+        else:
+            return candidate
+    return None
+
+
+def wait_sse_upstream_readable(resp: Any, timeout: float) -> bool:
+    """True if upstream has bytes ready; False when the poll interval elapses with nothing to read.
+
+    Checks for already-decoded body bytes first, then select() on the upstream stream.
+    Never sets a socket timeout — CPython SocketIO becomes unreadable after a timeout (#277 MF1).
+    """
+    if _sse_http_body_ready(resp):
+        return True
+    selectable = _sse_upstream_selectable(resp)
+    if selectable is None:
+        # No fileno (e.g. BytesIO in unit tests): let the caller read immediately.
+        return True
+    try:
+        ready, _, _ = select.select([selectable], [], [], timeout)
+    except (OSError, ValueError):
+        return True
+    return bool(ready)
+
+
+class _SseClientGone(Exception):
+    """Client disconnected while waiting for upstream SSE bytes."""
+
+
+def read_sse_chunk(
+    resp: Any,
+    limit: int = SSE_MAX_LINE_BYTES,
+    *,
+    poll_s: float | None = None,
+    client_sock: socket.socket | None = None,
+) -> bytes | None:
     """Read one SSE line, or None when it is longer than `limit`.
 
     `b""` is EOF. A blank line (`b"\\n"`) is returned so the caller still forwards it.
@@ -80,6 +217,9 @@ def read_sse_chunk(resp: Any, limit: int = SSE_MAX_LINE_BYTES) -> bytes | None:
     still return about 1 KiB past `limit` before the line is dropped; this removes the old
     ~8 KiB chunked overshoot, not every byte past the cap.
     A line of exactly `limit` bytes with no trailing CR/LF is treated as truncated.
+
+    When `poll_s` is set, wait with select() before each readline ask (buffer first); if the
+    poll times out, peek `client_sock` and raise `_SseClientGone` when the peer has left.
     """
     buf = bytearray()
     while True:
@@ -87,6 +227,11 @@ def read_sse_chunk(resp: Any, limit: int = SSE_MAX_LINE_BYTES) -> bytes | None:
         if room <= 0:
             return None
         ask = min(room, 1024)
+        if poll_s is not None:
+            while not wait_sse_upstream_readable(resp, poll_s):
+                if client_sock is not None and _client_disconnected(client_sock):
+                    raise _SseClientGone
+                # Idle upstream longer than the poll: keep waiting; do not touch sock timeout.
         piece = resp.readline(ask)
         if piece == b"":
             if not buf:
@@ -710,7 +855,14 @@ class _PublicHandler(_Base):
                 return
             try:
                 while True:
-                    chunk = read_sse_chunk(resp)
+                    try:
+                        chunk = read_sse_chunk(
+                            resp,
+                            poll_s=SSE_UPSTREAM_POLL_S,
+                            client_sock=self.connection,
+                        )
+                    except _SseClientGone:
+                        return
                     if chunk is None or chunk == b"":
                         break
                     self.wfile.write(chunk)

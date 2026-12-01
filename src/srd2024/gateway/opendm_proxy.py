@@ -32,6 +32,9 @@ from .store import AuditLog
 OPENDM_MAX_BODY_BYTES = 64 * 1024
 OPENDM_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 OPENDM_MAX_SSE_PER_SEAT = 5
+# While proxying SSE, wake periodically so a dropped client can free its slot without waiting
+# for the next upstream byte (or the full 120s connect timeout).
+SSE_UPSTREAM_POLL_S = 5.0
 OPENDM_IP_RPM = 120
 OPENDM_JOIN_IP_RPM = 10
 OPENDM_SEAT_RPM = 240
@@ -395,6 +398,7 @@ class OpenDMProxy:
                     return status
                 acquired_sse = True
                 if stream_sse is not None:
+                    # stream_sse must poll via select (not sock timeout) so idle streams stay alive (#277 MF1).
                     status = resp_status
                     stream_sse(resp_status, resp_headers, resp)
                     return status
