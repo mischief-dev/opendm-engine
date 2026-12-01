@@ -905,6 +905,11 @@ class GameTests(Base):
         self.assertTrue(game.live._closed, "closing the server stops the narrator")
         self.assertTrue(all(unlocked), "no job is queued by a thread that holds the game lock")
         self.assertTrue(fake.calls)
+        # Drain in-flight narrator daemons before teardown. Leaving them blocked until
+        # cleanup/interpreter shutdown lets a late stderr write abort a standalone run
+        # after OK (#268 / #269).
+        release.set()
+        self.assertTrue(game.live.wait_idle(5), "in-flight narrator work finishes after release")
 
     def test_flush_runs_after_a_refused_request_and_never_raises(self) -> None:
         game = self.game()
