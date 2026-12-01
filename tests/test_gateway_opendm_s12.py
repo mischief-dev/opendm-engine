@@ -9,12 +9,14 @@ import secrets
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from collections.abc import Callable
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest import mock
 from urllib.parse import urlsplit
 
 from srd2024.gateway.config import ConfigError, GatewayConfig, OpenDMConfig, Pricing, ProviderConfig, config_from_dict, load_config
@@ -48,6 +50,7 @@ from srd2024.gateway.server import (
     Gateway,
     _PublicHandler,
     read_sse_chunk,
+    wait_sse_upstream_readable,
 )
 from srd2024.gateway.store import AuditLog
 
@@ -76,6 +79,9 @@ class _FakeOpenDMServer(ThreadingHTTPServer):
         self._lock = threading.Lock()
         self.request_count = 0
         self.sse_streams: list[tuple[threading.Event, threading.Event]] = []
+        # "default" | "idle_then_extra" | "split_line" — see _handle_sse (#277 MF2).
+        self.sse_mode = "default"
+        self.sse_idle_s = 0.35
         super().__init__(("127.0.0.1", 0), _FakeOpenDMHandler)
 
     @property
@@ -98,7 +104,9 @@ class _FakeOpenDMServer(ThreadingHTTPServer):
 
 class _FakeOpenDMHandler(BaseHTTPRequestHandler):
     server: _FakeOpenDMServer
-    protocol_version = "HTTP/1.0"
+    # HTTP/1.1 + chunked SSE so the client body stream's select() stays idle until bytes arrive
+    # (HTTP/1.0 close-delimited bodies make SocketIO spuriously readable under select).
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return
@@ -150,20 +158,49 @@ class _FakeOpenDMHandler(BaseHTTPRequestHandler):
             extra_headers=extra_headers,
         )
 
+    def _write_chunk(self, data: bytes) -> None:
+        self.wfile.write(f"{len(data):x}\r\n".encode("ascii") + data + b"\r\n")
+        self.wfile.flush()
+
+    def _end_chunked(self) -> None:
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+
     def _handle_sse(self, principal: str, kill_flags: list[str]) -> None:
         entered, release = self.server.register_sse_stream()
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache")
+        self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         payload = json.dumps({"principal": principal, "kill_flags": kill_flags})
-        self.wfile.write(f"event: ready\ndata: {payload}\n\n".encode("utf-8"))
-        self.wfile.flush()
-        entered.set()
-        release.wait(timeout=10.0)
+        mode = self.server.sse_mode
+        idle_s = float(self.server.sse_idle_s)
         try:
-            self.wfile.write(b"event: done\ndata: {}\n\n")
-            self.wfile.flush()
+            if mode == "idle_then_extra":
+                self._write_chunk(f"event: ready\ndata: {payload}\n\n".encode("utf-8"))
+                entered.set()
+                time.sleep(idle_s)
+                self._write_chunk(b"event: after_idle\ndata: still-here\n\n")
+                release.wait(timeout=10.0)
+                self._write_chunk(b"event: done\ndata: {}\n\n")
+                self._end_chunked()
+                return
+            if mode == "split_line":
+                self._write_chunk(f"event: ready\ndata: {payload}\n\n".encode("utf-8"))
+                entered.set()
+                # Partial line, then idle past the gateway poll, then finish the line.
+                self._write_chunk(b"event: sp")
+                time.sleep(idle_s)
+                self._write_chunk(b"lit\ndata: across-wake\n\n")
+                release.set()
+                self._end_chunked()
+                return
+            self._write_chunk(f"event: ready\ndata: {payload}\n\n".encode("utf-8"))
+            entered.set()
+            release.wait(timeout=10.0)
+            self._write_chunk(b"event: done\ndata: {}\n\n")
+            self._end_chunked()
         except OSError:
             pass
 
@@ -178,6 +215,7 @@ class _FakeOpenDMHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Connection", "close")
         for k, v in (extra_headers or []):
             self.send_header(k, v)
         self.end_headers()
@@ -261,8 +299,15 @@ class TestOpenDMProxyS12(unittest.TestCase):
             clock=self.wall_clock,
             monotonic=self.mono_clock,
         )
+        self._extra_gateways: list[Gateway] = []
 
     def tearDown(self) -> None:
+        for gw in self._extra_gateways:
+            try:
+                gw.shutdown()
+            except Exception:
+                pass
+        self._extra_gateways.clear()
         self.upstream.release_all_sse()
         self.upstream.shutdown()
         self.upstream.server_close()
@@ -784,14 +829,17 @@ class TestOpenDMProxyS12(unittest.TestCase):
         self.assertEqual(out_new["return_status"], 200)
         self.assertEqual(self.proxy._sse_active, {})
 
-    def test_sse_upstream_poll_timeout_is_armed(self) -> None:
-        """Event-stream proxying must not sit on the 120s connect timeout during readline."""
+    def test_sse_poll_does_not_arm_socket_timeout(self) -> None:
+        """#277 MF1: select-based poll must leave the upstream socket timeout alone."""
         seen: dict[str, Any] = {}
 
         def _stream_sse(status: int, headers: list[tuple[str, str]], resp: Any) -> None:
             seen["status"] = status
             sock = getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)
-            seen["timeout"] = sock.gettimeout() if sock is not None else None
+            seen["timeout"] = sock.gettimeout() if sock is not None else "missing"
+            # One polled read of the ready event; then stop so the test stays short.
+            line = read_sse_chunk(resp, poll_s=0.2, client_sock=None)
+            seen["first"] = line
 
         def _write(status: int, headers: list[tuple[str, str]], data: bytes) -> None:
             seen["write_status"] = status
@@ -810,8 +858,186 @@ class TestOpenDMProxyS12(unittest.TestCase):
         self.upstream.release_all_sse()
         self.assertEqual(status, 200)
         self.assertEqual(seen.get("status"), 200)
-        self.assertEqual(seen.get("timeout"), SSE_UPSTREAM_POLL_S)
+        self.assertNotEqual(seen.get("timeout"), SSE_UPSTREAM_POLL_S)
+        self.assertTrue(seen.get("first", b"").startswith(b"event: ready"))
         self.assertEqual(self.proxy._sse_active, {})
+
+    def _start_gateway_over_upstream(self) -> tuple[Gateway, str, int]:
+        gw_dir = self.data_dir / "gw-sse"
+        gw_dir.mkdir(parents=True, exist_ok=True)
+        secret_file = self.data_dir / "platform.key"
+        secret_file.write_bytes(self.secret + b"\n")
+        os.chmod(secret_file, 0o600)
+        cfg = config_from_dict(
+            {
+                "public_origin": "https://playtest.example",
+                "data_dir": str(gw_dir),
+                "opendm": {
+                    "upstream_url": self.upstream.url,
+                    "platform_secret_file": str(secret_file),
+                },
+                "srd_web_cmd": ["python3", "-m", "srd2024.web"],
+                "provider": {
+                    "base_url": "https://api.example/v1",
+                    "model": "test-model",
+                    "pricing": {"input_per_mtok": 1.0, "output_per_mtok": 2.0},
+                    "auth": "none",
+                },
+            }
+        )
+        gw = Gateway(cfg, clock=self.wall_clock, monotonic=self.mono_clock)
+        gw.access_log = lambda line: None
+        gw.start()
+        self._extra_gateways.append(gw)
+        host, port = gw.public_server.server_address[:2]
+        return gw, str(host), int(port)
+
+    def test_sse_idle_longer_than_poll_keeps_stream(self) -> None:
+        """#277 MF2(a): idle > poll interval; stream survives and the next event arrives intact."""
+        self.upstream.sse_mode = "idle_then_extra"
+        self.upstream.sse_idle_s = 0.35
+        gw, host, port = self._start_gateway_over_upstream()
+        out: dict[str, Any] = {"body": b""}
+
+        def _read() -> None:
+            conn = http.client.HTTPConnection(host, port, timeout=10)
+            try:
+                conn.request("GET", "/v1/games/g1/seats/s1/events", headers={"Accept": "text/event-stream"})
+                resp = conn.getresponse()
+                out["status"] = resp.status
+                chunks: list[bytes] = []
+                while True:
+                    line = resp.readline()
+                    if not line:
+                        break
+                    chunks.append(line)
+                    if b"still-here" in line:
+                        break
+                out["body"] = b"".join(chunks)
+            finally:
+                conn.close()
+
+        with mock.patch("srd2024.gateway.server.SSE_UPSTREAM_POLL_S", 0.15):
+            t = threading.Thread(target=_read, daemon=True)
+            t.start()
+            deadline = time.time() + 5.0
+            while time.time() < deadline and not self.upstream.sse_streams:
+                time.sleep(0.02)
+            self.assertTrue(self.upstream.sse_streams)
+            entered, release = self.upstream.sse_streams[-1]
+            self.assertTrue(entered.wait(timeout=5.0))
+            t.join(timeout=5.0)
+            self.assertFalse(t.is_alive())
+            release.set()
+        self.assertEqual(out.get("status"), 200)
+        self.assertIn(b"event: ready", out["body"])
+        self.assertIn(b"event: after_idle", out["body"])
+        self.assertIn(b"data: still-here", out["body"])
+        assert gw.opendm_proxy is not None
+
+    def test_sse_client_drop_frees_slot_within_one_poll(self) -> None:
+        """#277 MF2(b): client drop frees `_sse_active` within about one poll interval."""
+        gw, host, port = self._start_gateway_over_upstream()
+        assert gw.opendm_proxy is not None
+        with mock.patch("srd2024.gateway.server.SSE_UPSTREAM_POLL_S", 0.15):
+            # Raw client socket so shutdown() delivers a FIN (http.client detaches sock after getresponse).
+            raw = socket.create_connection((host, port), timeout=10)
+            raw.sendall(
+                b"GET /v1/games/g1/seats/s1/events HTTP/1.1\r\n"
+                b"Host: playtest.example\r\n"
+                b"Accept: text/event-stream\r\n"
+                b"Connection: close\r\n\r\n"
+            )
+            buf = b""
+            deadline = time.time() + 5.0
+            while time.time() < deadline and b"\ndata:" not in buf and not buf.startswith(b"data:"):
+                piece = raw.recv(4096)
+                if not piece:
+                    break
+                buf += piece
+            self.assertIn(b"200", buf.split(b"\r\n", 1)[0])
+            while time.time() < deadline and not self.upstream.sse_streams:
+                time.sleep(0.02)
+            self.assertTrue(self.upstream.sse_streams)
+            entered, _release = self.upstream.sse_streams[-1]
+            self.assertTrue(entered.wait(timeout=5.0))
+            self.assertEqual(gw.opendm_proxy._sse_active.get("seat:g1:s1"), 1)
+
+            raw.shutdown(socket.SHUT_RDWR)
+            raw.close()
+            cleared = False
+            deadline = time.time() + 1.0
+            while time.time() < deadline:
+                if gw.opendm_proxy._sse_active.get("seat:g1:s1", 0) == 0:
+                    cleared = True
+                    break
+                time.sleep(0.05)
+        self.assertTrue(cleared, f"slot still held: {gw.opendm_proxy._sse_active!r}")
+
+    def test_sse_line_split_across_poll_wake(self) -> None:
+        """#277 MF2(c): a line split across a poll wake is reassembled intact."""
+        self.upstream.sse_mode = "split_line"
+        self.upstream.sse_idle_s = 0.35
+        gw, host, port = self._start_gateway_over_upstream()
+        out: dict[str, Any] = {"body": b""}
+
+        def _read() -> None:
+            conn = http.client.HTTPConnection(host, port, timeout=10)
+            try:
+                conn.request("GET", "/v1/games/g1/seats/s1/events", headers={"Accept": "text/event-stream"})
+                resp = conn.getresponse()
+                out["status"] = resp.status
+                chunks: list[bytes] = []
+                while True:
+                    line = resp.readline()
+                    if not line:
+                        break
+                    chunks.append(line)
+                    if b"across-wake" in line:
+                        break
+                out["body"] = b"".join(chunks)
+            finally:
+                conn.close()
+
+        with mock.patch("srd2024.gateway.server.SSE_UPSTREAM_POLL_S", 0.15):
+            t = threading.Thread(target=_read, daemon=True)
+            t.start()
+            deadline = time.time() + 5.0
+            while time.time() < deadline and not self.upstream.sse_streams:
+                time.sleep(0.02)
+            self.assertTrue(self.upstream.sse_streams)
+            entered, _release = self.upstream.sse_streams[-1]
+            self.assertTrue(entered.wait(timeout=5.0))
+            t.join(timeout=5.0)
+            self.assertFalse(t.is_alive())
+        self.assertEqual(out.get("status"), 200)
+        self.assertIn(b"event: split\n", out["body"])
+        self.assertIn(b"data: across-wake\n", out["body"])
+        assert gw.opendm_proxy is not None
+
+    def test_wait_sse_upstream_readable_times_out_without_data(self) -> None:
+        """Unit: select poll returns False when the peer stays silent."""
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+        port = srv.getsockname()[1]
+        client = socket.create_connection(("127.0.0.1", port), timeout=2)
+        self.addCleanup(client.close)
+        peer, _ = srv.accept()
+        self.addCleanup(peer.close)
+
+        class _FP:
+            def fileno(self) -> int:
+                return client.fileno()
+
+        class _Resp:
+            fp = _FP()
+
+        t0 = time.monotonic()
+        self.assertFalse(wait_sse_upstream_readable(_Resp(), 0.12))
+        self.assertGreaterEqual(time.monotonic() - t0, 0.10)
 
     # ---- 7. Upstream unavailable -> 502 ----
 

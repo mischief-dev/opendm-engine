@@ -94,23 +94,6 @@ def is_opendm_path(path: str) -> bool:
     return isinstance(path, str) and path.startswith(_OPENDM_PREFIXES)
 
 
-def _arm_sse_poll_timeout(conn: http.client.HTTPConnection, resp: Any, seconds: float) -> None:
-    """Apply a short socket timeout for SSE readline polls (client-drop detection)."""
-    socks: list[Any] = []
-    if conn.sock is not None:
-        socks.append(conn.sock)
-    fp = getattr(resp, "fp", None)
-    raw = getattr(fp, "raw", None) if fp is not None else None
-    for candidate in (getattr(raw, "_sock", None), getattr(fp, "_sock", None), getattr(resp, "_sock", None)):
-        if candidate is not None and candidate not in socks:
-            socks.append(candidate)
-    for sock in socks:
-        try:
-            sock.settimeout(seconds)
-        except OSError:
-            pass
-
-
 def extract_seat_key(path: str) -> str | None:
     """Extract canonical `seat:<game_id>:<seat_id>` rate-limit key from a seat route."""
     if not isinstance(path, str):
@@ -415,8 +398,7 @@ class OpenDMProxy:
                     return status
                 acquired_sse = True
                 if stream_sse is not None:
-                    # Short poll so a client drop during readline releases the seat slot promptly.
-                    _arm_sse_poll_timeout(conn, resp, SSE_UPSTREAM_POLL_S)
+                    # stream_sse must poll via select (not sock timeout) so idle streams stay alive (#277 MF1).
                     status = resp_status
                     stream_sse(resp_status, resp_headers, resp)
                     return status
