@@ -884,6 +884,7 @@ class GameTests(Base):
         self.assertEqual(live.api("POST", "/api/dm/start", {"seats": seat_list(("human", "human", "ai"))})[0], 200)
         self.assertEqual(len(unlocked), 2)
         self.assertTrue(called.wait(60), "the rest runs with a model call in progress")
+        self.assertEqual(set(held), {False}, "no model call runs under the game lock")
         status, body = live.intent({"type": "wait", "actor_id": "bram"})
         self.assertEqual(status, 200, body)
         for path in ("/api/dm/view?viewer=bram", "/api/dm/view?viewer=talia", "/api/dm/table"):
@@ -904,7 +905,11 @@ class GameTests(Base):
         self.assertTrue(game.live._closed, "closing the server stops the narrator")
         self.assertTrue(all(unlocked), "no job is queued by a thread that holds the game lock")
         self.assertTrue(fake.calls)
-        self.assertEqual(set(held), {False}, "no model call runs under the game lock")
+        # Drain in-flight narrator daemons before teardown. Leaving them blocked until
+        # cleanup/interpreter shutdown lets a late stderr write abort a standalone run
+        # after OK (#268 / #269).
+        release.set()
+        self.assertTrue(game.live.wait_idle(5), "in-flight narrator work finishes after release")
 
     def test_flush_runs_after_a_refused_request_and_never_raises(self) -> None:
         game = self.game()
