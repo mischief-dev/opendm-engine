@@ -76,8 +76,9 @@ def read_sse_chunk(resp: Any, limit: int = SSE_MAX_LINE_BYTES) -> bytes | None:
     """Read one SSE line, or None when it is longer than `limit`.
 
     `b""` is EOF. A blank line (`b"\\n"`) is returned so the caller still forwards it.
-    Reads are issued in small `readline` asks (at most 1 KiB, and never more than one byte
-    past `limit`) so a chunked upstream cannot overshoot the cap by ~8 KiB in one call.
+    Reads are issued in small `readline` asks (at most 1 KiB). On CPython a single ask can
+    still return about 1 KiB past `limit` before the line is dropped; this removes the old
+    ~8 KiB chunked overshoot, not every byte past the cap.
     A line of exactly `limit` bytes with no trailing CR/LF is treated as truncated.
     """
     buf = bytearray()
