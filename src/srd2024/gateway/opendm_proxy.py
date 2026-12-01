@@ -162,6 +162,11 @@ def _strip_gateway_session_cookie(cookie_header: str) -> str | None:
     return "; ".join(kept) if kept else None
 
 
+def _is_event_stream_content_type(ctype: str) -> bool:
+    """Return True when a Content-Type header's media type is text/event-stream."""
+    return ctype.split(";", 1)[0].strip().lower() == "text/event-stream"
+
+
 def _rate_limited_reply(retry_after_s: int) -> tuple[int, dict[str, Any], dict[str, str]]:
     return (
         429,
@@ -337,24 +342,6 @@ class OpenDMProxy:
             return status
 
         acquired_sse = False
-        if route == "sse":
-            if not self.acquire_sse(seat_key):
-                status = _write_json(
-                    429,
-                    {
-                        "ok": False,
-                        "error": {
-                            "code": "rate_limited",
-                            "message": "Too many concurrent event streams.",
-                            "retry_after_s": 5,
-                        },
-                    },
-                    {"Retry-After": "5"},
-                )
-                self.audit.write("opendm_request", route=route, method=method_u, status=status)
-                return status
-            acquired_sse = True
-
         status = 502
         conn: http.client.HTTPConnection | None = None
         try:
@@ -378,11 +365,36 @@ class OpenDMProxy:
 
             resp_status = int(resp.status)
             resp_headers = list(resp.getheaders())
-            ctype = next((v for k, v in resp_headers if k.lower() == "content-type"), "")
-            if ctype.lower().startswith("text/event-stream") and stream_sse is not None:
-                status = resp_status
-                stream_sse(resp_status, resp_headers, resp)
-                return status
+            is_event_stream = any(
+                _is_event_stream_content_type(v)
+                for k, v in resp_headers
+                if k.lower() == "content-type"
+            )
+            if is_event_stream:
+                if not self.acquire_sse(seat_key):
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                    conn = None
+                    status = _write_json(
+                        429,
+                        {
+                            "ok": False,
+                            "error": {
+                                "code": "rate_limited",
+                                "message": "Too many concurrent event streams.",
+                                "retry_after_s": 5,
+                            },
+                        },
+                        {"Retry-After": "5"},
+                    )
+                    return status
+                acquired_sse = True
+                if stream_sse is not None:
+                    status = resp_status
+                    stream_sse(resp_status, resp_headers, resp)
+                    return status
 
             try:
                 data = resp.read(OPENDM_MAX_RESPONSE_BYTES + 1)

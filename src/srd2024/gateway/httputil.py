@@ -10,7 +10,7 @@ import json
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 SESSION_COOKIE = "__Host-srdpt"  # __Host- prefix: browsers require Secure, Path=/ and no Domain
@@ -18,6 +18,7 @@ SESSION_COOKIE = "__Host-srdpt"  # __Host- prefix: browsers require Secure, Path
 # Sprites login cookie, and other cookies on the origin are none of our business (#213).
 MAX_COOKIE_HEADER = 16 * 1024
 _SECRET_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+_CONTENT_LENGTH_RE = re.compile(r"\A[0-9]{1,12}\Z")
 INVITE_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")  # token_urlsafe(16)
 RUN_ID_RE = re.compile(r"^r_[A-Za-z0-9_-]{22}$")
 GAME_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -114,16 +115,51 @@ def _no_constants(name: str) -> Any:
     raise ValueError(f"{name} is not allowed")
 
 
-def content_length(headers: Any, max_body: int) -> int:
-    if headers.get("Transfer-Encoding"):
+def _header_values(headers: Any, name: str) -> list[str]:
+    """Return every header value for `name` (case-insensitive) across HTTPMessage, mappings, or pairs."""
+    if headers is None:
+        return []
+    get_all = getattr(headers, "get_all", None)
+    if callable(get_all):
+        values = get_all(name)
+        return [str(v) for v in values if v is not None] if values else []
+    target = name.lower()
+    if isinstance(headers, Mapping):
+        found: list[str] = []
+        for k, v in headers.items():
+            if isinstance(k, str) and k.lower() == target and v is not None:
+                if isinstance(v, (list, tuple)):
+                    found.extend(str(item) for item in v if item is not None)
+                else:
+                    found.append(str(v))
+        return found
+    return [str(v) for k, v in headers if isinstance(k, str) and k.lower() == target and v is not None]
+
+
+def content_length(headers: Any, max_body: int | None) -> int:
+    """Parse and validate Content-Length framing (RFC 9112 §6.3, #263).
+
+    Refuses Transfer-Encoding (411), malformed tokens (400), and differing Content-Length
+    values across duplicate headers or comma-separated lists (400). Identical valid values
+    collapse to that single length. When `max_body` is provided, rejects lengths > `max_body`
+    with 413.
+    """
+    if _header_values(headers, "Transfer-Encoding"):
         raise BadRequest(411, "Chunked bodies are not accepted; send Content-Length.")
-    raw = headers.get("Content-Length")
-    if raw is None:
+    raw_values = _header_values(headers, "Content-Length")
+    if not raw_values:
         return 0
-    if not raw.isdigit() or len(raw) > 12:
-        raise BadRequest(400, "Bad Content-Length.")
-    n = int(raw)
-    if n > max_body:
+    tokens: list[str] = []
+    for raw in raw_values:
+        for part in raw.split(","):
+            token = part.strip(" \t")
+            if not _CONTENT_LENGTH_RE.match(token):
+                raise BadRequest(400, "Bad Content-Length.")
+            tokens.append(token)
+    if len(set(tokens)) != 1:
+        raise BadRequest(400, "Conflicting Content-Length.")
+    n = int(tokens[0])
+    if max_body is not None and n > max_body:
         raise BadRequest(413, "Request body too large.")
     return n
 

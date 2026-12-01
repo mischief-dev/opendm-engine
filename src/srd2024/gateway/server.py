@@ -183,7 +183,7 @@ class Gateway:
         """Checked on every request and every second. A kill that the kill file engaged (`srd-gateway kill on`, run
         from another process) ends when the file is removed (`kill off`, #192); one engaged in-process with
         `set_kill(True)` stays latched until `set_kill(False)`."""
-        file_present = self.config.effective_kill_file.exists()
+        file_present = self.kill_switches.is_all_off()
         if self._killed:
             if self._kill_source == "kill_file" and not file_present:
                 with self._kill_lock:
@@ -206,9 +206,15 @@ class Gateway:
                 return
             self._killed = True
             self._kill_source = source
-        self.audit.write("kill_on", source=source)
+        try:
+            self.audit.write("kill_on", source=source)
+        except OSError:
+            pass
         n = self.children.stop_all(reason="kill")
-        self.audit.write("kill_children", stopped=n)
+        try:
+            self.audit.write("kill_children", stopped=n)
+        except OSError:
+            pass
 
     def set_kill(self, on: bool) -> None:
         kf = self.config.effective_kill_file
@@ -324,6 +330,7 @@ class _Base(BaseHTTPRequestHandler):
     server_version = "gateway"
     sys_version = ""
     protocol_version = "HTTP/1.1"
+    _unread = 0  # body bytes this request declared that haven't been read
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - never log request lines (codes, ids)
         return
@@ -338,6 +345,7 @@ class _Base(BaseHTTPRequestHandler):
         """Each request must be fully read (request line, headers, body) within request_read_deadline_s, or the
         connection is shut down. The deadline is cancelled once the input is in, so a slow proxied response or
         model call isn't cut off."""
+        self._unread = 0  # handlers are reused across keep-alive requests
         self._deadline = threading.Timer(self.server.gw.config.limits.request_read_deadline_s, self._abort_read)
         self._deadline.daemon = True
         self._deadline.start()
@@ -360,6 +368,10 @@ class _Base(BaseHTTPRequestHandler):
         return ""
 
     def send_response(self, code: int, message: str | None = None) -> None:  # no Server/Date headers
+        # Every reply starts here. Unread body bytes would be parsed as the next request, which is request
+        # smuggling, so a reply sent before the body is read always closes the connection (#263).
+        if self._unread:
+            self.close_connection = True
         self._status = code
         self.log_request(code)
         self.send_response_only(code, message)
@@ -370,6 +382,8 @@ class _Base(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        if self.close_connection and not any(k.lower() == "connection" for k in (extra or {})):
+            self.send_header("Connection", "close")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -396,6 +410,7 @@ class _Base(BaseHTTPRequestHandler):
         data = self.rfile.read(n) if n else b""
         if len(data) != n:
             raise BadRequest(400, "Incomplete body.")
+        self._unread = 0
         self._input_done()
         return data
 
@@ -445,6 +460,7 @@ class _PublicHandler(_Base):
                 self.close_connection = True
                 self._json(503, {"error": "Paused."}, {"Retry-After": "300"})
                 return
+            self._unread = content_length(self.headers, max_body=None)
             if path == "/healthz":
                 self._json(200, {"ok": True})
                 return
@@ -517,6 +533,8 @@ class _PublicHandler(_Base):
         self.send_header("Content-Security-Policy", JOINED_CSP)
         self.send_header("Set-Cookie", session_cookie(secret, cfg.session_ttl_days * 86400))
         self.send_header("Content-Length", str(len(JOINED_PAGE)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(JOINED_PAGE)
 
@@ -840,7 +858,7 @@ def main(argv: list[str] | None = None) -> int:
                          "tokens": store.token_balance(str(r["id"])),
                          "spent_today_usd": round(store.spent_today(str(r["id"])), 4)} for r in rows],
             "spent_today_usd": round(store.spent_today(), 4),
-            "kill": config.effective_kill_file.exists(),
+            "kill": KillSwitches(config).is_all_off(),
         }, indent=2))
         return 0
     return 2  # pragma: no cover
