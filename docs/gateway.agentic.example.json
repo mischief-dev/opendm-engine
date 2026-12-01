@@ -2,6 +2,10 @@
   "public_origin": "https://opendm-agentic-orgid.sprites.app",
   "data_dir": "/srv/opendm-agentic/data",
   "dm_enabled": true,
+  "opendm": {
+    "upstream_url": "http://127.0.0.1:8090",
+    "platform_secret_file": "/run/secrets/opendm-platform-hmac-key"
+  },
   "srd_web_cmd": ["/usr/bin/python3", "/opt/opendm/app/bin/srd-web"],
   "provider": {
     "auth": "bearer",

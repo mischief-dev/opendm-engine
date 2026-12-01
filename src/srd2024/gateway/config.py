@@ -139,6 +139,14 @@ class Retention:
         return int(end.timestamp()) + 86400 + self.after_playtest_days * 86400  # end of that day, plus the window
 
 
+@dataclass(frozen=True)
+class OpenDMConfig:
+    """Optional loopback reverse-proxy config for OpenDM public routes (OpenDM C2 / S12)."""
+
+    upstream_url: str
+    platform_secret_file: str
+
+
 # Headers that carry a client-supplied, forgeable chain: never accepted as client_ip_header.
 FORBIDDEN_CLIENT_IP_HEADERS = frozenset({"x-forwarded-for", "forwarded", "x-forwarded", "x-client-ip",
                                          "x-cluster-client-ip", "true-client-ip"})
@@ -168,6 +176,8 @@ class GatewayConfig:
     narrator: str = "off"
     # OpenDM Freeze F8: opt-in for kind="dm" broker runs. Off by default so arena configs stay byte-unchanged.
     dm_enabled: bool = False
+    # OpenDM S12: optional loopback reverse-proxy for /v1/*, /play/*, /j/*, /v/*. Off (None) on arena configs.
+    opendm: OpenDMConfig | None = None
 
     @property
     def public_host(self) -> str:
@@ -328,6 +338,24 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
     dm_enabled = raw.get("dm_enabled", False)
     if not isinstance(dm_enabled, bool):
         raise ConfigError("dm_enabled must be a boolean.")
+    opendm_raw = raw.get("opendm")
+    opendm: OpenDMConfig | None = None
+    if opendm_raw is not None:
+        if not isinstance(opendm_raw, dict):
+            raise ConfigError("opendm must be an object.")
+        upstream_url = opendm_raw.get("upstream_url")
+        if not isinstance(upstream_url, str) or not upstream_url:
+            raise ConfigError("opendm.upstream_url must be http://127.0.0.1:<port>.")
+        from .opendm_proxy import parse_loopback_upstream
+
+        try:
+            parse_loopback_upstream(upstream_url)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+        secret_file = opendm_raw.get("platform_secret_file")
+        if not isinstance(secret_file, str) or not secret_file.strip():
+            raise ConfigError("opendm.platform_secret_file must be a non-empty file path.")
+        opendm = OpenDMConfig(upstream_url=upstream_url, platform_secret_file=secret_file.strip())
     return GatewayConfig(
         public_origin=origin,
         data_dir=data_dir,
@@ -345,4 +373,5 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
         retention=retention,
         narrator=narrator,
         dm_enabled=dm_enabled,
+        opendm=opendm,
     )

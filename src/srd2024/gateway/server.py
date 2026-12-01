@@ -43,6 +43,9 @@ from .httputil import (
     session_cookie,
     session_secret_from_cookie_header,
 )
+from .killctl import KillSwitches
+from .opendm_proxy import OPENDM_MAX_BODY_BYTES, OpenDMProxy, classify_opendm_route, is_opendm_path
+from .platform_header import read_platform_secret
 from .store import AuditLog, Store
 
 MAX_PROXY_RESPONSE = 32 * 1024 * 1024
@@ -99,7 +102,9 @@ class Gateway:
     """Wires the pieces together. Tests build one directly with fakes for the provider transport."""
 
     def __init__(self, config: GatewayConfig, *, transport: Transport = urllib_transport,
-                 api_key: str | None = None, clock: Callable[[], float] = time.time,
+                 api_key: str | None = None, platform_secret: bytes | None = None,
+                 clock: Callable[[], float] = time.time,
+                 monotonic: Callable[[], float] = time.monotonic,
                  bind: str = "127.0.0.1", port: int = 0) -> None:
         self.config = config
         self.clock = clock
@@ -107,6 +112,7 @@ class Gateway:
         config.data_dir.chmod(0o700)
         self.store = Store(config.data_dir / "gateway.sqlite3", clock=clock)
         self.audit = AuditLog(config.data_dir / "audit.jsonl", clock=clock)
+        self.kill_switches = KillSwitches(config)
         self._killed = False
         self._kill_source: str | None = None
         self._kill_lock = threading.Lock()
@@ -115,10 +121,27 @@ class Gateway:
         self.broker = Broker(
             config, self.store, self.audit,
             tester_for_child_key=self.children.tester_for_key, killed=self.killed,
+            ai_killed=self.kill_switches.is_ai_off,
             self_url=lambda: self.broker_url, transport=transport, api_key=api_key,
             trace_reader=lambda tid, rid: read_trace(config, tid, rid),
             question_for=lambda trace, rid: pick_decision_question(trace, rid),
         )
+        self.opendm_proxy: OpenDMProxy | None = None
+        if config.opendm is not None:
+            secret_bytes = (
+                platform_secret
+                if platform_secret is not None
+                else read_platform_secret(config.opendm.platform_secret_file)
+            )
+            self.opendm_proxy = OpenDMProxy(
+                upstream_url=config.opendm.upstream_url,
+                platform_secret=secret_bytes,
+                kill_switches=self.kill_switches,
+                audit=self.audit,
+                public_host=config.public_host,
+                clock=clock,
+                monotonic=monotonic,
+            )
         self.feedback = Feedback(config, self.store, self.audit)
         lim = config.limits
         self.tester_rate = RateLimiter(lim.tester_rps, lim.tester_burst)
@@ -414,6 +437,9 @@ class _PublicHandler(_Base):
             cookies = self.headers.get_all("Cookie") or []
             secret = session_secret_from_cookie_header(cookies)
             tester_id = gw.store.session_tester(secret) if secret else None
+            if gw.opendm_proxy is not None and is_opendm_path(path):
+                self._opendm(tester_id, path, target)
+                return
             try:
                 self._authed(tester_id, path, target)
             finally:
@@ -542,6 +568,108 @@ class _PublicHandler(_Base):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)
+
+    def _filter_opendm_response_headers(
+        self, resp_headers: list[tuple[str, str]],
+    ) -> tuple[str, list[tuple[str, str]], bool]:
+        ctype = "application/octet-stream"
+        extra: list[tuple[str, str]] = []
+        has_cache_control = False
+        gw_lower = {k.lower() for k in GATEWAY_HEADERS}
+        for k, v in resp_headers:
+            kl = k.lower()
+            if kl == "content-type":
+                ctype = v
+                continue
+            if kl == "set-cookie":
+                cookie_name = v.partition("=")[0].strip()
+                if cookie_name == SESSION_COOKIE:
+                    continue
+                extra.append((k, v))
+                continue
+            if kl in DROP_RESPONSE_HEADERS:
+                continue
+            if kl == "cache-control":
+                has_cache_control = True
+                extra.append((k, v))
+                continue
+            if kl in gw_lower:
+                continue
+            extra.append((k, v))
+        return ctype, extra, has_cache_control
+
+    def _opendm(self, tester_id: str | None, path: str, target: str) -> None:
+        gw = self.server.gw
+        assert gw.opendm_proxy is not None
+        try:
+            body = self._body(OPENDM_MAX_BODY_BYTES)
+        except BadRequest as exc:
+            if exc.status == 413:
+                self.close_connection = True
+                route = classify_opendm_route(self.command, path, self.headers.get("Accept") or "")
+                gw.audit.write("opendm_request", route=route, method=self.command, status=413)
+                self._json(
+                    413,
+                    {"ok": False, "error": {"code": "payload_too_large", "message": "Request body too large."}},
+                )
+                return
+            raise
+
+        # Only assert a host identity the gateway itself verified via its session cookie;
+        # all seat/invite/view tokens are authenticated by OpenDM itself under principal "platform".
+        principal = f"host:{tester_id}" if tester_id is not None else "platform"
+
+        def _write_response(status: int, resp_headers: list[tuple[str, str]], data: bytes) -> None:
+            ctype, extra, has_cc = self._filter_opendm_response_headers(resp_headers)
+            self.send_response(status)
+            for k, v in GATEWAY_HEADERS.items():
+                if k == "Cache-Control" and has_cc:
+                    continue
+                self.send_header(k, v)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            for k, v in extra:
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
+        def _stream_sse(status: int, resp_headers: list[tuple[str, str]], resp: Any) -> None:
+            self.close_connection = True
+            ctype, extra, has_cc = self._filter_opendm_response_headers(resp_headers)
+            self.send_response(status)
+            for k, v in GATEWAY_HEADERS.items():
+                if k == "Cache-Control" and has_cc:
+                    continue
+                self.send_header(k, v)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Connection", "close")
+            for k, v in extra:
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            try:
+                while True:
+                    chunk = resp.readline()
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionError, OSError):
+                return
+
+        gw.opendm_proxy.forward_request(
+            method=self.command,
+            path=path,
+            target=target,
+            incoming_headers=self.headers,
+            body=body,
+            client_ip=self._client_ip(),
+            principal=principal,
+            write_response=_write_response,
+            stream_sse=_stream_sse,
+        )
 
 
 class _BrokerHandler(_Base):
