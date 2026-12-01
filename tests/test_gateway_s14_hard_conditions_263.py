@@ -179,6 +179,21 @@ class TestCondition1ConflictingContentLength(unittest.TestCase):
         self.assertEqual(cm_both.exception.status, 400)
         self.assertIn("conflict", str(cm_both.exception).lower())
 
+        # Non-chunked Transfer-Encoding is still refused (411), not silently ignored.
+        with self.assertRaises(BadRequest) as cm_gzip:
+            content_length({"Transfer-Encoding": "gzip"}, 1024)
+        self.assertEqual(cm_gzip.exception.status, 411)
+
+        # Header name case must not matter for the TE probe.
+        with self.assertRaises(BadRequest) as cm_case:
+            content_length({"transfer-encoding": "chunked"}, 1024)
+        self.assertEqual(cm_case.exception.status, 411)
+
+        # Obs-fold style continuation whitespace in a TE value is still TE (411).
+        with self.assertRaises(BadRequest) as cm_fold:
+            content_length({"Transfer-Encoding": "chunked\r\n\t"}, 1024)
+        self.assertEqual(cm_fold.exception.status, 411)
+
     def test_live_gateway_conflicting_content_length_returns_400_and_closes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             gw = Gateway(_make_config(Path(tmp) / "gw"), clock=_FakeClock())
