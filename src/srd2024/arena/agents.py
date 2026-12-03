@@ -42,6 +42,7 @@ from srd2024.engine.combat import (
     in_bounds,
     is_wall,
     movement_path_cost,
+    path_blockers,
     reachable_grid_costs,
 )
 from srd2024.engine.dice import parse_dice_expr, scale_dice_expr
@@ -697,17 +698,32 @@ def _aoe_targets_for_spell(
     return []
 
 
+class OccupiedSquares(set):
+    """Grid squares (pos // 5) the mover can't END a move in, plus `hostile_ft`: the squares (in ft)
+    it can't move THROUGH (combat.path_blockers). The movement helpers below route around
+    `hostile_ft` when it is non-empty, so every caller passing `_occupied_squares(observation)`
+    gets route-aware movement without another argument."""
+
+    hostile_ft: frozenset[tuple[int, int]] = frozenset()
+
+
+def _route_blockers(occupied: Any) -> frozenset[tuple[int, int]]:
+    return getattr(occupied, "hostile_ft", None) or frozenset()
+
+
 def _occupied_squares(observation: dict[str, Any]) -> set[tuple[int, int]]:
     """5-ft squares the acting creature can't end a move in: every other living creature's (#53).
 
     Mirrors `combat.square_occupant`, which stays the authority: unconscious allies at 0 HP still
     occupy their square, defeated monsters don't. Tiny creatures never block (engine rule); the
-    observation only exposes size for enemies, so allies are treated as non-Tiny.
+    observation only exposes size for enemies, so allies are treated as non-Tiny. The result also
+    carries `hostile_ft` (see OccupiedSquares).
     """
     self_data = observation.get("self") or {}
     if str(self_data.get("size") or "Medium").strip().lower() == "tiny":
-        return set()
-    out: set[tuple[int, int]] = set()
+        return OccupiedSquares()
+    out = OccupiedSquares()
+    out.hostile_ft = frozenset(path_blockers(self_data, observation.get("enemies") or []))
     for a in observation.get("allies") or []:
         if a.get("alive", False) and isinstance(a.get("position"), dict):
             out.add(grid_square(a["position"]))
@@ -762,9 +778,10 @@ def _step_toward(
     if (cur_dist <= desired_dist_ft and has_los) or max_move_ft < 5:
         return {"x": ox, "y": oy}
 
-    # Use Dijkstra pathfinding ONLY when walls or difficult terrain are present in terrain.
-    if _has_movement_obstacles(terrain):
-        reach_map = reachable_grid_costs(origin, max_move_ft, bounds, terrain, is_prone=is_prone)
+    # Use Dijkstra pathfinding when walls, difficult terrain or hostile creatures are in the way.
+    blk = _route_blockers(occupied)
+    if _has_movement_obstacles(terrain) or blk:
+        reach_map = reachable_grid_costs(origin, max_move_ft, bounds, terrain, is_prone=is_prone, blocked=blk)
         candidates = [
             (xy, cost)
             for xy, cost in reach_map.items()
@@ -942,8 +959,10 @@ def _best_kite_position(
                 if not has_line_of_sight(origin, cand, terrain):
                     continue
                 cand_list.append(cand)
-    elif _has_movement_obstacles(terrain):
-        reach_map = reachable_grid_costs(origin, max_move_ft, bounds, terrain, is_prone=is_prone)
+    elif _has_movement_obstacles(terrain) or _route_blockers(occupied):
+        reach_map = reachable_grid_costs(
+            origin, max_move_ft, bounds, terrain, is_prone=is_prone, blocked=_route_blockers(occupied)
+        )
         for (cx, cy) in sorted(reach_map.keys()):
             if (cx, cy) == (ox, oy):
                 continue
@@ -1330,12 +1349,17 @@ class RandomDriver:
                 occ = _occupied_squares(observation)
                 ox, oy = int(self_pos["x"]), int(self_pos["y"])
                 cand = {"x": ox + dx, "y": oy + dy}
-                if bounds is None and terrain is None:
+                if bounds is None and terrain is None and not _route_blockers(occ):
                     if _is_free(cand, occ):
                         candidates.append({"type": "move", "actor_id": actor_id, "to": cand})
                 else:
                     reach_map = reachable_grid_costs(
-                        self_pos, min(rem_move, max_grid_steps * 5 * crawl_mult), bounds, terrain, is_prone=is_prone
+                        self_pos,
+                        min(rem_move, max_grid_steps * 5 * crawl_mult),
+                        bounds,
+                        terrain,
+                        is_prone=is_prone,
+                        blocked=_route_blockers(occ),
                     )
                     if (cand["x"], cand["y"]) in reach_map and _is_free(cand, occ):
                         candidates.append({"type": "move", "actor_id": actor_id, "to": cand})

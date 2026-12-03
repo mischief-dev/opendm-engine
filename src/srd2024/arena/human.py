@@ -30,6 +30,7 @@ from srd2024.engine.combat import (
     in_bounds,
     is_wall,
     movement_path_cost,
+    path_blockers,
     reachable_grid_costs,
     spell_target_allowed,
     terrain_sets,
@@ -50,6 +51,7 @@ from .agents import (
     _best_kite_position,
     _is_free,
     _occupied_squares,
+    _route_blockers,
     _can_cast_spell_now,
     _condition_set,
     _conscious_allies,
@@ -141,8 +143,10 @@ def _retreat_step(
                     best = cand
         return best
 
-    if _has_movement_obstacles(terrain):
-        reach_map = reachable_grid_costs(origin, max_move_ft, bounds, terrain, is_prone=is_prone)
+    if _has_movement_obstacles(terrain) or _route_blockers(occupied):
+        reach_map = reachable_grid_costs(
+            origin, max_move_ft, bounds, terrain, is_prone=is_prone, blocked=_route_blockers(occupied)
+        )
         best = None
         best_d = cur_dist
         for (cx, cy) in sorted(reach_map.keys()):
@@ -234,6 +238,8 @@ def build_human_action_menu(
         _alive_enemies(observation),
         key=lambda e: (distance_ft(self_pos, e["position"]), str(e.get("id") or "")),
     )
+    # Hostile squares a route can't pass through (SRD 5.2); allies are passable.
+    move_blocked = path_blockers(self_data, observation.get("enemies") or [])
     allies_all = [a for a in (observation.get("allies") or []) if a.get("alive", False)]
     conscious_allies = sorted(
         _conscious_allies(observation),
@@ -881,7 +887,7 @@ def build_human_action_menu(
                 if key in seen_dests:
                     continue
                 move_cost, path_err = movement_path_cost(
-                    self_pos, dest, bounds, terrain, is_prone=is_prone, max_cost=rem_move
+                    self_pos, dest, bounds, terrain, is_prone=is_prone, max_cost=rem_move, blocked=move_blocked
                 )
                 if path_err is not None or move_cost is None or move_cost > rem_move:
                     continue
@@ -929,7 +935,7 @@ def build_human_action_menu(
                 key = (int(kite_dest["x"]), int(kite_dest["y"]))
                 if key not in seen_dests:
                     move_cost, path_err = movement_path_cost(
-                        self_pos, kite_dest, bounds, terrain, is_prone=is_prone, max_cost=rem_move
+                        self_pos, kite_dest, bounds, terrain, is_prone=is_prone, max_cost=rem_move, blocked=move_blocked
                     )
                     if path_err is None and move_cost is not None and move_cost <= rem_move:
                         seen_dests.add(key)
@@ -972,7 +978,7 @@ def build_human_action_menu(
             )
             if shift_dest is not None and shift_dest != self_pos:
                 s_cost, s_err = movement_path_cost(
-                    self_pos, shift_dest, bounds, terrain, is_prone=is_prone, max_cost=shift_budget
+                    self_pos, shift_dest, bounds, terrain, is_prone=is_prone, max_cost=shift_budget, blocked=move_blocked
                 )
                 if s_err is None and s_cost is not None and s_cost <= shift_budget:
                     _add(

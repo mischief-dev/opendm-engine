@@ -25,6 +25,7 @@ from srd2024.engine.combat import (
     distance_ft,
     has_line_of_sight,
     movement_path_cost,
+    path_blockers,
     spell_target_allowed,
 )
 from srd2024.engine.store import RulesStore
@@ -99,6 +100,8 @@ def enumerate_candidates(observation: dict[str, Any], rules: RulesStore) -> list
     res = me.get("turn_resources") or {}
     legal = observation.get("legal_actions") or {}
     enemies = _alive_enemies(observation)
+    # Hostile squares a route can't pass through (SRD 5.2); allies are passable.
+    move_blocked = path_blockers(me, observation.get("enemies") or [])
     allies = _conscious_allies(observation)
     downed = _downed_allies(observation)
     bounds, terrain = _obs_bounds_terrain(observation)
@@ -285,7 +288,7 @@ def enumerate_candidates(observation: dict[str, Any], rules: RulesStore) -> list
         return all(distance_ft(dest, fp) >= distance_ft(pos, fp) for fp in fear_pos)
 
     def path_ok(dest: dict[str, int]) -> bool:
-        c, err = movement_path_cost(pos, dest, bounds, terrain, is_prone=crawling, max_cost=rem_after_stand)
+        c, err = movement_path_cost(pos, dest, bounds, terrain, is_prone=crawling, max_cost=rem_after_stand, blocked=move_blocked)
         return err is None and c is not None and c <= rem_after_stand
 
     if stand:
