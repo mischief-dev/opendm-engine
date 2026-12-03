@@ -32,8 +32,10 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures" / "tie_115_fireball_vs_li
 # Re-pinned for #132 (#149): the final state carries Dorian's Shield keys (shield_donned, shield_ac_bonus,
 # stowed_weapons). Re-pinned for #130: monsters now spend their Dash movement, which reshapes the fight before
 # round 5 (Lyra casts Misty Step there now, so the Fireball/Lightning Bolt tie is covered by FIXTURE). Still an enemy
-# win, and the same on every Python version.
-PINNED_DIGEST = "dd792e8612d2b641dd4bc9ddee7fc82c2d419c57803d56bc1611d2f95fb9a740"
+# win, and the same on every Python version. Re-pinned for route-aware movement: moves now route around hostile
+# squares and Opportunity Attacks follow the route, which changes this fight's moves. Still an enemy win, and the
+# same with 3.11 summation.
+PINNED_DIGEST = "e9c34cfd4a871fdd1e70adfb0d0689033df68e6fd378277cd02ea3e850579890"
 
 
 def _py311_sum(iterable, start=0):

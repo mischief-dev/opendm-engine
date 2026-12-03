@@ -714,7 +714,42 @@ def compute_cover(
     return best_kind, best_bonus
 
 
-def movement_path_cost(
+def path_blockers(mover: dict[str, Any], others: Any) -> set[tuple[int, int]]:
+    """Squares `mover` can't move THROUGH (SRD 5.2, Moving Around Other Creatures).
+
+    You can move through an ally's space, an Incapacitated creature's space, a Tiny creature's
+    space, or the space of a creature two or more sizes larger or smaller than you. Any other
+    living hostile blocks. `others` is an iterable of combatant-like dicts (state combatants or
+    observation entries) with position, side (optional: absent = hostile), alive, size and
+    conditions. Ending a move in any occupied square stays forbidden (see square_occupant).
+    """
+    if _is_tiny(mover):
+        return set()
+    my_rank = SIZE_RANK.get(str(mover.get("size") or "Medium").strip().lower(), 2)
+    my_side = mover.get("side")
+    out: set[tuple[int, int]] = set()
+    for o in others:
+        if o is mover or not isinstance(o, dict) or o.get("id") is not None and o.get("id") == mover.get("id"):
+            continue
+        if not o.get("alive", True) or o.get("unconscious") or _is_tiny(o):
+            continue
+        if my_side is not None and o.get("side") is not None and o.get("side") == my_side:
+            continue
+        conds = {
+            str((c.get("condition") or c.get("slug")) if isinstance(c, dict) else c).lower()
+            for c in o.get("conditions") or []
+        }
+        if conds & {"incapacitated", "unconscious", "paralyzed", "petrified", "stunned"}:
+            continue
+        rank = SIZE_RANK.get(str(o.get("size") or "Medium").strip().lower(), 2)
+        if abs(rank - my_rank) >= 2:
+            continue
+        pos = o.get("position") or {}
+        out.add((int(pos["x"]), int(pos["y"])))
+    return out
+
+
+def movement_path(
     start: dict[str, int],
     dest: dict[str, int],
     bounds: dict[str, int] | None,
@@ -722,12 +757,16 @@ def movement_path_cost(
     *,
     is_prone: bool = False,
     max_cost: int | None = None,
-) -> tuple[int | None, str | None]:
-    """Compute exact shortest 5-ft grid movement cost respecting bounds, walls, and difficult terrain.
+    blocked: Any = None,
+    reach_zones: Any = None,
+) -> tuple[int | None, list[dict[str, int]] | None, str | None]:
+    """Shortest 5-ft grid route: `(cost_ft, path, None)` or `(None, None, error_reason)`.
 
-    Returns `(cost_ft, error_reason)`:
-    - `(cost, None)` if a valid path exists (caller still compares `cost` against remaining movement).
-    - `(None, error_msg)` if destination is out of bounds, on a wall, or completely blocked by walls.
+    Dijkstra over 8-way steps: 5 ft a step (diagonals too), doubled into difficult terrain and
+    while prone, never through walls or diagonally past a wall corner, never through a `blocked`
+    square (hostiles, see path_blockers). `path` lists every square from start to dest. Among
+    routes of equal cost, the one that leaves the fewest `reach_zones` ((pos, reach_ft) pairs:
+    hostiles that could make an Opportunity Attack) wins, then the lexicographically first.
     """
     sx, sy = int(start["x"]), int(start["y"])
     dx, dy = int(dest["x"]), int(dest["y"])
@@ -735,27 +774,39 @@ def movement_path_cost(
     if not in_bounds(dest, bounds):
         return (
             None,
+            None,
             f"Destination ({dx}, {dy}) is outside battlefield bounds "
             f"[x: {bounds['min_x']}..{bounds['max_x']}, y: {bounds['min_y']}..{bounds['max_y']}].",
         )
 
     walls, difficult, _ = terrain_sets(terrain)
     if (dx, dy) in walls:
-        return None, f"Destination ({dx}, {dy}) is blocked by a wall."
+        return None, None, f"Destination ({dx}, {dy}) is blocked by a wall."
 
     if (sx, sy) == (dx, dy):
-        return 0, None
+        return 0, [{"x": sx, "y": sy}], None
 
-    # Fast path when no walls and no difficult terrain: rectangular bounds are convex.
-    if not walls and not difficult:
+    blocked_set = {(int(x), int(y)) for x, y in (blocked or ())} - {(sx, sy)}
+    if (dx, dy) in blocked_set:
+        return None, None, f"Destination ({dx}, {dy}) is occupied by a hostile creature."
+    zones = [((int(p["x"]), int(p["y"])), int(r)) for p, r in (reach_zones or ())]
+
+    # Fast path: nothing to route around, so the straight line is a shortest route (rectangular
+    # bounds are convex). Kept for speed and to leave the no-obstacle geometry unchanged.
+    if not walls and not difficult and not blocked_set and not zones:
         dist = distance_ft(start, dest)
         cost = dist * 2 if is_prone else dist
-        return cost, None
+        path = [{"x": sx, "y": sy}]
+        cx, cy = sx, sy
+        while (cx, cy) != (dx, dy):
+            cx += (dx > cx) * 5 - (dx < cx) * 5
+            cy += (dy > cy) * 5 - (dy < cy) * 5
+            path.append({"x": cx, "y": cy})
+        return cost, path, None
 
     if sx % 5 != 0 or sy % 5 != 0 or dx % 5 != 0 or dy % 5 != 0:
-        return None, f"Destination ({dx}, {dy}) must be aligned to the 5-ft grid."
+        return None, None, f"Destination ({dx}, {dy}) must be aligned to the 5-ft grid."
 
-    # Determine deterministic search box (bounded by battlefield bounds when set).
     if isinstance(bounds, dict):
         box_min_x, box_max_x = int(bounds["min_x"]), int(bounds["max_x"])
         box_min_y, box_max_y = int(bounds["min_y"]), int(bounds["max_y"])
@@ -766,15 +817,26 @@ def movement_path_cost(
         box_min_y = min(sy, dy) - pad
         box_max_y = max(sy, dy) + pad
 
+    def leaves(a: tuple[int, int], b: tuple[int, int]) -> int:
+        n = 0
+        for (zx, zy), r in zones:
+            if max(abs(a[0] - zx), abs(a[1] - zy)) <= r < max(abs(b[0] - zx), abs(b[1] - zy)):
+                n += 1
+        return n
+
     search_cap = max(int(max_cost) if max_cost is not None else 0, 240)
-    dist_map: dict[tuple[int, int], int] = {(sx, sy): 0}
-    heap: list[tuple[int, int, int]] = [(0, sx, sy)]
+    best: dict[tuple[int, int], tuple[int, int]] = {(sx, sy): (0, 0)}
+    prev: dict[tuple[int, int], tuple[int, int]] = {}
+    heap: list[tuple[int, int, int, int]] = [(0, 0, sx, sy)]
 
     while heap:
-        cur_cost, cx, cy = heapq.heappop(heap)
+        cur_cost, cur_oa, cx, cy = heapq.heappop(heap)
         if (cx, cy) == (dx, dy):
-            return cur_cost, None
-        if cur_cost > dist_map.get((cx, cy), search_cap + 1):
+            path = [(dx, dy)]
+            while path[-1] != (sx, sy):
+                path.append(prev[path[-1]])
+            return cur_cost, [{"x": x, "y": y} for x, y in reversed(path)], None
+        if (cur_cost, cur_oa) > best.get((cx, cy), (search_cap + 1, 0)):
             continue
         if cur_cost >= search_cap:
             continue
@@ -786,21 +848,48 @@ def movement_path_cost(
                 nx, ny = cx + step_x, cy + step_y
                 if nx < box_min_x or nx > box_max_x or ny < box_min_y or ny > box_max_y:
                     continue
-                if (nx, ny) in walls:
+                if (nx, ny) in walls or (nx, ny) in blocked_set:
                     continue
                 # Disallow cutting diagonally across a wall corner or squeezing through diagonal walls.
                 if step_x != 0 and step_y != 0:
                     if (cx + step_x, cy) in walls or (cx, cy + step_y) in walls:
                         continue
                 step_mult = 1 + (1 if is_prone else 0) + (1 if (nx, ny) in difficult else 0)
-                nxt_cost = cur_cost + 5 * step_mult
-                if nxt_cost > search_cap:
+                nxt = (cur_cost + 5 * step_mult, cur_oa + (leaves((cx, cy), (nx, ny)) if zones else 0))
+                if nxt[0] > search_cap:
                     continue
-                if nxt_cost < dist_map.get((nx, ny), search_cap + 1):
-                    dist_map[(nx, ny)] = nxt_cost
-                    heapq.heappush(heap, (nxt_cost, nx, ny))
+                if nxt < best.get((nx, ny), (search_cap + 1, 0)):
+                    best[(nx, ny)] = nxt
+                    prev[(nx, ny)] = (cx, cy)
+                    heapq.heappush(heap, (nxt[0], nxt[1], nx, ny))
 
-    return None, f"Path to ({dx}, {dy}) is blocked by a wall."
+    if blocked_set:
+        return None, None, f"No route to ({dx}, {dy}): walls or hostile creatures block every path."
+    return None, None, f"Path to ({dx}, {dy}) is blocked by a wall."
+
+
+def movement_path_cost(
+    start: dict[str, int],
+    dest: dict[str, int],
+    bounds: dict[str, int] | None,
+    terrain: dict[str, Any] | None,
+    *,
+    is_prone: bool = False,
+    max_cost: int | None = None,
+    blocked: Any = None,
+    reach_zones: Any = None,
+) -> tuple[int | None, str | None]:
+    """Exact shortest 5-ft grid movement cost respecting bounds, walls, difficult terrain and
+    (when `blocked` is given) hostile creatures' squares. See movement_path.
+
+    Returns `(cost, None)` if a route exists (caller still compares `cost` against remaining
+    movement), or `(None, error_msg)` if the destination is out of bounds, on a wall, occupied by a
+    hostile, or unreachable.
+    """
+    cost, _path, err = movement_path(
+        start, dest, bounds, terrain, is_prone=is_prone, max_cost=max_cost, blocked=blocked, reach_zones=reach_zones
+    )
+    return cost, err
 
 
 def reachable_grid_costs(
@@ -810,14 +899,20 @@ def reachable_grid_costs(
     terrain: dict[str, Any] | None,
     *,
     is_prone: bool = False,
+    blocked: Any = None,
 ) -> dict[tuple[int, int], int]:
-    """Return `{ (x, y): min_cost_ft }` for all 5-ft grid squares reachable within `max_move_ft`."""
+    """Return `{ (x, y): min_cost_ft }` for all 5-ft grid squares reachable within `max_move_ft`.
+
+    `blocked` squares (hostiles, see path_blockers) can't be entered or passed through. Squares
+    holding allies stay in the map (a route may pass them); callers still refuse to END there.
+    """
     sx, sy = int(start["x"]), int(start["y"])
     budget = max(0, int(max_move_ft))
     if budget < 5:
         return {(sx, sy): 0}
 
     walls, difficult, _ = terrain_sets(terrain)
+    blocked_set = {(int(x), int(y)) for x, y in (blocked or ())} - {(sx, sy)}
     if isinstance(bounds, dict):
         box_min_x, box_max_x = int(bounds["min_x"]), int(bounds["max_x"])
         box_min_y, box_max_y = int(bounds["min_y"]), int(bounds["max_y"])
@@ -840,7 +935,7 @@ def reachable_grid_costs(
                 nx, ny = cx + step_x, cy + step_y
                 if nx < box_min_x or nx > box_max_x or ny < box_min_y or ny > box_max_y:
                     continue
-                if (nx, ny) in walls:
+                if (nx, ny) in walls or (nx, ny) in blocked_set:
                     continue
                 if step_x != 0 and step_y != 0:
                     if (cx + step_x, cy) in walls or (cx, cy + step_y) in walls:
@@ -3508,6 +3603,55 @@ def _melee_reach_and_attack(combatant: dict[str, Any]) -> tuple[int, dict[str, A
     return best[1], best[2], best[3]
 
 
+def _reach_zones(state: dict[str, Any], mover_id: str, rules: RulesStore) -> list[tuple[dict[str, int], int]]:
+    """(position, reach_ft) of every hostile that could make an Opportunity Attack on `mover_id` now."""
+    mover = state["combatants"][mover_id]
+    if (mover.get("turn_resources") or {}).get("disengaged"):
+        return []
+    out = []
+    for rid in state.get("turn_order") or []:
+        if rid == mover_id or rid not in state["combatants"]:
+            continue
+        reactor = state["combatants"][rid]
+        if reactor.get("side") == mover.get("side") or not _can_react(reactor, rules):
+            continue
+        reach, attack, _kind = _melee_reach_and_attack(reactor)
+        if attack is not None:
+            out.append((reactor["position"], reach))
+    return out
+
+
+def _route_field(
+    route: list[dict[str, int]] | None,
+    from_pos: dict[str, int],
+    to_pos: dict[str, int],
+    cost: int,
+    is_prone: bool,
+    zones: list[tuple[dict[str, int], int]],
+    bounds: dict[str, int] | None,
+    terrain: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """`{"path": route}` for the "moved" event, or `{}` when from/to already say everything.
+
+    The route matters to a reader (the trace auditor) only if it cost more than the pre-routing
+    engine charged (walls and terrain only, no creatures) or
+    if it provokes a different set of reactors than the plain from/to reach check. Leaving the field
+    out otherwise keeps events of unchanged moves byte-identical to traces recorded before routing.
+    """
+    if not route or len(route) < 2:
+        return {}
+    straight, _err = movement_path_cost(from_pos, to_pos, bounds, terrain, is_prone=is_prone)
+    by_ends = {i for i, (p, r) in enumerate(zones) if distance_ft(p, from_pos) <= r < distance_ft(p, to_pos)}
+    by_route = {
+        i
+        for i, (p, r) in enumerate(zones)
+        if any(distance_ft(p, a) <= r < distance_ft(p, b) for a, b in zip(route, route[1:]))
+    }
+    if cost == straight and by_ends == by_route:
+        return {}
+    return {"path": [dict(p) for p in route]}
+
+
 def _opportunity_attacks(
     state: dict[str, Any],
     mover_id: str,
@@ -3516,48 +3660,56 @@ def _opportunity_attacks(
     rules: RulesStore,
     rng: DeterministicRNG,
     tracker: _StepTracker,
-) -> bool:
-    """Resolve Opportunity Attacks against a creature leaving reach (#38). Returns True if the mover was dropped.
+    *,
+    path: list[dict[str, int]] | None = None,
+) -> dict[str, int] | None:
+    """Resolve Opportunity Attacks along a move (#38). Returns the square the mover was dropped on, or None.
 
     SRD 5.2: a hostile creature that can react makes one melee attack when the mover leaves its reach by moving,
-    unless the mover took the Disengage action. Attacks happen in initiative order while the mover is still at
-    `from_pos`; if one drops it to 0 HP, the move ends there. Teleportation never calls this.
+    unless the mover took the Disengage action. `path` is the route actually taken (start to destination, every
+    square); without one, the move is treated as a single step from `from_pos` to `to_pos`. Each step that leaves
+    a reactor's reach triggers that reactor once, in initiative order, while the mover is still on the square it
+    is leaving; if an attack drops it to 0 HP, the move ends on that square. Teleportation never calls this.
     """
     mover = state["combatants"][mover_id]
     if (mover.get("turn_resources") or {}).get("disengaged"):
-        return False
-    for rid in state.get("turn_order") or []:
-        if rid == mover_id or rid not in state["combatants"]:
-            continue
-        reactor = state["combatants"][rid]
-        if reactor.get("side") == mover.get("side") or not _can_react(reactor, rules):
-            continue
-        reach, attack, kind = _melee_reach_and_attack(reactor)
-        if attack is None:
-            continue
-        if not (distance_ft(reactor["position"], from_pos) <= reach < distance_ft(reactor["position"], to_pos)):
-            continue
-        reactor["turn_resources"]["reaction"] = False
-        tracker.emit(
-            "opportunity_attack",
-            reaction=True,
-            actor_id=rid,
-            target_id=mover_id,
-            weapon=attack.get("slug") if kind == "weapon" else None,
-            action=attack.get("name") if kind == "action" else None,
-        )
-        tracker.hook(f"{reactor['name']} makes an Opportunity Attack as {mover['name']} leaves its reach!")
-        tracker.in_reaction = True
-        try:
-            if kind == "weapon":
-                _resolve_single_weapon_attack(state, rid, mover_id, attack, rules, rng, tracker, allow_cleave=False)
-            else:
-                _resolve_monster_action(state, rid, attack, [mover_id], rules, rng, tracker)
-        finally:
-            tracker.in_reaction = False
-        if not mover.get("alive") or int(mover.get("hp", 0)) <= 0:
-            return True
-    return False
+        return None
+    route = path if path and len(path) >= 2 else [from_pos, to_pos]
+    for a, b in zip(route, route[1:]):
+        for rid in state.get("turn_order") or []:
+            if rid == mover_id or rid not in state["combatants"]:
+                continue
+            reactor = state["combatants"][rid]
+            if reactor.get("side") == mover.get("side") or not _can_react(reactor, rules):
+                continue
+            reach, attack, kind = _melee_reach_and_attack(reactor)
+            if attack is None:
+                continue
+            if not (distance_ft(reactor["position"], a) <= reach < distance_ft(reactor["position"], b)):
+                continue
+            reactor["turn_resources"]["reaction"] = False
+            # The attack lands while the mover is still on the square it is leaving.
+            mover["position"] = {"x": int(a["x"]), "y": int(a["y"])}
+            tracker.emit(
+                "opportunity_attack",
+                reaction=True,
+                actor_id=rid,
+                target_id=mover_id,
+                weapon=attack.get("slug") if kind == "weapon" else None,
+                action=attack.get("name") if kind == "action" else None,
+            )
+            tracker.hook(f"{reactor['name']} makes an Opportunity Attack as {mover['name']} leaves its reach!")
+            tracker.in_reaction = True
+            try:
+                if kind == "weapon":
+                    _resolve_single_weapon_attack(state, rid, mover_id, attack, rules, rng, tracker, allow_cleave=False)
+                else:
+                    _resolve_monster_action(state, rid, attack, [mover_id], rules, rng, tracker)
+            finally:
+                tracker.in_reaction = False
+            if not mover.get("alive") or int(mover.get("hp", 0)) <= 0:
+                return {"x": int(a["x"]), "y": int(a["y"])}
+    return None
 
 
 def step(
@@ -3827,13 +3979,15 @@ def step(
             bounds = s.get("bounds")
             terrain = s.get("terrain")
             is_prone = "prone" in _effective_conditions(actor, rules)
-            move_cost, path_err = movement_path_cost(
+            move_cost, move_route, path_err = movement_path(
                 actor["position"],
                 to_pos,
                 bounds,
                 terrain,
                 is_prone=is_prone,
                 max_cost=rem,
+                blocked=path_blockers(actor, s["combatants"].values()),
+                reach_zones=(oa_zones := _reach_zones(s, actor_id, rules)),
             )
             if path_err is not None or move_cost is None:
                 return _invalid(
@@ -3856,7 +4010,7 @@ def step(
                             )
 
             if move_cost > rem:
-                extra_txt = "difficult terrain" if move_cost > (dist * 2 if is_prone else dist) else ("crawling" if is_prone else "walking")
+                extra_txt = "difficult terrain or a route around creatures" if move_cost > (dist * 2 if is_prone else dist) else ("crawling" if is_prone else "walking")
                 return _invalid(
                     copy.deepcopy(state),
                     f"Insufficient movement: need {move_cost} ft ({extra_txt}), have {rem} ft.",
@@ -3864,9 +4018,26 @@ def step(
                 )
             old_pos = copy.deepcopy(actor["position"])
             # Opportunity Attacks happen as the mover leaves reach, before it gets away (#38).
-            if _opportunity_attacks(s, actor_id, old_pos, to_pos, rules, rng, tracker):
+            dropped_at = _opportunity_attacks(s, actor_id, old_pos, to_pos, rules, rng, tracker, path=move_route)
+            if dropped_at is not None:
                 actor["movement_remaining_ft"] = 0
-                tracker.hook(f"{actor['name']} is dropped before getting away; the move ends at ({old_pos['x']}, {old_pos['y']}).")
+                if dropped_at != {"x": int(old_pos["x"]), "y": int(old_pos["y"])}:
+                    # Dropped partway along the route: it got as far as the square where it left reach.
+                    cut = next(i for i, p in enumerate(move_route) if p == dropped_at) + 1
+                    tracker.emit(
+                        "moved",
+                        actor_id=actor_id,
+                        from_pos=old_pos,
+                        to_pos=dict(dropped_at),
+                        distance_ft=distance_ft(old_pos, dropped_at),
+                        movement_cost_ft=None,
+                        crawled=is_prone,
+                        path=[dict(p) for p in move_route[:cut]],
+                        provokes_oa=False,
+                        dropped_mid_route=True,
+                    )
+                actor["position"] = dict(dropped_at)
+                tracker.hook(f"{actor['name']} is dropped before getting away; the move ends at ({dropped_at['x']}, {dropped_at['y']}).")
                 s["rng"] = rng.to_dict()
                 _update_encounter_status(s, tracker)
                 return {
@@ -3888,6 +4059,7 @@ def step(
                 distance_ft=dist,
                 movement_cost_ft=move_cost,
                 crawled=is_prone,
+                **_route_field(move_route, old_pos, to_pos, move_cost, is_prone, oa_zones, bounds, terrain),
             )
             tracker.hook(
                 f"{actor['name']} {'crawls' if is_prone else 'moves'} {dist} ft to ({to_pos['x']}, {to_pos['y']})."
@@ -5837,6 +6009,7 @@ def step(
                         s.get("terrain"),
                         is_prone=is_prone,
                         max_cost=max_shift,
+                        blocked=path_blockers(actor, s["combatants"].values()),
                     )
                     if path_err is not None or move_cost is None or move_cost > max_shift:
                         return _invalid(

@@ -842,8 +842,12 @@ def audit_transcript(t: dict, label: str) -> None:
             if ty == "moved":
                 mover, frm, to = e["actor_id"], e["from_pos"], e["to_pos"]
                 if e.get("provokes_oa") is not False and not e.get("tactical_shift"):
+                    # Route-aware engines record the route ("path"); any step that leaves a reach provokes.
+                    route = e.get("path") or [frm, to]
+                    steps = list(zip(route, route[1:]))
                     expected = sorted(r for r in cs if r != mover and side[r] != side[mover] and can_react(r)
-                                      and reach(r) and cheb(pos[r], frm) <= reach(r) < cheb(pos[r], to) and not disengaged[mover])
+                                      and reach(r) and not disengaged[mover]
+                                      and any(cheb(pos[r], a) <= reach(r) < cheb(pos[r], b) for a, b in steps))
                     # Reactions already resolved in this step (they come before "moved"); reactors that spent theirs
                     got = sorted({x["actor_id"] for x in evs[:idx] if x["type"] == "opportunity_attack" and x["target_id"] == mover})
                     pending = [r for r in expected if r not in got]
