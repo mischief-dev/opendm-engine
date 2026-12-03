@@ -749,6 +749,22 @@ def path_blockers(mover: dict[str, Any], others: Any) -> set[tuple[int, int]]:
     return out
 
 
+def start_out_of_bounds(start: dict[str, int], bounds: dict[str, int] | None) -> str | None:
+    """The refusal for a move that starts outside the battlefield bounds, or None if it starts inside.
+
+    The bounds are the whole battlefield (start_encounter refuses a combatant placed outside them), so a
+    mover outside them is in a state the map model forbids. Every routing function refuses it the same way
+    rather than guessing a route across ground the engine has no terrain for.
+    """
+    if in_bounds(start, bounds):
+        return None
+    return (
+        f"Start ({int(start['x'])}, {int(start['y'])}) is outside battlefield bounds "
+        f"[x: {bounds['min_x']}..{bounds['max_x']}, y: {bounds['min_y']}..{bounds['max_y']}]: "
+        f"no move can start there."
+    )
+
+
 def movement_path(
     start: dict[str, int],
     dest: dict[str, int],
@@ -771,6 +787,9 @@ def movement_path(
     sx, sy = int(start["x"]), int(start["y"])
     dx, dy = int(dest["x"]), int(dest["y"])
 
+    start_err = start_out_of_bounds(start, bounds)
+    if start_err is not None:
+        return None, None, start_err
     if not in_bounds(dest, bounds):
         return (
             None,
@@ -905,8 +924,11 @@ def reachable_grid_costs(
 
     `blocked` squares (hostiles, see path_blockers) can't be entered or passed through. Squares
     holding allies stay in the map (a route may pass them); callers still refuse to END there.
+    A start outside `bounds` reaches nothing, not even itself: `{}` (see start_out_of_bounds).
     """
     sx, sy = int(start["x"]), int(start["y"])
+    if start_out_of_bounds(start, bounds) is not None:
+        return {}
     budget = max(0, int(max_move_ft))
     if budget < 5:
         return {(sx, sy): 0}
