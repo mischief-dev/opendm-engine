@@ -370,6 +370,9 @@ def _validate(raw: dict[str, Any], p: list[str]) -> None:  # noqa: C901 - a flat
             if x not in table:
                 p.append(f"{where}: {x!r} does not exist")
 
+    for iid, it in items.items():  # opendm CoS 4828: the secrets reading it tells
+        check_refs(it.get("read_reveals"), secrets, f"items.{iid}.read_reveals")
+
     # Objects -----------------------------------------------------------------
     for oid, obj in objects.items():
         where = f"objects.{oid}"
@@ -598,6 +601,12 @@ def _validate(raw: dict[str, Any], p: list[str]) -> None:  # noqa: C901 - a flat
                 for sid in (out.get("reveal_secrets") if isinstance(out, dict) else None) or []:
                     if isinstance(sid, str):
                         paths[sid] = paths.get(sid, 0) + 1
+    # Reading an item counts too (opendm CoS 4828, Patrick: "Reading an item should count"):
+    # an item's optional `read_reveals` lists the secrets its text tells whoever reads it.
+    for it in items.values():
+        for sid in it.get("read_reveals") or []:
+            if isinstance(sid, str):
+                paths[sid] = paths.get(sid, 0) + 1
     for c in cast.values():
         for sid in c.get("talk_reveals") or []:
             if isinstance(sid, str):
