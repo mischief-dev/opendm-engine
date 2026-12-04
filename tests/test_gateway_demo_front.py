@@ -186,3 +186,60 @@ class DemoFrontTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EntrypointTests(unittest.TestCase):
+    """CoS 5158: the front as `python -m srd2024.gateway.demo_front --config` builds it."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+        self.addCleanup(self._td.cleanup)
+        sf = self.tmp / "secret"
+        sf.write_bytes(SECRET)
+        sf.chmod(0o600)
+        self.cfg = {"secret_file": str(sf), "gateway_db": str(self.tmp / "gateway.sqlite3"),
+                    "run_state": str(self.tmp / "run.json"), "deadline_epoch": time.time() + 600, "session_cap": 3,
+                    "child_argv": [sys.executable, str(FAKE)], "save_dir": str(self.tmp),
+                    "outbox": str(self.tmp / "outbox"), "host": "127.0.0.1", "port": 0}
+
+    def test_the_end_event_carries_spent_usd_through_the_real_constructor(self) -> None:
+        from srd2024.gateway.demo_front import build
+        from srd2024.gateway.store import Store
+
+        front = build(self.cfg)
+        srv = make_server(front)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        r = _Rig.__new__(_Rig)
+        r.front, r.srv, r.port = front, srv, srv.server_address[1]
+        sid = _events(r.call("POST", "/v1/sessions", NEW))[0]["data"]["session_id"]
+        st = Store(Path(self.cfg["gateway_db"]))  # the broker's side: a run under this session's game id
+        tid = st.create_tester("demo", start_tokens=1, token_ttl_days=1)
+        run_id, _ = st.create_run(tid, "dm", 3600, "h", game_id=sid)
+        st.x("UPDATE runs SET cost_usd=0.042 WHERE run_id=?", (run_id,))
+        (end,) = _events(r.call("POST", f"/v1/sessions/{sid}/end"))
+        self.assertEqual(end["data"]["spent_usd"], 0.042)
+
+    def test_no_runs_no_spent_usd(self) -> None:
+        from srd2024.gateway.demo_front import build
+
+        front = build(self.cfg)
+        srv = make_server(front)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        r = _Rig.__new__(_Rig)
+        r.front, r.srv, r.port = front, srv, srv.server_address[1]
+        sid = _events(r.call("POST", "/v1/sessions", NEW))[0]["data"]["session_id"]
+        (end,) = _events(r.call("POST", f"/v1/sessions/{sid}/end"))
+        self.assertNotIn("spent_usd", end["data"])
+
+    def test_the_secret_file_must_be_private_and_the_config_complete(self) -> None:
+        from srd2024.gateway.demo_front import build
+
+        Path(self.cfg["secret_file"]).chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "mode 600"):
+            build(self.cfg)
+        Path(self.cfg["secret_file"]).chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "missing gateway_db"):
+            build({k: v for k, v in self.cfg.items() if k != "gateway_db"})

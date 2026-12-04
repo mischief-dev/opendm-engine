@@ -335,3 +335,62 @@ def make_server(front: DemoFront, host: str = "127.0.0.1", port: int = 0):
     srv.daemon_threads = True
     srv.handle_error = lambda request, client_address: None  # no tracebacks (or request text) in logs
     return srv
+
+
+# -- entrypoint (CoS 5158): python -m srd2024.gateway.demo_front --config demo.json -----------
+# Builds the front from a JSON config. No service unit, port or secret placement here: those are
+# the deploy's (Infra Ops). Required keys:
+#   secret_file    the signing secret's file, mode 600 (never argv, never the config itself)
+#   gateway_db     the gateway's Store (gateway.sqlite3): the session's spend, for the end event
+#   run_state, deadline_epoch, session_cap   demo_limits.RunState
+#   child_argv     the session process, e.g. ["python", "-m", "opendm.demo.child"]
+#   save_dir, outbox, host, port
+# Optional: module, character.
+CONFIG_KEYS = ("secret_file", "gateway_db", "run_state", "deadline_epoch", "session_cap", "child_argv",
+               "save_dir", "outbox", "host", "port")
+
+
+def read_secret(path: Path) -> bytes:
+    st = os.stat(path)
+    if st.st_mode & 0o077:
+        raise ValueError(f"{path} must be mode 600 (no group or other access)")
+    return Path(path).read_bytes().strip()
+
+
+def build(cfg: Mapping[str, Any]) -> DemoFront:
+    """The front exactly as the entrypoint runs it, with the spend lookup wired."""
+    from srd2024.gateway.store import Store
+
+    missing = [k for k in CONFIG_KEYS if k not in cfg]
+    if missing:
+        raise ValueError(f"demo config is missing {', '.join(missing)}")
+    if not (isinstance(cfg["child_argv"], list) and cfg["child_argv"] and all(isinstance(a, str) for a in cfg["child_argv"])):
+        raise ValueError("child_argv must be a non-empty list of strings")
+    store = Store(Path(cfg["gateway_db"]))
+    run = RunState(Path(cfg["run_state"]), deadline_epoch=float(cfg["deadline_epoch"]),
+                   session_cap=int(cfg["session_cap"]))
+    extra = {k: str(cfg[k]) for k in ("module", "character") if k in cfg}
+    return DemoFront(verifier=Verifier(read_secret(Path(cfg["secret_file"]))), run=run,
+                     child_argv=cfg["child_argv"], save_dir=Path(cfg["save_dir"]), outbox=Path(cfg["outbox"]),
+                     spend=store.game_spend, **extra)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="python -m srd2024.gateway.demo_front")
+    ap.add_argument("--config", required=True, type=Path)
+    args = ap.parse_args(argv)
+    cfg = json.loads(args.config.read_text())
+    srv = make_server(build(cfg), str(cfg["host"]), int(cfg["port"]))
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
