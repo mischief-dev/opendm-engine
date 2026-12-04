@@ -1,3 +1,3 @@
-"""OpenDM Rules Engine: agent-native, 5E compatible (SRD 5.2) pack."""
+"""OpenDM Rules Engine: agent-native pack, built on the SRD 5.2."""
 
 __version__ = "0.4.0"
