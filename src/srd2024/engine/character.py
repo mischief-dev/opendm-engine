@@ -1709,6 +1709,12 @@ def compile_character(spec: dict[str, Any], rules: RulesStore) -> dict[str, Any]
                 "max": 2 if level >= 17 else 1,
                 "recharge": "short_rest_all",
             }
+    elif class_slug == "barbarian":
+        # SRD 5.2 Rage: uses and Rage Damage from the class table; one use back on a Short Rest, all on a Long Rest.
+        rc_raw, rd_raw = level_cs.get("rage_count"), level_cs.get("rage_damage_bonus")
+        rc = int(rc_raw) if rc_raw is not None else _rage_count(level)
+        rd = int(rd_raw) if rd_raw is not None else _rage_damage(level)
+        class_resources_max["rage"] = {"max": rc, "recharge": "short_rest_one", "damage_bonus": rd}
     elif class_slug == "paladin":
         class_resources_max["lay_on_hands"] = {"max": 5 * level, "recharge": "long_rest"}
         if level >= 3:
@@ -1774,3 +1780,13 @@ def compile_character(spec: dict[str, Any], rules: RulesStore) -> dict[str, Any]
         "warnings": warnings,
         "statblock": statblock,
     }
+
+
+def _rage_count(level: int) -> int:
+    """SRD 5.2 Barbarian table, Rages: 2 / 3 at 3 / 4 at 6 / 5 at 12 / 6 at 17."""
+    return 6 if level >= 17 else 5 if level >= 12 else 4 if level >= 6 else 3 if level >= 3 else 2
+
+
+def _rage_damage(level: int) -> int:
+    """SRD 5.2 Barbarian table, Rage Damage: +2 / +3 at 9 / +4 at 16."""
+    return 4 if level >= 16 else 3 if level >= 9 else 2
