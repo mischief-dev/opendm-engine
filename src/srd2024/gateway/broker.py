@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from . import dm_tools
 from .config import GatewayConfig, reserve_output_tokens
 from .httputil import DM_CALL_KINDS, GAME_ID_RE, RUN_ID_RE, BadRequest
 from .store import AuditLog, Store, sha256_hex
@@ -139,6 +140,17 @@ def _sse_delta(text: str) -> bytes:
 def _sse_last(finish: Any, usage: Any) -> bytes:
     return _sse_json({"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
                       "usage": usage or {}})
+
+
+def _merge_text(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Consecutive plain text parts (streamed pieces) as one; calls and signatures kept as they are."""
+    out: list[dict[str, Any]] = []
+    for p in parts:
+        if out and set(p) == {"text"} and set(out[-1]) == {"text"}:
+            out[-1] = {"text": out[-1]["text"] + p["text"]}
+        else:
+            out.append(dict(p))
+    return out
 
 
 def _sse_text(line: bytes) -> str:
@@ -423,6 +435,21 @@ class Broker:
 
     def _upstream_request(self, req: dict[str, Any], *, dm_run: bool = False) -> tuple[str, bytes]:
         p = self.config.provider
+        if "native" in req:  # CoS 4983: the Master's tool turns (cleaned by dm_tools.clean_native)
+            n = req["native"]
+            gen_n: dict[str, Any] = dict(p.extra_body)
+            gen_n.update({"maxOutputTokens": req["max_tokens"], "candidateCount": 1})
+            if "temperature" in req:
+                gen_n["temperature"] = req["temperature"]
+            if p.thinking_level != "none":
+                gen_n["thinkingConfig"] = {"thinkingLevel": p.thinking_level}
+            body_n: dict[str, Any] = {"contents": n["contents"], "generationConfig": gen_n}
+            if n["system"]:
+                body_n["systemInstruction"] = {"parts": [{"text": n["system"]}]}
+            if n["tools"]:
+                body_n["tools"] = n["tools"]
+            method_n = "streamGenerateContent?alt=sse" if p.gemini_stream else "generateContent"
+            return f"{p.base_url}/v1beta/models/{p.model}:{method_n}", json.dumps(body_n).encode("utf-8")
         if p.api == "openai":
             return f"{p.base_url}/chat/completions", json.dumps(req).encode("utf-8")
         system = [m["content"] for m in req["messages"] if m["role"] == "system"]
@@ -528,7 +555,9 @@ class Broker:
             return None
         return prompt, output, cached, self.config.provider.pricing.cost(prompt, output, cached)
 
-    def _admit(self, run_bearer: str | None, body: Any) -> tuple[tuple[int, dict[str, Any]] | None, Any]:
+    def _admit(self, run_bearer: str | None, body: Any,
+               clean: Callable[..., tuple[dict[str, Any], int, str | None]] | None = None,
+               ) -> tuple[tuple[int, dict[str, Any]] | None, Any]:
         """Every check before a call goes out (run, kill switches, the request, the caps), then the
         reservation. (error reply, None) or (None, the call's context)."""
         if self.killed():
@@ -548,7 +577,7 @@ class Broker:
             return (402, {"error": "Run expired.", "reason": "run_ended"}), None
         is_dm = str(r["kind"]) == "dm" and self.config.dm_enabled
         try:
-            req, chars, call_kind = self._clean_request(body, dm_run=is_dm)
+            req, chars, call_kind = (clean or self._clean_request)(body, dm_run=is_dm)
         except BadRequest as exc:
             return (exc.status, {"error": exc.message}), None
         audit_extra: dict[str, Any] = {}
@@ -586,6 +615,10 @@ class Broker:
         return headers
 
     def _settle(self, c: "_Call", status: int, raw: bytes) -> dict[str, Any] | None:
+        return self._settle_usage(c, status, raw)[0]
+
+    def _settle_usage(self, c: "_Call", status: int, raw: bytes
+                      ) -> tuple[dict[str, Any] | None, tuple[int, int, int, float] | None]:
         """Record the call's cost from the provider's final usage (or the reservation when a call that went
         out has none) and return the parsed completion, if any."""
         payload, usage = self._parse_upstream(raw) if status != LOST_AFTER_SEND else (None, None)
@@ -599,7 +632,7 @@ class Broker:
         self.store.record_call(c.run_id, c.tester_id, prompt, output, cost, status, cached, call_kind=c.call_kind)
         self.audit.write("model_call", tester=c.tester_id, run=c.run_id, status=status, prompt_tokens=prompt,
                          output_tokens=output, cached_tokens=cached, cost_usd=round(cost, 6), **c.audit_extra)
-        return payload
+        return payload, usage
 
     def _release(self, c: "_Call") -> None:
         with self._lock:
@@ -663,6 +696,161 @@ class Broker:
                 self._release(c)
             return 502, {"error": "Model provider error.", "upstream_status": status}
         return self._relay(c, lines)
+
+    # ---- the Master's tool turns (CoS 4983; dm_tools.py)
+
+    def _clean_native(self, body: Any, *, dm_run: bool = False) -> tuple[dict[str, Any], int, str | None]:
+        p = self.config.provider
+        if not (dm_run and self.config.dm_tools and p.api == "gemini"):
+            raise BadRequest(403, "Tools are not available on this run.")
+        system, contents, tools, chars = dm_tools.clean_native(body)
+        if chars > p.max_prompt_chars:
+            raise BadRequest(413, "Prompt too long.")
+        req_max = body.get("max_tokens", p.max_tokens)
+        if isinstance(req_max, bool) or not isinstance(req_max, int) or req_max < 1:
+            req_max = p.max_tokens
+        out: dict[str, Any] = {"native": {"system": system, "contents": contents, "tools": tools},
+                               "max_tokens": min(int(req_max), p.max_tokens)}
+        temp = body.get("temperature")
+        if temp is not None:
+            if isinstance(temp, bool) or not isinstance(temp, (int, float)) or not math.isfinite(float(temp)) \
+                    or not (0.0 <= float(temp) <= 1.0):
+                raise BadRequest(400, "temperature must be a finite number in [0, 1].")
+            out["temperature"] = float(temp)
+        ck = body.get("call_kind")
+        if ck is not None and (not isinstance(ck, str) or ck not in DM_CALL_KINDS):
+            raise BadRequest(400, "call_kind must be one of writer, judge, rewrite, ending, ending_judge, parse.")
+        return out, chars, ck
+
+    @staticmethod
+    def _native_chunks(raw: bytes, streamed: bool) -> list[dict[str, Any]]:
+        text = raw.decode("utf-8", errors="replace") if raw else ""
+        if not streamed:
+            try:
+                one = json.loads(text) if text else None
+            except ValueError:
+                return []
+            return [one] if isinstance(one, dict) else []
+        out = []
+        for line in text.splitlines():
+            if line.startswith("data:"):
+                try:
+                    ch = json.loads(line[5:].strip())
+                except ValueError:
+                    continue
+                if isinstance(ch, dict):
+                    out.append(ch)
+        return out
+
+    @staticmethod
+    def _cand(ch: dict[str, Any]) -> dict[str, Any]:
+        cands = ch.get("candidates")
+        return cands[0] if isinstance(cands, list) and cands and isinstance(cands[0], dict) else {}
+
+    @staticmethod
+    def _usage_meta(usage: tuple[int, int, int, float] | None) -> dict[str, int]:
+        if not usage:
+            return {}
+        prompt, output, cached, _ = usage
+        return {"promptTokenCount": prompt, "candidatesTokenCount": output, "cachedContentTokenCount": cached,
+                "totalTokenCount": prompt + output}
+
+    def generate(self, run_bearer: str | None, body: Any) -> tuple[int, dict[str, Any]]:
+        """One Master turn in Gemini's own shape, tools allowed by exact name (dm_tools). Same checks,
+        reservation and billing as :meth:`chat`."""
+        err, c = self._admit(run_bearer, body, clean=self._clean_native)
+        if err is not None:
+            return err
+        p = self.config.provider
+        try:
+            url, wire = self._upstream_request(c.req, dm_run=c.is_dm)
+            try:
+                status, raw = self.transport(url, self._headers(), wire, p.timeout_s)
+            except Exception:  # noqa: BLE001
+                status, raw = LOST_AFTER_SEND, b""
+            payload, usage = self._settle_usage(c, status, raw)
+        finally:
+            self._release(c)
+        if not (200 <= status < 300) or not isinstance(payload, dict):
+            return 502, {"error": "Model provider error.", "upstream_status": status}
+        parts: list[dict[str, Any]] = []
+        finish = None
+        try:
+            for ch in self._native_chunks(raw, p.gemini_stream):
+                cand = self._cand(ch)
+                parts.extend(dm_tools.reply_parts(cand.get("content")))
+                finish = cand.get("finishReason") or finish
+        except ValueError:
+            return 502, {"error": "The model called a tool that isn't allowed."}
+        return 200, {"candidates": [{"content": {"role": "model", "parts": _merge_text(parts)},
+                                     "finishReason": finish or "STOP"}],
+                     "usageMetadata": self._usage_meta(usage), "modelVersion": p.model}
+
+    def generate_stream(self, run_bearer: str | None, body: Any) -> tuple[int, dict[str, Any]] | Iterator[bytes]:
+        """:meth:`generate`, passed on as Gemini SSE chunks as they arrive; the last carries
+        finishReason and usageMetadata; then ``data: [DONE]``. Billing as :meth:`chat_stream`."""
+        err, c = self._admit(run_bearer, body, clean=self._clean_native)
+        if err is not None:
+            return err
+        p = self.config.provider
+        if not (p.gemini_stream and self.stream_transport is not None):
+            self._release(c)
+            # keep it simple: without provider streaming, answer as one chunk through generate's path
+            st, out = self.generate(run_bearer, body)
+            if st != 200:
+                return st, out
+            return iter([_sse_json(out), b"data: [DONE]\n\n"])
+        url, wire = self._upstream_request(c.req, dm_run=c.is_dm)
+        try:
+            status, lines = self.stream_transport(url, self._headers(), wire, p.timeout_s)
+        except Exception:  # noqa: BLE001
+            status, lines = LOST_AFTER_SEND, iter(())
+        if not (200 <= status < 300):
+            try:
+                self._settle(c, status, b"".join(lines) if status != LOST_AFTER_SEND else b"")
+            finally:
+                self._release(c)
+            return 502, {"error": "Model provider error.", "upstream_status": status}
+        return self._relay_native(c, lines)
+
+    def _relay_native(self, c: "_Call", lines: Iterator[bytes]) -> Iterator[bytes]:
+        raw: list[bytes] = []
+        broken = refused = False
+        finish = None
+        try:
+            try:
+                for line in lines:
+                    raw.append(line)
+                    if not line.startswith(b"data:"):
+                        continue
+                    try:
+                        ch = json.loads(line[5:].strip() or b"null")
+                    except ValueError:
+                        continue
+                    cand = self._cand(ch) if isinstance(ch, dict) else {}
+                    finish = cand.get("finishReason") or finish
+                    try:
+                        parts = dm_tools.reply_parts(cand.get("content"))
+                    except ValueError:
+                        refused = True
+                        continue  # read the rest so the final usage is billed; pass nothing more on
+                    if parts and not refused:
+                        yield _sse_json({"candidates": [{"content": {"role": "model", "parts": parts}}]})
+            except GeneratorExit:
+                broken = True
+                raise
+            except Exception:  # noqa: BLE001
+                broken = True
+        finally:
+            payload, usage = self._settle_usage(c, LOST_AFTER_SEND if broken else 200, b"".join(raw))
+            self._release(c)
+        if broken or refused or not isinstance(payload, dict):
+            yield _sse_json({"error": {"message": "The model called a tool that isn't allowed." if refused
+                                       else "Model provider error."}})
+            return
+        yield _sse_json({"candidates": [{"content": {"role": "model", "parts": []}, "finishReason": finish or "STOP"}],
+                         "usageMetadata": self._usage_meta(usage)})
+        yield b"data: [DONE]\n\n"
 
     def _relay(self, c: "_Call", lines: Iterator[bytes]) -> Iterator[bytes]:
         raw: list[bytes] = []

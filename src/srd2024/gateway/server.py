@@ -910,6 +910,14 @@ class _BrokerHandler(_Base):
                     return
             elif path == "/broker/v1/chat/completions":
                 status, out = gw.broker.chat(auth, body)
+            elif path == "/broker/v1/gemini/generate":  # CoS 4983: the Master's tool turns (dm_tools.py)
+                res = (gw.broker.generate_stream(auth, body) if isinstance(body, dict) and body.get("stream") is True
+                       else gw.broker.generate(auth, body))
+                if isinstance(res, tuple):
+                    status, out = res
+                else:
+                    self._sse(res)
+                    return
             elif path.startswith("/broker/runs/") and path.endswith("/end"):
                 status, out = gw.broker.end_run(auth, path[len("/broker/runs/"):-len("/end")], body)
             else:
