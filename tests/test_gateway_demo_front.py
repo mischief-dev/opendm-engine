@@ -1,0 +1,154 @@
+"""CoS 4935 D2/D2b: the opendm.dev demo front and its limit backstop.
+
+Acceptance: unsigned or replayed requests get 401; the first SSE byte within 1 s; a 5 s wall
+clock gets ``limit`` and the session process is SIGTERMed; its outbox exists; later requests
+get 503; a restart after the deadline stays dead."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import secrets
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from srd2024.gateway.demo_front import DemoFront, Verifier, make_server, sign
+from srd2024.gateway.demo_limits import RunState
+
+FAKE = Path(__file__).resolve().parent / "fixtures" / "demo_fake_child.py"
+SECRET = b"k" * 32
+
+
+class _Rig:
+    def __init__(self, tmp: Path, *, run_s: float = 600, cap: int = 3) -> None:
+        self.tmp = tmp
+        self.run = RunState(tmp / "run.json", deadline_epoch=time.time() + run_s, session_cap=cap)
+        self.front = DemoFront(verifier=Verifier(SECRET), run=self.run, child_argv=[sys.executable, str(FAKE)],
+                               save_dir=tmp, outbox=tmp / "outbox")
+        self.srv = make_server(self.front)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.port = self.srv.server_address[1]
+
+    def close(self) -> None:
+        s = self.front.current
+        if s is not None and s.proc.poll() is None:
+            s.proc.kill()
+        self.srv.shutdown()
+
+    def headers(self, method: str, path: str, body: bytes, principal: str = "p1", nonce: str | None = None,
+                ts: int | None = None) -> dict[str, str]:
+        ts_s, n = str(ts or int(time.time())), nonce or secrets.token_hex(16)
+        return {"X-Demo-Principal": principal, "X-Demo-Timestamp": ts_s, "X-Demo-Nonce": n,
+                "X-Demo-Signature": sign(SECRET, method, path, ts_s, n, principal, body),
+                "Content-Type": "application/json"}
+
+    def call(self, method: str, path: str, obj=None, headers=None, timeout: float = 30):
+        body = json.dumps(obj).encode() if obj is not None else b""
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        c.request(method, path, body=body, headers=headers if headers is not None else self.headers(method, path, body))
+        return c.getresponse()
+
+
+def _events(resp) -> list[dict]:
+    out, cur = [], {}
+    for raw in resp.read().decode().splitlines():
+        if raw.startswith("event: "):
+            cur["event"] = raw[7:]
+        elif raw.startswith("data: "):
+            cur["data"] = json.loads(raw[6:])
+            out.append(cur)
+            cur = {}
+    return out
+
+
+NEW = {"module": "lamplighters-vault", "character": "kaelen", "limit": {"limit_type": "turns", "limit_value": 5}}
+
+
+class DemoFrontTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+
+    def tearDown(self) -> None:
+        self._td.cleanup()
+
+    def rig(self, **kw) -> _Rig:
+        r = _Rig(self.tmp, **kw)
+        self.addCleanup(r.close)
+        return r
+
+    def test_unsigned_bad_stale_and_replayed_requests_get_401(self) -> None:
+        r = self.rig()
+        body = json.dumps(NEW).encode()
+        self.assertEqual(r.call("POST", "/v1/sessions", NEW, headers={}).status, 401)
+        bad = r.headers("POST", "/v1/sessions", body)
+        bad["X-Demo-Signature"] = "0" * 64
+        self.assertEqual(r.call("POST", "/v1/sessions", NEW, headers=bad).status, 401)
+        stale = r.headers("POST", "/v1/sessions", body, ts=int(time.time()) - 3600)
+        self.assertEqual(r.call("POST", "/v1/sessions", NEW, headers=stale).status, 401)
+        h = r.headers("POST", "/v1/sessions", body)
+        ok = r.call("POST", "/v1/sessions", NEW, headers=h)
+        self.assertEqual(ok.status, 200)
+        ok.read()
+        self.assertEqual(r.call("POST", "/v1/sessions", NEW, headers=h).status, 401)  # the same nonce again
+
+    def test_the_first_sse_byte_comes_within_a_second_and_events_pass_through(self) -> None:
+        r = self.rig()
+        t0 = time.monotonic()
+        resp = r.call("POST", "/v1/sessions", NEW)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.getheader("Content-Type"), "text/event-stream")
+        resp.read(1)
+        self.assertLess(time.monotonic() - t0, 1.0)
+        evs = _events(resp)
+        self.assertEqual([e["event"] for e in evs], ["session"])
+        sid = evs[0]["data"]["session_id"]
+        turn = r.call("POST", f"/v1/sessions/{sid}/turns", {"input": "look"})
+        self.assertEqual([e["event"] for e in _events(turn)], ["status", "text"])
+        err = r.call("POST", f"/v1/sessions/{sid}/turns", {"input": "/report x"})
+        self.assertEqual((err.status, json.loads(err.read())["error"]["code"]), (400, "command_not_available"))
+        self.assertEqual(r.call("GET", f"/v1/sessions/{sid}/state").status, 200)
+
+    def test_one_session_at_a_time_and_another_principal_cant_reach_it(self) -> None:
+        r = self.rig()
+        evs = _events(r.call("POST", "/v1/sessions", NEW))
+        sid = evs[0]["data"]["session_id"]
+        self.assertEqual(r.call("POST", "/v1/sessions", NEW).status, 503)
+        other = r.headers("GET", f"/v1/sessions/{sid}/state", b"", principal="p2")
+        self.assertEqual(r.call("GET", f"/v1/sessions/{sid}/state", headers=other).status, 404)
+
+    def test_the_per_run_cap(self) -> None:
+        r = self.rig(cap=1)
+        sid = _events(r.call("POST", "/v1/sessions", NEW))[0]["data"]["session_id"]
+        self.assertEqual([e["event"] for e in _events(r.call("POST", f"/v1/sessions/{sid}/end"))], ["end"])
+        time.sleep(0.3)
+        self.assertEqual(r.call("POST", "/v1/sessions", NEW).status, 503)
+
+    def test_a_5s_wall_clock_is_stopped_from_outside_and_the_run_stays_dead(self) -> None:
+        r = self.rig(run_s=5)
+        five = {**NEW, "limit": {"limit_type": "wall_clock", "limit_value": 5}}
+        sid = _events(r.call("POST", "/v1/sessions", five))[0]["data"]["session_id"]
+        t0 = time.monotonic()
+        resp = r.call("POST", f"/v1/sessions/{sid}/turns", {"input": "slow walk"})  # hangs past the deadline
+        evs = _events(resp)
+        self.assertLess(time.monotonic() - t0, 8)
+        self.assertEqual([e["event"] for e in evs][-2:], ["limit", "end"])
+        self.assertEqual(evs[-1]["data"]["reason"], "deadline")
+        proc = r.front.current.proc
+        self.assertEqual(proc.wait(timeout=5), 0)  # exited on its SIGTERM handler
+        self.assertTrue(r.front.current.backstop.fired.is_set())
+        self.assertTrue((self.tmp / "outbox" / f"{sid}.sqlite").exists())
+        self.assertTrue((self.tmp / "outbox" / f"{sid}.done").exists())
+        self.assertEqual(r.call("POST", "/v1/sessions", NEW).status, 503)
+        self.assertEqual(r.call("GET", f"/v1/sessions/{sid}/state").status, 503)
+        again = RunState(self.tmp / "run.json", deadline_epoch=time.time() + 600, session_cap=9)  # a restart
+        self.assertFalse(again.check())
+        self.assertFalse(again.claim())
+
+
+if __name__ == "__main__":
+    unittest.main()

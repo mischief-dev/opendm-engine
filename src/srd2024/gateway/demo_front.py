@@ -1,0 +1,315 @@
+"""The opendm.dev demo front (CoS 4935 D2): the HTTP side of opendm's demo API (v1, opendm
+docs/demo-api.md), in front of one session process (``python -m opendm.demo.child``).
+
+- Only the Worker may call it: every request carries a principal signed with a shared secret
+  (below). Unsigned, stale, badly signed or replayed requests get 401.
+- One session at a time (the single-session claim) and at most ``session_cap`` per run; once
+  the run's deadline passes (demo_limits.RunState) everything is 503, also after a restart.
+- SSE is passed through as the session emits it; the first byte (an SSE comment) goes out at
+  once, so the client sees the stream open within a second even while the game is thinking.
+- The limit backstop (demo_limits.Backstop) SIGTERMs the session process at its deadline; the
+  session flushes its save to the outbox and emits ``limit`` and ``end``.
+
+Signing (the Worker's side). Headers:
+
+    X-Demo-Principal: <opaque id of the person, as the Worker knows them>
+    X-Demo-Timestamp: <unix seconds>
+    X-Demo-Nonce:     <random, unique per request, 16-128 chars of [A-Za-z0-9_-]>
+    X-Demo-Signature: hex(HMAC-SHA256(secret, METHOD "\n" PATH "\n" TIMESTAMP "\n" NONCE "\n"
+                                       PRINCIPAL "\n" hex(SHA256(body))))
+
+The timestamp must be within ``SKEW_S`` of the gateway's clock; a nonce is accepted once.
+The secret is read from a file (mode 600), never from argv.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import queue
+import re
+import subprocess
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .demo_limits import Backstop, RunState, session_deadline
+
+SKEW_S = 60
+MAX_BODY = 16 * 1024
+FIRST_EVENT_WAIT_S = 0.5
+_NONCE = re.compile(r"[A-Za-z0-9_-]{16,128}")
+_SESSION_PATH = re.compile(r"^/v1/sessions/([0-9a-f]{32})/(turns|state|end)$")
+LIMIT_TYPES = ("turns", "wall_clock", "active_time")
+ERRORS = {"bad_input": 400, "command_not_available": 400, "unauthorized": 401, "not_found": 404,
+          "turn_in_flight": 409, "session_ended": 410, "unavailable": 503, "internal": 500}
+
+
+def sign(secret: bytes, method: str, path: str, ts: str, nonce: str, principal: str, body: bytes) -> str:
+    msg = "\n".join((method.upper(), path, ts, nonce, principal, hashlib.sha256(body).hexdigest()))
+    return hmac.new(secret, msg.encode(), hashlib.sha256).hexdigest()
+
+
+class Verifier:
+    def __init__(self, secret: bytes, clock: Callable[[], float] = time.time) -> None:
+        if len(secret) < 32:
+            raise ValueError("the demo secret must be at least 32 bytes")
+        self.secret, self.clock = secret, clock
+        self._seen: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def principal(self, method: str, path: str, headers: Mapping[str, str], body: bytes) -> str | None:
+        h = {k.lower(): v for k, v in headers.items()}
+        p, ts, nonce, sig = (h.get(f"x-demo-{k}", "") for k in ("principal", "timestamp", "nonce", "signature"))
+        if not (p and ts.isdigit() and _NONCE.fullmatch(nonce) and sig):
+            return None
+        now = self.clock()
+        if abs(now - int(ts)) > SKEW_S:
+            return None
+        if not hmac.compare_digest(sign(self.secret, method, path, ts, nonce, p, body), sig):
+            return None
+        with self._lock:
+            for n, t in list(self._seen.items()):
+                if t < now - 2 * SKEW_S:
+                    del self._seen[n]
+            if nonce in self._seen:
+                return None
+            self._seen[nonce] = now
+        return p
+
+
+@dataclass
+class Reply:
+    status: int
+    json: dict[str, Any] | None = None
+    stream: Iterator[bytes] | None = None  # SSE body
+
+
+def _err(code: str, message: str) -> Reply:
+    return Reply(ERRORS[code], {"error": {"code": code, "message": message}})
+
+
+@dataclass
+class _Session:
+    sid: str
+    principal: str
+    proc: subprocess.Popen
+    lines: "queue.Queue[dict[str, Any] | None]"
+    backstop: Backstop | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    ended: bool = False
+
+
+def _sse(obj: Mapping[str, Any]) -> bytes:
+    return (f"id: {obj['id']}\nevent: {obj['event']}\n"
+            f"data: {json.dumps(obj['data'], ensure_ascii=False)}\n\n").encode()
+
+
+class DemoFront:
+    """``handle(method, path, headers, body) -> Reply``; serve it with :func:`make_server`."""
+
+    def __init__(self, *, verifier: Verifier, run: RunState, child_argv: Sequence[str], save_dir: Path,
+                 outbox: Path, module: str = "lamplighters-vault", character: str = "kaelen",
+                 make_save: Callable[[Path], None] | None = None) -> None:
+        self.verifier, self.run, self.child_argv = verifier, run, list(child_argv)
+        self.save_dir, self.outbox, self.module, self.character = Path(save_dir), Path(outbox), module, character
+        self.make_save = make_save
+        self._lock = threading.Lock()
+        self.current: _Session | None = None
+
+    # -- requests ----------------------------------------------------------------------
+    def handle(self, method: str, path: str, headers: Mapping[str, str], body: bytes) -> Reply:
+        if len(body) > MAX_BODY:
+            return _err("bad_input", "request too large")
+        principal = self.verifier.principal(method, path, headers, body)
+        if principal is None:
+            return _err("unauthorized", "not signed by the Worker")
+        if not self.run.check():
+            self._stop_current()
+            return _err("unavailable", "the demo is over")
+        try:
+            req = json.loads(body) if body else {}
+        except ValueError:
+            return _err("bad_input", "body must be JSON")
+        if not isinstance(req, dict):
+            return _err("bad_input", "body must be a JSON object")
+        if method == "POST" and path == "/v1/sessions":
+            return self._create(principal, req)
+        m = _SESSION_PATH.match(path)
+        if not m:
+            return _err("not_found", "no such route")
+        sid, what = m.groups()
+        s = self.current
+        if s is None or s.sid != sid or s.principal != principal:
+            return _err("not_found", "no such session")
+        if s.ended or s.proc.poll() is not None:
+            return _err("session_ended", "the session has ended")
+        if what == "turns" and method == "POST":
+            return self._ask(s, {"op": "turn", "input": req.get("input")})
+        if what == "end" and method == "POST":
+            return self._ask(s, {"op": "end"})
+        if what == "state" and method == "GET":
+            return self._state(s)
+        return _err("not_found", "no such route")
+
+    def _create(self, principal: str, req: dict[str, Any]) -> Reply:
+        lim = req.get("limit")
+        if req.get("module") != self.module or req.get("character") != self.character:
+            return _err("bad_input", "unknown module or character")
+        if (not isinstance(lim, dict) or lim.get("limit_type") not in LIMIT_TYPES
+                or isinstance(lim.get("limit_value"), bool) or not isinstance(lim.get("limit_value"), int)
+                or lim["limit_value"] <= 0):
+            return _err("bad_input", "limit must be {limit_type, limit_value}")
+        with self._lock:
+            cur = self.current
+            if cur is not None and not cur.ended and cur.proc.poll() is None:
+                return _err("unavailable", "a session is already running")
+            if not self.run.claim():
+                return _err("unavailable", "the demo is over")
+            sid = uuid.uuid4().hex
+            save = self.save_dir / f"{sid}.sqlite"
+            if self.make_save:
+                self.make_save(save)
+            proc = subprocess.Popen(
+                [*self.child_argv, "--save", str(save), "--outbox", str(self.outbox), "--session-id", sid,
+                 "--limit", json.dumps({"limit_type": lim["limit_type"], "limit_value": lim["limit_value"]})],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+            s = _Session(sid, principal, proc, queue.Queue())
+            threading.Thread(target=self._read, args=(s,), daemon=True).start()
+            s.backstop = Backstop(proc, session_deadline(lim, self.run, time.monotonic()),
+                                  on_fire=lambda: self.run.check())
+            self.current = s
+        return self._ask(s, {"op": "create"})
+
+    def _state(self, s: _Session) -> Reply:
+        with s.lock:
+            self._send(s, {"op": "state"})
+            out: dict[str, Any] | None = None
+            for obj in self._until_done(s):
+                if "state" in obj:
+                    out = obj["state"]
+                elif "error" in obj:
+                    return _err(obj["error"]["code"], obj["error"]["message"])
+        return Reply(200, out) if out is not None else _err("unavailable", "the session is gone")
+
+    def _ask(self, s: _Session, req: dict[str, Any]) -> Reply:
+        """Send one request; an error before any event is an HTTP error, otherwise SSE."""
+        if not s.lock.acquire(blocking=False):
+            return _err("turn_in_flight", "a turn is already being played")
+        try:
+            self._send(s, req)
+            first = self._next(s, FIRST_EVENT_WAIT_S)
+        except Exception:
+            s.lock.release()
+            raise
+        if first is not None and "error" in first:
+            for _ in self._until_done(s):
+                pass
+            s.lock.release()
+            return _err(first["error"]["code"], first["error"]["message"])
+        return Reply(200, stream=self._stream(s, first))
+
+    def _stream(self, s: _Session, first: dict[str, Any] | None) -> Iterator[bytes]:
+        try:
+            yield b": open\n\n"
+            pending = [first] if first is not None else []
+            for obj in [*pending, *self._until_done(s, already_done=first is not None and "done" in first)]:
+                if "event" in obj:
+                    if obj["event"] == "end":
+                        s.ended = True
+                    yield _sse(obj)
+        finally:
+            s.lock.release()
+
+    # -- the child ---------------------------------------------------------------------
+    def _send(self, s: _Session, req: dict[str, Any]) -> None:
+        try:
+            s.proc.stdin.write(json.dumps(req) + "\n")
+            s.proc.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+    def _read(self, s: _Session) -> None:
+        for line in s.proc.stdout:
+            try:
+                s.lines.put(json.loads(line))
+            except ValueError:
+                continue
+        s.lines.put(None)  # exited
+        if s.backstop:
+            s.backstop.cancel()
+
+    def _next(self, s: _Session, timeout: float | None) -> dict[str, Any] | None:
+        try:
+            obj = s.lines.get(timeout=timeout)
+        except queue.Empty:
+            return None
+        if obj is None:
+            s.ended = True
+            s.lines.put(None)  # keep saying it
+            return {"done": True, "exited": True}
+        return obj
+
+    def _until_done(self, s: _Session, already_done: bool = False) -> Iterator[dict[str, Any]]:
+        if already_done:
+            return
+        while True:
+            obj = self._next(s, None)
+            if obj is None or "done" in obj:
+                return
+            yield obj
+
+    def _stop_current(self) -> None:
+        s = self.current
+        if s is not None and s.proc.poll() is None and s.backstop is not None:
+            s.backstop.deadline = time.monotonic()  # fire now
+
+
+def make_server(front: DemoFront, host: str = "127.0.0.1", port: int = 0):
+    """A threaded HTTP server for ``front`` (the Worker's tunnel connects to it)."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def _go(self) -> None:
+            n = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(min(n, MAX_BODY + 1)) if n else b""
+            r = front.handle(self.command, self.path, dict(self.headers.items()), body)
+            if r.stream is None:
+                data = json.dumps(r.json or {}).encode()
+                self.send_response(r.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            for chunk in r.stream:
+                try:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                except OSError:
+                    for _ in r.stream:  # the client went; let the turn finish
+                        pass
+                    return
+
+        do_GET = do_POST = _go
+
+        def log_message(self, *a: Any) -> None:  # metadata only, and not here
+            pass
+
+    srv = ThreadingHTTPServer((host, port), H)
+    srv.daemon_threads = True
+    srv.handle_error = lambda request, client_address: None  # no tracebacks (or request text) in logs
+    return srv
