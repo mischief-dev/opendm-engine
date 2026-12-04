@@ -4,7 +4,7 @@
 
 Report vulnerabilities privately with GitHub private vulnerability reporting: **Security tab > Report a vulnerability**.
 
-https://github.com/pshouse/agent-srd-2024/security/advisories/new
+https://github.com/mischief-dev/opendm-engine/security/advisories/new
 
 Do not open a public issue for a vulnerability.
 

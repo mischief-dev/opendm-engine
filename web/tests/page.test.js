@@ -70,7 +70,7 @@ test("every HTML file has the CSP and no inline scripts or styles", () => {
           assert.doesNotMatch(part, /D&D|D&amp;D|WotC|Wizards|dndbeyond|ampersand/i);
           assert.doesNotMatch(part, /<img\b/i);
         }
-    assert.match(header, />5e 2024 SRD Agent Pack</);
+    assert.match(header, />OpenDM Rules Engine</);
     assert.match(header, />5E compatible</);
   }
 });

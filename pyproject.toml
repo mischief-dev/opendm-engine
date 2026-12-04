@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-srd-2024"
+name = "opendm-engine"
 version = "0.4.0"
-description = "Zero-server, agent-native 5e 2024 (SRD 5.2) SQLite, Markdown card, CLI, and MCP pack"
+description = "OpenDM Rules Engine: zero-server, agent-native, 5E compatible (SRD 5.2) SQLite, Markdown card, CLI, and MCP pack"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []

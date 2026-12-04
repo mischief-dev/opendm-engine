@@ -1,4 +1,4 @@
-"""Pure-stdlib stdio MCP server (JSON-RPC 2.0) for Agent-Native 5e 2024 SRD Pack (§9.3 & Stage 2 §6.2)."""
+"""Pure-stdlib stdio MCP server (JSON-RPC 2.0) for the OpenDM Rules Engine (§9.3 & Stage 2 §6.2)."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from .rules_bridge import (
     query_rule,
 )
 
-SERVER_NAME = "agent-srd-2024"
+SERVER_NAME = "opendm-engine"
 SERVER_VERSION = "0.4.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 ENV_ENGINE_VAR = "SRD2024_ENGINE"

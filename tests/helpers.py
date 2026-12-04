@@ -1,4 +1,4 @@
-"""Shared constants and helpers for agent-srd-2024 verification tests."""
+"""Shared constants and helpers for the OpenDM Rules Engine (opendm-engine) verification tests."""
 
 from __future__ import annotations
 

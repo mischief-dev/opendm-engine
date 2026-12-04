@@ -363,7 +363,7 @@ function buildShell() {
 function paint() {
   const s = state;
   ui.title.textContent = s.scenario && s.scenario.name ? s.scenario.name : "Local tabletop";
-  document.title = `${ui.title.textContent} · Local tabletop · 5e 2024 SRD Agent Pack`;
+  document.title = `${ui.title.textContent} · Local tabletop · OpenDM Rules Engine`;
   ui.pills.replaceChildren(
     ...present(
       el("span", { class: `pill tt-st-${s.status}`, text: statusText(s) }),

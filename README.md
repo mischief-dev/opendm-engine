@@ -1,6 +1,6 @@
-# 5e 2024 SRD Agent Pack
+# OpenDM Rules Engine
 
-A zero-server, local-first **5e 2024 (SRD 5.2)** knowledge pack compiled for AI agents, CLIs, and static web frontends. Built from the upstream CC-BY-4.0 English dataset [`5e-bits/5e-srd-api`](https://github.com/5e-bits/5e-srd-api) (`packages/5e-database/src/2024/en`, 25 files, 2,029 entities), replacing Web 2.0 server infrastructure (MongoDB, Express, GraphQL, Docker) with deterministic offline artifacts and pure Python 3.11+ standard-library tooling.
+The rules engine for OpenDM: a zero-server, local-first, **5E compatible (SRD 5.2)** knowledge pack and rules engine compiled for AI agents, CLIs, and static web frontends. Built from the upstream CC-BY-4.0 English dataset [`5e-bits/5e-srd-api`](https://github.com/5e-bits/5e-srd-api) (`packages/5e-database/src/2024/en`, 25 files, 2,029 entities), replacing Web 2.0 server infrastructure (MongoDB, Express, GraphQL, Docker) with deterministic offline artifacts and pure Python 3.11+ standard-library tooling.
 
 ## Key Capabilities
 
@@ -110,7 +110,7 @@ Emits deterministic Stage 2 artifacts (also triggered automatically at the end o
 {
   "mcpServers": {
     "srd-2024-engine": {
-      "command": "/path/to/agent-srd-2024/bin/srd-engine-mcp",
+      "command": "/path/to/opendm-engine/bin/srd-engine-mcp",
       "args": []
     }
   }
@@ -247,7 +247,7 @@ TYPESAFE_API_KEY=... ./bin/srd-arena run wyrmling-lair \
 {
   "mcpServers": {
     "srd-2024-arena": {
-      "command": "/path/to/agent-srd-2024/bin/srd-mcp",
+      "command": "/path/to/opendm-engine/bin/srd-mcp",
       "args": ["--arena"]
     }
   }
@@ -321,7 +321,7 @@ It is local-only: it binds `127.0.0.1` (any other `--host` is refused), every AP
 {
   "mcpServers": {
     "srd-2024": {
-      "command": "/path/to/agent-srd-2024/bin/srd-mcp",
+      "command": "/path/to/opendm-engine/bin/srd-mcp",
       "args": []
     }
   }

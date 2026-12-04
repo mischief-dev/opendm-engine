@@ -108,7 +108,7 @@ class TestMcpStdioProtocolAndParity(unittest.TestCase):
             self.assertEqual(init_result["protocolVersion"], "2024-11-05")
             self.assertIn("tools", init_result["capabilities"])
             self.assertIn("resources", init_result["capabilities"])
-            self.assertEqual(init_result["serverInfo"]["name"], "agent-srd-2024")
+            self.assertEqual(init_result["serverInfo"]["name"], "opendm-engine")
 
             # 2. notifications/initialized -> MUST emit no response
             mcp.send_notification("notifications/initialized")

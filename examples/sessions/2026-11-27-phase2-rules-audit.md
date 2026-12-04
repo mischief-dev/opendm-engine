@@ -66,10 +66,10 @@ Both were fixed in the tool before the numbers above.
 
 | Finding | Evidence | Issue |
 |---|---|---|
-| **No opportunity attacks.** Leaving reach is free and Disengage does nothing | 19 moves left a conscious enemy's reach without Disengage, and none drew an attack. The engine has no opportunity-attack code. | [#38](https://github.com/pshouse/agent-srd-2024/issues/38) |
-| **Monster traits never execute, yet are graded `full`** | Ghast **Stench**: 0 saves in 20 matches. Hell Hound **Pack Tactics**: 0 of 18 attacks. Magmin **Death Burst**: 0 of 5 deaths. Bestiary-wide, 139 of the 207 trait-bearing monsters are graded `coverage: full` with no unmodeled clauses | [#39](https://github.com/pshouse/agent-srd-2024/issues/39) |
-| **Shield with no trigger** (Phase 1). The AI casts it on its own turn as free +5 AC; legality stays 100 | 30 of 30 casts | [#33](https://github.com/pshouse/agent-srd-2024/issues/33) |
-| **Disciple of Life missing** (Phase 1); the Life Domain has no coverage grade | 64 heals, none with the bonus | [#34](https://github.com/pshouse/agent-srd-2024/issues/34) |
+| **No opportunity attacks.** Leaving reach is free and Disengage does nothing | 19 moves left a conscious enemy's reach without Disengage, and none drew an attack. The engine has no opportunity-attack code. | [#38](https://github.com/mischief-dev/opendm-engine/issues/38) |
+| **Monster traits never execute, yet are graded `full`** | Ghast **Stench**: 0 saves in 20 matches. Hell Hound **Pack Tactics**: 0 of 18 attacks. Magmin **Death Burst**: 0 of 5 deaths. Bestiary-wide, 139 of the 207 trait-bearing monsters are graded `coverage: full` with no unmodeled clauses | [#39](https://github.com/mischief-dev/opendm-engine/issues/39) |
+| **Shield with no trigger** (Phase 1). The AI casts it on its own turn as free +5 AC; legality stays 100 | 30 of 30 casts | [#33](https://github.com/mischief-dev/opendm-engine/issues/33) |
+| **Disciple of Life missing** (Phase 1); the Life Domain has no coverage grade | 64 heals, none with the bonus | [#34](https://github.com/mischief-dev/opendm-engine/issues/34) |
 
 All four favor the party (the PCs face no opportunity attacks, no Stench and no Pack Tactics, and get free Shields),
 which helps explain why the party won all 30 Phase 1 matches. #38 and #33 share a fix: a reaction window in the

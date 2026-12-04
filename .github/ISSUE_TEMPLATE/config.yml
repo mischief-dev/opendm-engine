@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a vulnerability
-    url: https://github.com/pshouse/agent-srd-2024/blob/main/SECURITY.md
+    url: https://github.com/mischief-dev/opendm-engine/blob/main/SECURITY.md
     about: Read SECURITY.md. Report privately via Security tab > Report a vulnerability. Do not open a public issue.

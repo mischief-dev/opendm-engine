@@ -246,10 +246,10 @@ function mount(manifest, catalog) {
     const openEntity = state.route.id ? catalog.byId.get(state.route.id) : null;
     const titlePrefix = graphRoute ? "References around " : bundleRoute ? "Bundle for " : "";
     document.title = openEntity
-      ? `${titlePrefix}${openEntity.name} · 5e 2024 SRD Agent Pack`
+      ? `${titlePrefix}${openEntity.name} · OpenDM Rules Engine`
       : replayRoute
-        ? "Replay · 5e 2024 SRD Agent Pack"
-        : "5e 2024 SRD Agent Pack";
+        ? "Replay · OpenDM Rules Engine"
+        : "OpenDM Rules Engine";
     if (input.value !== state.q) input.value = state.q;
     const showTypo = /['"\u2018\u2019\u201C\u201D]/.test(state.q);
     typo.hidden = !showTypo;
@@ -940,11 +940,11 @@ function renderHardError(errors) {
   );
   const follow = el("p", { class: "hard-copy" });
   follow.append("No cards are shown and nothing can be copied until the data matches. ");
-  follow.append(el("a", { href: "https://github.com/pshouse/agent-srd-2024", text: "Report this on GitHub" }));
+  follow.append(el("a", { href: "https://github.com/mischief-dev/opendm-engine", text: "Report this on GitHub" }));
   follow.append(".");
   section.append(follow);
   mainEl.replaceChildren(section);
-  document.title = "Dataset check failed · 5e 2024 SRD Agent Pack";
+  document.title = "Dataset check failed · OpenDM Rules Engine";
 }
 
 async function copyId(id) {

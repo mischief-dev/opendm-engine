@@ -22,7 +22,7 @@ import {
 } from "./replay-player.js";
 import { replayHash } from "./router.js";
 
-const REPO_BLOB = "https://github.com/pshouse/agent-srd-2024/blob/main/";
+const REPO_BLOB = "https://github.com/mischief-dev/opendm-engine/blob/main/";
 
 /** @type {{ controller: AbortController, timer: number } | null} */
 let session = null;
@@ -135,7 +135,7 @@ export async function renderReplay(container, ctx) {
     status.replaceChildren();
     player = mountViewer(stage, result.replay, source, me, signal, source.kind === "built-in" ? ctx.step : 0);
     ctx.step = 0;
-    document.title = `Replay · ${result.replay.meta.scenarioName} · 5e 2024 SRD Agent Pack`;
+    document.title = `Replay · ${result.replay.meta.scenarioName} · OpenDM Rules Engine`;
   }
 
   async function loadBuiltIn(row) {

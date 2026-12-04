@@ -110,10 +110,10 @@ test("every catalog id and name round-trips through the router", () => {
 
 test("asset URLs stay relative to the app under both base paths", () => {
   const pages = distAssetUrl(
-    "https://example.github.io/agent-srd-2024/web/app.js",
+    "https://example.github.io/opendm-engine/web/app.js",
     "manifest.json",
   );
-  assert.equal(pages.href, "https://example.github.io/agent-srd-2024/dist/manifest.json");
+  assert.equal(pages.href, "https://example.github.io/opendm-engine/dist/manifest.json");
 
   const localIndex = distAssetUrl("http://127.0.0.1:8000/web/app.js", "web/index.json");
   assert.equal(localIndex.href, "http://127.0.0.1:8000/dist/web/index.json");

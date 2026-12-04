@@ -1,4 +1,4 @@
-"""Command-line interface for the Agent-Native 5e 2024 SRD Pack (`bin/srd`)."""
+"""Command-line interface for the OpenDM Rules Engine (`bin/srd`)."""
 
 from __future__ import annotations
 

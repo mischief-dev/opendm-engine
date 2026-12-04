@@ -13,7 +13,7 @@ export function cardRelativePath(type, slug) {
 
 /**
  * Resolve a dist-relative asset against the app module URL.
- * `web/app.js` plus `../dist/...` lands on `/agent-srd-2024/dist/...`
+ * `web/app.js` plus `../dist/...` lands on `/opendm-engine/dist/...`
  * under Pages and on `/dist/...` when the repo root is the server root.
  * @param {string | URL} moduleUrl
  * @param {string} distRelativePath

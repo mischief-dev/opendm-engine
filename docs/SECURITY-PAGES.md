@@ -36,14 +36,14 @@ Either of these takes the site offline. Do the API call or the Settings steps, t
 Someone with permission to administer the repository runs:
 
 ```bash
-gh api -X DELETE repos/pshouse/agent-srd-2024/pages
+gh api -X DELETE repos/mischief-dev/opendm-engine/pages
 ```
 
 A successful call disables GitHub Pages for this repository. It does not delete the workflow file.
 
 ### Settings
 
-1. Open `https://github.com/pshouse/agent-srd-2024/settings/pages`.
+1. Open `https://github.com/mischief-dev/opendm-engine/settings/pages`.
 2. The person who administers the repo chooses **Unpublish site** (or sets the source to none, if that is what the page shows).
 3. Confirm.
 
@@ -52,7 +52,7 @@ A successful call disables GitHub Pages for this repository. It does not delete 
 The site root is `index.html`, which redirects to `web/`. These three URLs are the check. While the site is published, each final status is **200**. After the kill switch, each is **404**.
 
 ```bash
-base=https://pshouse.github.io/agent-srd-2024
+base=https://mischief-dev.github.io/opendm-engine
 for path in / /web/ /dist/manifest.json; do
   code=$(curl -sL -o /dev/null -w '%{http_code}' "$base$path")
   echo "$code $path"
@@ -123,4 +123,4 @@ Pages stays off until every line below is done.
 
 ## Who can dispatch
 
-`workflow_dispatch` is available to people with write access to `pshouse/agent-srd-2024`. That is not permission to publish. The CTO and Patrick both have to sign off before anyone runs `pages.yml` or turns Pages on in the repository settings.
+`workflow_dispatch` is available to people with write access to `mischief-dev/opendm-engine`. That is not permission to publish. The CTO and Patrick both have to sign off before anyone runs `pages.yml` or turns Pages on in the repository settings.
