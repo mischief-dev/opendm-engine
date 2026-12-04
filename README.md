@@ -425,7 +425,7 @@ The kill switch, the 404 check, and rollback are in [`docs/SECURITY-PAGES.md`](d
 
 ### This Repository (MIT)
 
-The code and packaging in this repository are licensed under the [MIT License](LICENSE), Copyright (c) 2026 Mischief Dev LLC. The MIT license does not cover the SRD 5.2 content, which stays under CC-BY-4.0 (below and [`NOTICE`](NOTICE)).
+The code and packaging in this repository are licensed under the [MIT License](LICENSE), Copyright (c) 2026 Mischief Dev LLC. The agent skill in [`skills/srd-2024/`](skills/srd-2024/) is also available under [MIT-0](skills/srd-2024/LICENSE). The MIT license does not cover the SRD 5.2 content, which stays under CC-BY-4.0 (below and [`NOTICE`](NOTICE)).
 
 ### Underlying SRD 5.2 Content (CC-BY-4.0)
 
