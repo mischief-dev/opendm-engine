@@ -5,7 +5,7 @@ metadata:
   version: "0.4.0"
 ---
 
-# 5e 2024 SRD (v5.2) Agent Playbook
+# SRD 5.2 Agent Playbook
 
 Use this skill whenever answering 5e 2024 (SRD 5.2) rules questions, building or validating characters, designing encounters, or resolving mechanical cross-references (weapon masteries, conditions, damage types, spells, feats, species, monsters).
 

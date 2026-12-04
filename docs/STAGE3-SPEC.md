@@ -1,4 +1,4 @@
-# Stage 3: Multi-Agent 5e 2024 (SRD 5.2) Tabletop & Model Eval Arena — Architecture & Contract Specification
+# Stage 3: Multi-Agent SRD 5.2 Tabletop & Model Eval Arena — Architecture & Contract Specification
 
 > **Status:** FINAL (empirically verified against Stage 1 `dist/srd2024.sqlite`, Stage 2 `dist/rules.json` + `srd2024.engine`, and all **94/94** existing `unittest` tests on Python 3.11+ stdlib).
 
@@ -43,7 +43,7 @@ Every file created or modified in Phase 3B has **exactly one owner**:
 
 ---
 
-## 3. Curated 5e 2024 Arena Scenarios (`src/srd2024/arena/scenarios.py`)
+## 3. Curated SRD 5.2 Arena Scenarios (`src/srd2024/arena/scenarios.py`)
 
 ### 3.1 Empirically Verified Built-In Scenarios
 

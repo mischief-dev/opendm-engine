@@ -1,4 +1,4 @@
-# Stage 2: Build-Time Prose-to-Deterministic 5e-2024 Rules Compiler & Engine — Architecture & Contract Specification
+# Stage 2: Build-Time Prose-to-Deterministic SRD 5.2 Rules Compiler & Engine — Architecture & Contract Specification
 
 > **Status:** FINAL (locked against Stage 1 `docs/SPEC.md`, `docs/schema-audit.md`, empirical audit of `data/raw/2024/en/` — `5e-bits/5e-srd-api` commit `8a339e73`, `5e-database` `v7.10.0` — and all 35 existing Stage 1 verification tests).
 
@@ -559,7 +559,7 @@ Exact derivation formulas (2024 RAW):
 
 ---
 
-## 5. Deterministic 5e-2024 Encounter & Combat State Machine (`src/srd2024/engine/dice.py` & `combat.py`)
+## 5. Deterministic SRD 5.2 Encounter & Combat State Machine (`src/srd2024/engine/dice.py` & `combat.py`)
 
 ### 5.1 Deterministic RNG & Dice Engine (`dice.py`)
 - **Counter-based SHA-256 PRNG (`DeterministicRNG`):**
