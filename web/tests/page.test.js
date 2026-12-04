@@ -71,7 +71,7 @@ test("every HTML file has the CSP and no inline scripts or styles", () => {
           assert.doesNotMatch(part, /<img\b/i);
         }
     assert.match(header, />OpenDM Rules Engine</);
-    assert.match(header, />5E compatible</);
+    assert.match(header, />Built on the SRD 5.2</);
   }
 });
 

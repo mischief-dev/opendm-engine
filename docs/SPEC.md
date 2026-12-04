@@ -1,4 +1,4 @@
-# OpenDM Rules Engine (agent-native, 5E compatible, SRD 5.2) — Architecture & Contract Specification
+# OpenDM Rules Engine (agent-native, built on the SRD 5.2) — Architecture & Contract Specification
 
 > **Status:** FINAL (locked against `docs/schema-audit.md` and upstream snapshot `5e-bits/5e-srd-api` commit `8a339e73`, `5e-database` `v7.10.0`).
 

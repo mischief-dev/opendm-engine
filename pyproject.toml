@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "opendm-engine"
 version = "0.4.0"
-description = "OpenDM Rules Engine: zero-server, agent-native, 5E compatible (SRD 5.2) SQLite, Markdown card, CLI, and MCP pack"
+description = "OpenDM Rules Engine: zero-server, agent-native SQLite, Markdown card, CLI, and MCP pack, built on the SRD 5.2"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
