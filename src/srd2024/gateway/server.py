@@ -901,6 +901,13 @@ class _BrokerHandler(_Base):
             auth = bearer(self.headers.get("Authorization"))
             if path == "/broker/runs":
                 status, out = gw.broker.issue_run(auth, body)
+            elif path == "/broker/v1/chat/completions" and isinstance(body, dict) and body.get("stream") is True:
+                res = gw.broker.chat_stream(auth, body)
+                if isinstance(res, tuple):
+                    status, out = res
+                else:
+                    self._sse(res)
+                    return
             elif path == "/broker/v1/chat/completions":
                 status, out = gw.broker.chat(auth, body)
             elif path.startswith("/broker/runs/") and path.endswith("/end"):
@@ -911,6 +918,25 @@ class _BrokerHandler(_Base):
         except BadRequest as exc:
             self.close_connection = True
             self._json(exc.status, {"error": exc.message})
+
+    def _sse(self, chunks: Any) -> None:
+        """A broker stream to the child: each chunk as it comes; the connection closes after it."""
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        try:
+            for chunk in chunks:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except OSError:  # the child went away; the broker settles the call when the stream is closed
+            pass
+        finally:
+            close = getattr(chunks, "close", None)
+            if close is not None:
+                close()
 
     def _not_allowed(self) -> None:
         self.close_connection = True

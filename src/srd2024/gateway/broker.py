@@ -4,7 +4,8 @@ Listens on 127.0.0.1 only, on its own port, never on the public listener. Childr
 
 - `POST /broker/runs` (child key) issues a run: a run id, a run-scoped bearer and the pinned model. It enforces
   the kill switch, the feedback lock, run tokens, a daily run count and the daily caps.
-- `POST /broker/v1/chat/completions` (run bearer) forwards one call to the provider. The model is pinned, tools are
+- `POST /broker/v1/chat/completions` (run bearer) forwards one call to the provider (with `"stream": true`, the
+  reply's text is passed on as SSE as it arrives; checks and billing are the same). The model is pinned, tools are
   impossible (only `messages` and `max_tokens` survive), `max_tokens` is clamped, and the worst-case cost is
   reserved against the per-run, per-tester-day and global-day caps before the call, then settled from usage.
 - `POST /broker/runs/<id>/end` (child key) ends the run. The gateway reads the run's trace itself; nothing the child
@@ -21,7 +22,8 @@ import socket
 import threading
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from typing import Any
 
 from .config import GatewayConfig, reserve_output_tokens
@@ -29,6 +31,8 @@ from .httputil import DM_CALL_KINDS, GAME_ID_RE, RUN_ID_RE, BadRequest
 from .store import AuditLog, Store, sha256_hex
 
 Transport = Callable[[str, dict[str, str], bytes, float], tuple[int, bytes]]
+# A streaming call: (status, the response's raw lines as they arrive). Lines carry their own newline.
+StreamTransport = Callable[[str, dict[str, str], bytes, float], tuple[int, Iterator[bytes]]]
 # Transport outcomes that aren't HTTP answers (#200 MF1): the request may or may not have reached the provider.
 NOT_SENT = 598  # connect/DNS failure: nothing was sent, nothing billed
 LOST_AFTER_SEND = 599  # timeout, short read, any read error: the provider may have billed; charge the reservation
@@ -69,6 +73,90 @@ def urllib_transport(url: str, headers: dict[str, str], body: bytes, timeout: fl
         return LOST_AFTER_SEND, b""
 
 
+MAX_STREAM_BYTES = 4 * 1024 * 1024
+
+
+def urllib_stream_transport(url: str, headers: dict[str, str], body: bytes,
+                            timeout: float) -> tuple[int, Iterator[bytes]]:
+    """As :func:`urllib_transport`, but the body comes back line by line as the provider sends it. A
+    failure while reading raises from the iterator (the caller settles it as lost after send)."""
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        resp = opener.open(req, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        try:
+            return int(exc.code), iter([exc.read(64 * 1024)])
+        except Exception:  # noqa: BLE001
+            return int(exc.code), iter(())
+    except urllib.error.URLError as exc:
+        reason = getattr(exc, "reason", None)
+        if isinstance(reason, (ConnectionRefusedError, socket.gaierror)):
+            return NOT_SENT, iter(())
+        return LOST_AFTER_SEND, iter(())
+    except (ConnectionRefusedError, socket.gaierror):
+        return NOT_SENT, iter(())
+    except Exception:  # noqa: BLE001
+        return LOST_AFTER_SEND, iter(())
+
+    def lines() -> Iterator[bytes]:
+        total = 0
+        with resp:
+            while True:
+                line = resp.readline(64 * 1024)
+                if not line:
+                    return
+                total += len(line)
+                if total > MAX_STREAM_BYTES:
+                    raise OSError("stream too large")
+                yield line
+
+    return int(resp.status), lines()
+
+
+@dataclass
+class _Call:
+    """One admitted call: what settling and releasing it needs."""
+
+    call_id: str
+    run_id: str
+    tester_id: str
+    req: dict[str, Any]
+    is_dm: bool
+    call_kind: str | None
+    reserve: float
+    audit_extra: dict[str, Any]
+
+
+def _sse_json(obj: dict[str, Any]) -> bytes:
+    return b"data: " + json.dumps(obj, ensure_ascii=False).encode("utf-8") + b"\n\n"
+
+
+def _sse_delta(text: str) -> bytes:
+    return _sse_json({"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": text}}]})
+
+
+def _sse_last(finish: Any, usage: Any) -> bytes:
+    return _sse_json({"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+                      "usage": usage or {}})
+
+
+def _sse_text(line: bytes) -> str:
+    """The visible text in one upstream Gemini SSE line (thought parts are never passed on)."""
+    if not line.startswith(b"data:"):
+        return ""
+    try:
+        ch = json.loads(line[5:].strip() or b"null")
+    except ValueError:
+        return ""
+    cands = ch.get("candidates") if isinstance(ch, dict) else None
+    if not (isinstance(cands, list) and cands and isinstance(cands[0], dict)):
+        return ""
+    content = cands[0].get("content") if isinstance(cands[0].get("content"), dict) else {}
+    return "".join(pt["text"] for pt in content.get("parts") or []
+                   if isinstance(pt, dict) and isinstance(pt.get("text"), str) and not pt.get("thought"))
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args: Any, **kwargs: Any) -> None:  # never follow a redirect with the key
         return None
@@ -79,6 +167,7 @@ class Broker:
                  tester_for_child_key: Callable[[str], str | None], killed: Callable[[], bool],
                  self_url: Callable[[], str],
                  transport: Transport = urllib_transport, api_key: str | None = None,
+                 stream_transport: StreamTransport | None = urllib_stream_transport,
                  trace_reader: Callable[[str, str], dict[str, Any] | None] | None = None,
                  question_for: Callable[[dict[str, Any] | None, str], dict[str, Any] | None] | None = None,
                  ai_killed: Callable[[], bool] | None = None) -> None:
@@ -90,6 +179,7 @@ class Broker:
         self.ai_killed = ai_killed or (lambda: False)
         self.self_url = self_url
         self.transport = transport
+        self.stream_transport = stream_transport
         self._api_key = (api_key if api_key is not None else config.provider.read_key()) \
             if config.provider.auth == "bearer" else None
         self.trace_reader = trace_reader or (lambda tester_id, run_id: None)
@@ -438,27 +528,29 @@ class Broker:
             return None
         return prompt, output, cached, self.config.provider.pricing.cost(prompt, output, cached)
 
-    def chat(self, run_bearer: str | None, body: Any) -> tuple[int, dict[str, Any]]:
+    def _admit(self, run_bearer: str | None, body: Any) -> tuple[tuple[int, dict[str, Any]] | None, Any]:
+        """Every check before a call goes out (run, kill switches, the request, the caps), then the
+        reservation. (error reply, None) or (None, the call's context)."""
         if self.killed():
-            return 503, {"error": "Paused."}
+            return (503, {"error": "Paused."}), None
         r = self.store.run_by_bearer(run_bearer) if run_bearer else None
         if r is None:
-            return 401, {"error": "Unknown run."}
+            return (401, {"error": "Unknown run."}), None
         if str(r["kind"]) == "dm" and self.ai_killed():
-            return 503, {"error": "AI DM paused."}
+            return (503, {"error": "AI DM paused."}), None
         run_id, tester_id = str(r["run_id"]), str(r["tester_id"])
         game_id = str(r["game_id"]) if r["game_id"] is not None else None
         if r["ended_at"] is not None:
-            return 402, {"error": "Run ended.", "reason": "run_ended"}
+            return (402, {"error": "Run ended.", "reason": "run_ended"}), None
         if int(r["expires_at"]) <= self.store.now():
             with self._lock:
                 self._finish(run_id, tester_id, "expired")
-            return 402, {"error": "Run expired.", "reason": "run_ended"}
+            return (402, {"error": "Run expired.", "reason": "run_ended"}), None
         is_dm = str(r["kind"]) == "dm" and self.config.dm_enabled
         try:
             req, chars, call_kind = self._clean_request(body, dm_run=is_dm)
         except BadRequest as exc:
-            return exc.status, {"error": exc.message}
+            return (exc.status, {"error": exc.message}), None
         audit_extra: dict[str, Any] = {}
         if game_id is not None:
             audit_extra["game_id"] = game_id
@@ -477,39 +569,125 @@ class Broker:
                 self.store.mark_capped(run_id)
                 self.audit.write("call_refused", tester=tester_id, run=run_id, cap=which,
                                  reserve_usd=round(reserve, 6), **audit_extra)
-                return 402, {"error": "AI budget reached.", "reason": "cap_reached", "cap": which}
+                return (402, {"error": "AI budget reached.", "reason": "cap_reached", "cap": which}), None
             self._inflight_seq += 1
             call_id = str(self._inflight_seq)
             self._inflight[call_id] = (run_id, reserve)
+        return None, _Call(call_id, run_id, tester_id, req, is_dm, call_kind, reserve, audit_extra)
+
+    def _headers(self) -> dict[str, str]:
+        p = self.config.provider
+        headers = {"Content-Type": "application/json"}
+        if p.auth == "bearer":
+            if p.api == "gemini":
+                headers["x-goog-api-key"] = str(self._api_key)
+            else:
+                headers["Authorization"] = f"Bearer {self._api_key}"
+        return headers
+
+    def _settle(self, c: "_Call", status: int, raw: bytes) -> dict[str, Any] | None:
+        """Record the call's cost from the provider's final usage (or the reservation when a call that went
+        out has none) and return the parsed completion, if any."""
+        payload, usage = self._parse_upstream(raw) if status != LOST_AFTER_SEND else (None, None)
+        if usage is None and (200 <= status < 300 or status == LOST_AFTER_SEND):
+            # No settled usage for a call that went out (or may have): charge the worst-case reservation.
+            prompt, output, cached, cost = 0, 0, 0, c.reserve
+        elif usage is None:
+            prompt, output, cached, cost = 0, 0, 0, 0.0
+        else:
+            prompt, output, cached, cost = usage
+        self.store.record_call(c.run_id, c.tester_id, prompt, output, cost, status, cached, call_kind=c.call_kind)
+        self.audit.write("model_call", tester=c.tester_id, run=c.run_id, status=status, prompt_tokens=prompt,
+                         output_tokens=output, cached_tokens=cached, cost_usd=round(cost, 6), **c.audit_extra)
+        return payload
+
+    def _release(self, c: "_Call") -> None:
+        with self._lock:
+            self._inflight.pop(c.call_id, None)
+
+    def chat(self, run_bearer: str | None, body: Any) -> tuple[int, dict[str, Any]]:
+        err, c = self._admit(run_bearer, body)
+        if err is not None:
+            return err
+        p = self.config.provider
         try:
-            headers = {"Content-Type": "application/json"}
-            if p.auth == "bearer":
-                if p.api == "gemini":
-                    headers["x-goog-api-key"] = str(self._api_key)
-                else:
-                    headers["Authorization"] = f"Bearer {self._api_key}"
-            url, wire = self._upstream_request(req, dm_run=is_dm)
+            url, wire = self._upstream_request(c.req, dm_run=c.is_dm)
             try:
-                status, raw = self.transport(url, headers, wire, p.timeout_s)
+                status, raw = self.transport(url, self._headers(), wire, p.timeout_s)
             except Exception:  # noqa: BLE001 - a transport that raises after send: treat the call as made
                 status, raw = LOST_AFTER_SEND, b""
-            payload, usage = self._parse_upstream(raw) if status != LOST_AFTER_SEND else (None, None)
-            if usage is None and (200 <= status < 300 or status == LOST_AFTER_SEND):
-                # No settled usage for a call that went out (or may have): charge the worst-case reservation.
-                prompt, output, cached, cost = 0, 0, 0, reserve
-            elif usage is None:
-                prompt, output, cached, cost = 0, 0, 0, 0.0
-            else:
-                prompt, output, cached, cost = usage
-            self.store.record_call(run_id, tester_id, prompt, output, cost, status, cached, call_kind=call_kind)
-            self.audit.write("model_call", tester=tester_id, run=run_id, status=status, prompt_tokens=prompt,
-                             output_tokens=output, cached_tokens=cached, cost_usd=round(cost, 6), **audit_extra)
+            payload = self._settle(c, status, raw)
         finally:
-            with self._lock:
-                self._inflight.pop(call_id, None)
+            self._release(c)
         if not (200 <= status < 300) or not isinstance(payload, dict):
             return 502, {"error": "Model provider error.", "upstream_status": status}
         return 200, _safe_completion(payload, p.model)
+
+    def chat_stream(self, run_bearer: str | None, body: Any) -> tuple[int, dict[str, Any]] | Iterator[bytes]:
+        """The same call as :meth:`chat` (same checks, same request cleaning, same billing), with the reply's
+        text passed to the child as it arrives: OpenAI-style SSE (``data: {"choices": [{"delta":
+        {"content": ...}}]}`` ... a last chunk with ``finish_reason`` and ``usage``, then ``data: [DONE]``).
+
+        Only a Gemini provider with ``gemini_stream`` streams; otherwise the whole reply is one chunk. The cost
+        is settled from the final usage once the upstream stream ends, exactly as for :meth:`chat`; a stream
+        that breaks off is charged the reservation and ends with an ``error`` chunk. An error before any byte
+        is an ordinary JSON reply (the first element of the tuple is the HTTP status)."""
+        err, c = self._admit(run_bearer, body)
+        if err is not None:
+            return err
+        p = self.config.provider
+        if not (p.api == "gemini" and p.gemini_stream and self.stream_transport is not None):
+            try:
+                url, wire = self._upstream_request(c.req, dm_run=c.is_dm)
+                try:
+                    status, raw = self.transport(url, self._headers(), wire, p.timeout_s)
+                except Exception:  # noqa: BLE001
+                    status, raw = LOST_AFTER_SEND, b""
+                payload = self._settle(c, status, raw)
+            finally:
+                self._release(c)
+            if not (200 <= status < 300) or not isinstance(payload, dict):
+                return 502, {"error": "Model provider error.", "upstream_status": status}
+            done = _safe_completion(payload, p.model)
+            return iter([_sse_delta(done["choices"][0]["message"]["content"]),
+                         _sse_last(done["choices"][0]["finish_reason"], done.get("usage")), b"data: [DONE]\n\n"])
+        url, wire = self._upstream_request(c.req, dm_run=c.is_dm)
+        try:
+            status, lines = self.stream_transport(url, self._headers(), wire, p.timeout_s)
+        except Exception:  # noqa: BLE001 - may have been sent
+            status, lines = LOST_AFTER_SEND, iter(())
+        if not (200 <= status < 300):
+            try:
+                self._settle(c, status, b"".join(lines) if status != LOST_AFTER_SEND else b"")
+            finally:
+                self._release(c)
+            return 502, {"error": "Model provider error.", "upstream_status": status}
+        return self._relay(c, lines)
+
+    def _relay(self, c: "_Call", lines: Iterator[bytes]) -> Iterator[bytes]:
+        raw: list[bytes] = []
+        broken = False
+        try:
+            try:
+                for line in lines:
+                    raw.append(line)
+                    text = _sse_text(line)
+                    if text:
+                        yield _sse_delta(text)
+            except GeneratorExit:  # the child went away: settle what the provider may bill, below
+                broken = True
+                raise
+            except Exception:  # noqa: BLE001 - the stream broke off after send
+                broken = True
+        finally:
+            payload = self._settle(c, LOST_AFTER_SEND if broken else 200, b"".join(raw))
+            self._release(c)
+        if broken or not isinstance(payload, dict):
+            yield _sse_json({"error": {"message": "Model provider error."}})
+            return
+        done = _safe_completion(payload, self.config.provider.model)
+        yield _sse_last(done["choices"][0]["finish_reason"], done.get("usage"))
+        yield b"data: [DONE]\n\n"
 
 
 def _safe_completion(payload: dict[str, Any], model: str) -> dict[str, Any]:
