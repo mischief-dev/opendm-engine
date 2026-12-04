@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import queue
 import re
 import subprocess
@@ -110,15 +111,23 @@ def _sse(obj: Mapping[str, Any]) -> bytes:
             f"data: {json.dumps(obj['data'], ensure_ascii=False)}\n\n").encode()
 
 
+#: The child's broker game id (opendm.dm.llm.broker.BROKER_GAME_ENV): the session id, so its runs can be found.
+GAME_ENV = "OPENDM_BROKER_GAME_ID"
+
+
 class DemoFront:
     """``handle(method, path, headers, body) -> Reply``; serve it with :func:`make_server`."""
 
     def __init__(self, *, verifier: Verifier, run: RunState, child_argv: Sequence[str], save_dir: Path,
                  outbox: Path, module: str = "lamplighters-vault", character: str = "kaelen",
-                 make_save: Callable[[Path], None] | None = None) -> None:
+                 make_save: Callable[[Path], None] | None = None,
+                 spend: Callable[[str], float | None] | None = None) -> None:
         self.verifier, self.run, self.child_argv = verifier, run, list(child_argv)
         self.save_dir, self.outbox, self.module, self.character = Path(save_dir), Path(outbox), module, character
         self.make_save = make_save
+        # CoS 5106/5117: what a session cost, by its id (the child's broker game_id), for the `end`
+        # event's optional spent_usd. None, or no lookup: left out, and the Worker keeps the reservation.
+        self.spend = spend
         self._lock = threading.Lock()
         self.current: _Session | None = None
 
@@ -178,7 +187,8 @@ class DemoFront:
             proc = subprocess.Popen(
                 [*self.child_argv, "--save", str(save), "--outbox", str(self.outbox), "--session-id", sid,
                  "--limit", json.dumps({"limit_type": lim["limit_type"], "limit_value": lim["limit_value"]})],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
+                env={**os.environ, GAME_ENV: sid})
             s = _Session(sid, principal, proc, queue.Queue())
             threading.Thread(target=self._read, args=(s,), daemon=True).start()
             s.backstop = Backstop(proc, session_deadline(lim, self.run, time.monotonic()),
@@ -222,9 +232,21 @@ class DemoFront:
                 if "event" in obj:
                     if obj["event"] == "end":
                         s.ended = True
+                        obj = self._with_spend(s, obj)
                     yield _sse(obj)
         finally:
             s.lock.release()
+
+    def _with_spend(self, s: _Session, obj: dict[str, Any]) -> dict[str, Any]:
+        if self.spend is None or not isinstance(obj.get("data"), dict) or "spent_usd" in obj["data"]:
+            return obj
+        try:
+            usd = self.spend(s.sid)
+        except Exception:  # noqa: BLE001 - a lookup failure only loses the figure
+            usd = None
+        if not isinstance(usd, (int, float)) or isinstance(usd, bool) or usd < 0:
+            return obj
+        return {**obj, "data": {**obj["data"], "spent_usd": round(float(usd), 6)}}
 
     # -- the child ---------------------------------------------------------------------
     def _send(self, s: _Session, req: dict[str, Any]) -> None:

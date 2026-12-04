@@ -50,7 +50,7 @@ for line in sys.stdin:
                 time.sleep(3600)
             ev("text", chunk="You look around.")
     elif req["op"] == "state":
-        say({"state": {"status": "active"}})
+        say({"state": {"status": "active", "game_id": os.environ.get("OPENDM_BROKER_GAME_ID")}})
     elif req["op"] == "end":
         ev("end", reason="ended_by_player")
         say({"done": True})

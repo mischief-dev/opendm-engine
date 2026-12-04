@@ -379,6 +379,11 @@ class Store:
     def run_by_bearer(self, bearer: str) -> sqlite3.Row | None:
         return self.one("SELECT * FROM runs WHERE bearer_hash=?", (sha256_hex(bearer),))
 
+    def game_spend(self, game_id: str) -> float | None:
+        """What a game's broker runs cost in all (USD), or None when it has no run here."""
+        row = self.one("SELECT COUNT(*) AS n, COALESCE(SUM(cost_usd),0) AS c FROM runs WHERE game_id=?", (game_id,))
+        return float(row["c"]) if row and int(row["n"]) else None
+
     def runs_today(self, tester_id: str) -> int:
         row = self.one("SELECT COUNT(*) AS n FROM runs WHERE tester_id=? AND created_at>=?",
                        (tester_id, utc_day_start(self.now())))

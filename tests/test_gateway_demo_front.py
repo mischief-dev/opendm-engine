@@ -24,11 +24,11 @@ SECRET = b"k" * 32
 
 
 class _Rig:
-    def __init__(self, tmp: Path, *, run_s: float = 600, cap: int = 3) -> None:
+    def __init__(self, tmp: Path, *, run_s: float = 600, cap: int = 3, spend=None) -> None:
         self.tmp = tmp
         self.run = RunState(tmp / "run.json", deadline_epoch=time.time() + run_s, session_cap=cap)
         self.front = DemoFront(verifier=Verifier(SECRET), run=self.run, child_argv=[sys.executable, str(FAKE)],
-                               save_dir=tmp, outbox=tmp / "outbox")
+                               save_dir=tmp, outbox=tmp / "outbox", spend=spend)
         self.srv = make_server(self.front)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.port = self.srv.server_address[1]
@@ -127,6 +127,40 @@ class DemoFrontTests(unittest.TestCase):
         self.assertEqual([e["event"] for e in _events(r.call("POST", f"/v1/sessions/{sid}/end"))], ["end"])
         time.sleep(0.3)
         self.assertEqual(r.call("POST", "/v1/sessions", NEW).status, 503)
+
+    def test_end_carries_spent_usd_from_the_session_s_broker_runs(self) -> None:
+        """CoS 5106/5117: the child's broker game id is the session id; the end event says what it cost."""
+        asked = []
+        r = self.rig(spend=lambda sid: asked.append(sid) or 0.0731)
+        sid = _events(r.call("POST", "/v1/sessions", NEW))[0]["data"]["session_id"]
+        state = json.loads(r.call("GET", f"/v1/sessions/{sid}/state").read())
+        self.assertEqual(state["game_id"], sid)
+        (end,) = _events(r.call("POST", f"/v1/sessions/{sid}/end"))
+        self.assertEqual((end["event"], end["data"]["spent_usd"]), ("end", 0.0731))
+        self.assertEqual(asked, [sid])
+
+    def test_end_leaves_spent_usd_out_when_the_cost_isnt_found(self) -> None:
+        for spend in (lambda sid: None, lambda sid: 1 / 0, None):
+            with self.subTest(spend=spend):
+                r = _Rig(self.tmp, spend=spend)
+                try:
+                    sid = _events(r.call("POST", "/v1/sessions", NEW))[0]["data"]["session_id"]
+                    (end,) = _events(r.call("POST", f"/v1/sessions/{sid}/end"))
+                    self.assertEqual(end["data"], {"reason": "ended_by_player"})
+                finally:
+                    r.close()
+                time.sleep(0.2)
+
+    def test_game_spend_sums_the_game_s_runs_or_is_none(self) -> None:
+        from srd2024.gateway.store import Store
+
+        st = Store(self.tmp / "gw.sqlite")
+        self.assertIsNone(st.game_spend("abc"))
+        tid = st.create_tester("t1", start_tokens=1, token_ttl_days=1)
+        run_id, _ = st.create_run(tid, "dm", 3600, "h", game_id="abc")
+        st.x("UPDATE runs SET cost_usd=0.25 WHERE run_id=?", (run_id,))
+        self.assertAlmostEqual(st.game_spend("abc"), 0.25)
+        self.assertIsNone(st.game_spend("other"))
 
     def test_a_5s_wall_clock_is_stopped_from_outside_and_the_run_stays_dead(self) -> None:
         r = self.rig(run_s=5)
