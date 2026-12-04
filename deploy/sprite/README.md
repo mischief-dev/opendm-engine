@@ -6,6 +6,8 @@ This is the install for `srd-playtest-live`, following the CTO hosting plan rev 
 |---|---|
 | `setup.sh` | One-time install inside the live Sprite, as root. It refuses any launcher that isn't the hash-pinned one, and any config that isn't connector mode. |
 | `srd_playtest_launch.py` | The launcher, installed root-owned at `/usr/local/sbin/srd-playtest-launch`. Its SHA-256 is pinned in `LAUNCHER.sha256`; a test fails if they differ. |
+| `pool_fill.sh` | P1: fills the demo pool. It creates `PREFIX-NN` with a label, then closes egress from outside and checks the read-back. Then it pushes, runs `setup.sh` and `--self-test`, and makes a `clean` checkpoint. It skips names that exist, stops at the first failure and never destroys a Sprite. |
+| `pool_collect.sh` | P1: collects finished sessions (`outbox/<id>.done`) from `PREFIX-NN`. Each save's sha256 is checked, it's opened read-only, and it's written to `DEST/demo/<id>.sqlite` with the sidecar `<id>.json`, in 0700 directories. A second run is a no-op. It never destroys or deletes anything. Default outbox: `/srv/srd-playtest/data/outbox` (`--outbox`). |
 | `network-policy.json` | The Sprite egress policy: only `api.sprites.dev`. It's set from outside, because the Sprite can't change it from inside. |
 | `probe_connector.py`, `probe_policy.py`, `public_window.sh`, `ip_probe_server.py` | The probe tooling, already run on the throwaway at `83e6210` (results on #189). Its script fixes are on #72. |
 
