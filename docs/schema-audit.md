@@ -1,4 +1,4 @@
-# 5e 2024 SRD (v5.2) Schema & Environment Audit
+# SRD 5.2 Schema & Environment Audit
 
 **Upstream source:** `https://github.com/5e-bits/5e-srd-api` (`packages/5e-database/src/2024/en/`)
 **Snapshot:** commit `8a339e73ed5bba9ffec2ad6be9e76b5afa9c1b24` (2026-11-23, `5e-database` `v7.10.0`)
