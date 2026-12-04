@@ -423,6 +423,10 @@ The kill switch, the 404 check, and rollback are in [`docs/SECURITY-PAGES.md`](d
 
 ## Attribution & Licensing
 
+### This Repository (MIT)
+
+The code and packaging in this repository are licensed under the [MIT License](LICENSE), Copyright (c) 2026 Mischief Dev LLC. The MIT license does not cover the SRD 5.2 content, which stays under CC-BY-4.0 (below and [`NOTICE`](NOTICE)).
+
 ### Underlying SRD 5.2 Content (CC-BY-4.0)
 
 > This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode.
