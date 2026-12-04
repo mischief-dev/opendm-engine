@@ -266,6 +266,20 @@ class ValidatorTests(unittest.TestCase):
         sec["fallback"] = {"trigger": "enter_room", "room": "nowhere"}
         self.assertProblem("fallback.room is not a room")
 
+    def test_reading_an_item_counts_as_a_reveal_path(self) -> None:
+        # MF3: an item's read_reveals is a path, like an action's reveal_secrets or talk_reveals
+        sec = next(s for s in self.raw["secrets"] if s["id"] == "ledger-debt")
+        sec["fallback"] = {"trigger": "choice", "choice": "wren-fate"}
+        next(c for c in self.raw["cast"] if c["id"] == "wren")["talk_reveals"] = ["wren-confession"]
+        self.assertProblem("ledger-debt is critical but has 1 reveal path")
+        ledger = next(i for i in self.raw["items"] if i["id"] == "toll-ledger")
+        ledger["read_reveals"] = ["ledger-debt"]
+        self.assertEqual([p for p in M.validate_module(self.raw) if "ledger-debt" in p], [])
+        ledger["read_reveals"] = ["no-such-secret"]
+        self.assertProblem("items.toll-ledger.read_reveals: 'no-such-secret' does not exist")
+        ledger["read_reveals"] = "ledger-debt"
+        self.assertProblem("items.toll-ledger.read_reveals must be a list")
+
     def test_every_resolution_is_wired(self) -> None:
         # MF4
         self.raw["endings"].pop("on_retreat")
