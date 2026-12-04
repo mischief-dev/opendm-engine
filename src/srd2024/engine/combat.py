@@ -68,6 +68,10 @@ def _derive_class_resources_max(class_slug: str, level: int) -> dict[str, dict[s
         out["second_wind"] = {"max": sw_max, "recharge": "short_rest_one"}
         if lvl >= 2:
             out["action_surge"] = {"max": 2 if lvl >= 17 else 1, "recharge": "short_rest_all"}
+    elif cls == "barbarian":
+        from .character import _rage_count, _rage_damage
+
+        out["rage"] = {"max": _rage_count(lvl), "recharge": "short_rest_one", "damage_bonus": _rage_damage(lvl)}
     elif cls == "paladin":
         out["lay_on_hands"] = {"max": 5 * lvl, "recharge": "long_rest"}
         if lvl >= 3:
@@ -1439,6 +1443,9 @@ def _roll_save(
     if _trait(target, "magic_resistance") and rules.get_spell(str(reason)) is not None:
         adv_sources.append("magic_resistance")
 
+    if ab == "str" and _rage_effect(target) is not None:  # SRD 5.2 Rage: Advantage on Strength saves
+        adv_sources.append("rage")
+
     if ab == "dex":
         has_dodge = any(e.get("kind") == "dodge" for e in target.get("active_effects", []))
         if has_dodge and not _has_modifier_flag(target, "cannot_act", rules) and _effective_speed(target, rules) > 0:
@@ -1513,6 +1520,24 @@ def _maybe_legendary_resistance(
     tracker.hook(f"{target['name']} uses Legendary Resistance to succeed instead ({uses - 1} left).")
 
 
+RAGE_RESISTS = ("bludgeoning", "piercing", "slashing")
+
+
+def _rage_effect(combatant: dict[str, Any]) -> dict[str, Any] | None:
+    """The combatant's active Rage (SRD 5.2 Barbarian), or None."""
+    for eff in combatant.get("active_effects", []) or []:
+        if eff.get("kind") == "rage":
+            return eff
+    return None
+
+
+def _end_rage(combatant_id: str, combatant: dict[str, Any], tracker: "_StepTracker", reason: str) -> None:
+    if _rage_effect(combatant) is None:
+        return
+    combatant["active_effects"] = [e for e in combatant.get("active_effects", []) if e.get("kind") != "rage"]
+    tracker.emit("rage_ended", actor_id=combatant_id, reason=reason)
+
+
 def _apply_damage_parts(
     state: dict[str, Any],
     target_id: str,
@@ -1541,7 +1566,7 @@ def _apply_damage_parts(
             eff = 0
             modifier_applied = "immune"
         else:
-            is_res = resist_all or (dtype in resistances)
+            is_res = resist_all or (dtype in resistances) or (dtype in RAGE_RESISTS and _rage_effect(target) is not None)
             is_vuln = dtype in vulnerabilities
             if is_res and not is_vuln:
                 eff = raw_amt // 2
@@ -2308,6 +2333,8 @@ def _resolve_single_weapon_attack(
     mastery = weapon.get("mastery") if (use_mastery and weapon.get("mastery_active")) else None
     atk_ab = str(weapon.get("attack_ability") or "str")
     atk_ab_mod = int(attacker["ability_mods"].get(atk_ab, 0))
+    if _rage_effect(attacker) is not None and attacker.get("side") != target.get("side"):
+        _rage_effect(attacker)["kept"] = True  # SRD 5.2: an attack roll against an enemy extends the Rage
     dmg_type = str(weapon.get("damage_type") or "bludgeoning")
     cover_txt = f" [{_COVER_LABELS[cover_kind]} +{cover_bonus} AC]" if (cover_bonus > 0 and cover_kind) else ""
 
@@ -2350,6 +2377,9 @@ def _resolve_single_weapon_attack(
     dice_str = _weapon_damage_dice(weapon, two_handed)
     dmg_roll = rng.roll_dice_expr(dice_str, crit=crit)
     raw_dmg_bonus = _weapon_damage_bonus(weapon, atk_ab_mod, omit_positive_mod)
+    rage = _rage_effect(attacker)
+    if rage is not None and atk_ab == "str":  # SRD 5.2 Rage Damage: attacks using Strength
+        raw_dmg_bonus += int(rage.get("damage_bonus", 2))
     raw_dmg = max(0, int(dmg_roll["total"]) + raw_dmg_bonus)
 
     # Rogue Sneak Attack (M6.3A, 5e 2024 SRD 5.2): once per turn (incl. off-turn Opportunity Attacks),
@@ -3101,6 +3131,15 @@ def compute_legal_actions(state: dict[str, Any], rules: RulesStore) -> dict[str,
                 if "class_feature" not in bonus_actions:
                     bonus_actions.append("class_feature")
             if (
+                "barbarian-rage" in actor_feats
+                and res.get("bonus_action")
+                and _rage_effect(actor) is None
+                and int((cr.get("rage") or {}).get("remaining", 0)) >= 1
+            ):
+                class_features.append("rage")
+                if "class_feature" not in bonus_actions:
+                    bonus_actions.append("class_feature")
+            if (
                 "fighter-action-surge" in actor_feats
                 and not res.get("action_surge_used_this_turn")
                 and int((cr.get("action_surge") or {}).get("remaining", 0)) >= 1
@@ -3353,7 +3392,7 @@ def _expected_after_defenses(
         dt = strip_prefix(dtype or "bludgeoning")
         if dt in immunities:
             continue
-        is_res = resist_all or dt in resistances
+        is_res = resist_all or dt in resistances or (dt in RAGE_RESISTS and _rage_effect(target) is not None)
         is_vuln = dt in vulnerabilities
         if is_res and not is_vuln:
             total += sum(pv * (int(v) // 2) for v, pv in dist.items())
@@ -4323,6 +4362,8 @@ def step(
             return _invalid(copy.deepcopy(state), f"{actor_id} is not alive.", rules)
         if _has_modifier_flag(actor, "cannot_act", rules):
             return _invalid(copy.deepcopy(state), f"{actor_id} is Incapacitated and cannot cast spells.", rules)
+        if _rage_effect(actor) is not None:
+            return _invalid(copy.deepcopy(state), f"{actor_id} is raging and can't cast spells.", rules)
 
         spell_raw = intent.get("spell")
         if not spell_raw:
@@ -5676,6 +5717,17 @@ def step(
             remaining_conds.append(cond)
         ending_actor["conditions"] = remaining_conds
 
+        # 1b. SRD 5.2 Rage lasts until the end of the Barbarian's next turn and is extended by an attack roll
+        #     against an enemy, forcing a save, or a Bonus Action; it ends if he is Incapacitated.
+        rage = _rage_effect(ending_actor)
+        if rage is not None:
+            if _has_modifier_flag(ending_actor, "cannot_act", rules) or not ending_actor.get("alive", True):
+                _end_rage(ending_id, ending_actor, tracker, "incapacitated")
+            elif rage.get("kept"):
+                rage["kept"] = False
+            else:
+                _end_rage(ending_id, ending_actor, tracker, "not_extended")
+
         # 2. Expire `end_of_source_next_turn` effects created in an earlier round,
         #    plus `end_of_target_next_turn` effects on ending actor.
         for cid, comb in s["combatants"].items():
@@ -5967,6 +6019,42 @@ def step(
         actor_feats = {strip_prefix(str(f)) for f in (actor.get("features") or [])}
         res = actor["turn_resources"]
         cr = actor.setdefault("class_resources", {})
+
+        # R. Barbarian — Rage (SRD 5.2): a Bonus Action, one use; Resistance to Bludgeoning, Piercing and
+        #    Slashing damage, Rage Damage on Strength attacks, Advantage on Strength saves, no spells or
+        #    Concentration. Lasts until the end of his next turn; extended as `end_turn` checks.
+        if feature in ("rage", "barbarian-rage"):
+            if "barbarian-rage" not in actor_feats:
+                return _invalid(copy.deepcopy(state), f"{actor_id} does not have the Rage feature.", rules)
+            if _rage_effect(actor) is not None:
+                return _invalid(copy.deepcopy(state), f"{actor_id} is already raging.", rules)
+            if not res.get("bonus_action"):
+                return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining for Rage.", rules)
+            r_res = cr.get("rage")
+            if not isinstance(r_res, dict) or int(r_res.get("remaining", 0)) < 1:
+                return _invalid(copy.deepcopy(state), f"{actor_id} has no Rage uses remaining.", rules)
+            s["pending_reroll"] = None
+            res["bonus_action"] = False
+            r_res["remaining"] = int(r_res["remaining"]) - 1
+            if actor.get("concentration"):
+                _drop_concentration(s, actor_id, tracker, reason="rage")
+            actor.setdefault("active_effects", []).append(
+                {"kind": "rage", "source_id": actor_id, "damage_bonus": int(r_res.get("damage_bonus", 2)),
+                 "created_round": int(s.get("round", 1)), "kept": True}
+            )
+            tracker.emit("class_feature_used", actor_id=actor_id, feature="rage",
+                         uses_left=int(r_res["remaining"]), damage_bonus=int(r_res.get("damage_bonus", 2)))
+            tracker.hook(f"{actor['name']} flies into a Rage.")
+            s["rng"] = rng.to_dict()
+            return {
+                "status": "ok",
+                "error": None,
+                "events": tracker.events,
+                "state_diff": tracker.build_diff(s),
+                "state": s,
+                "legal_actions": compute_legal_actions(s, rules),
+                "narrative_hooks": tracker.hooks,
+            }
 
         # A. Fighter — Second Wind (Bonus Action, 1d10 + level, optional L5+ Tactical Shift move)
         if feature == "second_wind":
