@@ -15,7 +15,7 @@ Pages is a public URL. Turning it on is a product decision, not a side effect of
 
 The build and deploy jobs run only when `github.ref` is `refs/heads/main` or a release tag (`refs/tags/`), and only after the `main-only` job succeeds. A separate step fails the workflow immediately for any other ref, including a pull-request branch. A commit SHA is not a valid dispatch ref. The workflow token starts from `permissions: {}`. `build` receives only `contents: read`. `deploy` receives only `pages: write` and `id-token: write`, and it is the only job with the `github-pages` environment. `deploy` needs `build`, so the Pages artifact exists before `actions/deploy-pages` lists it. Every action is pinned to a full commit SHA. `concurrency.group` is `pages`.
 
-The published root is `index.html`. It has the same Content Security Policy as `web/index.html`, no script, a meta refresh to `web/`, and a plain link. Without that file, `https://pshouse.github.io/agent-srd-2024/` 404s even while the app is live.
+The published root is `index.html`. It has the same Content Security Policy as `web/index.html`, no script, a meta refresh to `web/`, and a plain link. Without that file, `https://mischief-dev.github.io/opendm-engine/` 404s even while the app is live.
 
 Before upload, the build job runs the Node tests and the Python tests, then builds `_site/` from the allowlist in `scripts/site_files.py`:
 
@@ -36,4 +36,4 @@ The kill switch, the 404 check, and rollback are in `docs/SECURITY-PAGES.md`.
 
 - Merging this ADR does not publish the site. Enabling Pages, and the first dispatch, wait for the CTO and Patrick.
 - A later change that adds `on: push` is a separate decision. It is not implied by this workflow.
-- The published URL, once it exists, will be `https://pshouse.github.io/agent-srd-2024/`. Hash routes keep working under that base path because the app ignores the path before the hash.
+- The published URL, once it exists, will be `https://mischief-dev.github.io/opendm-engine/`. Hash routes keep working under that base path because the app ignores the path before the hash.

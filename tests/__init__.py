@@ -1,1 +1,1 @@
-"""Automated verification test suite for agent-srd-2024 (SPEC §13)."""
+"""Automated verification test suite for the OpenDM Rules Engine (opendm-engine) (SPEC §13)."""

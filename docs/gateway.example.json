@@ -1,8 +1,8 @@
 {
   "public_origin": "https://playtest.example.invalid",
   "data_dir": "/var/lib/srd-gateway",
-  "srd_web_cmd": ["/usr/bin/python3", "/opt/agent-srd-2024/bin/srd-web"],
-  "rules_path": "/opt/agent-srd-2024/dist/rules.json",
+  "srd_web_cmd": ["/usr/bin/python3", "/opt/opendm-engine/bin/srd-web"],
+  "rules_path": "/opt/opendm-engine/dist/rules.json",
   "provider": {
     "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
     "model": "gemini-4-neon",

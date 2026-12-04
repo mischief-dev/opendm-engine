@@ -1,4 +1,4 @@
-# Agent-Native 5e 2024 SRD Pack — Architecture & Contract Specification
+# OpenDM Rules Engine (agent-native, 5E compatible, SRD 5.2) — Architecture & Contract Specification
 
 > **Status:** FINAL (locked against `docs/schema-audit.md` and upstream snapshot `5e-bits/5e-srd-api` commit `8a339e73`, `5e-database` `v7.10.0`).
 
@@ -396,7 +396,7 @@ Both `bin/srd` and `bin/srd-mcp` resolve the SQLite database in this order:
 ### 9.3 Stdio MCP Server Protocol (`bin/srd-mcp`)
 - Pure stdlib JSON-RPC 2.0 over newline-delimited JSON on `stdin`/`stdout` (support standard MCP stdio line-delimited JSON messages; ignore blank lines; write ONLY JSON-RPC responses to `stdout`, flush after every message; log errors strictly to `stderr`).
 - Supported methods:
-  - `initialize` → returns `{protocolVersion: "2024-11-05", capabilities: {tools: {}, resources: {}}, serverInfo: {name: "agent-srd-2024", version: "0.1.0"}}` (echo/accept client protocolVersion cleanly).
+  - `initialize` → returns `{protocolVersion: "2024-11-05", capabilities: {tools: {}, resources: {}}, serverInfo: {name: "opendm-engine", version: "0.1.0"}}` (echo/accept client protocolVersion cleanly).
   - `notifications/initialized` → no response (notification).
   - `ping` → `{}`.
   - `tools/list` → returns the 5 tools (`srd_search`, `srd_get`, `srd_list`, `srd_graph`, `srd_validate`) with complete JSON Schema `inputSchema`s.
@@ -548,7 +548,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agent-srd-2024"
+name = "opendm-engine"
 version = "0.1.0"
 description = "Zero-server, agent-native 5e 2024 (SRD 5.2) SQLite, Markdown card, CLI, and MCP pack"
 readme = "README.md"

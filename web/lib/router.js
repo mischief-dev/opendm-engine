@@ -1,6 +1,6 @@
 /**
  * Hash-only routes. The path before the hash is the Pages base
- * (`/agent-srd-2024/`) or the local `/web/` directory, and is ignored.
+ * (`/opendm-engine/`) or the local `/web/` directory, and is ignored.
  *
  * - `#/` explorer
  * - `#/e/<type>:<slug>` card
