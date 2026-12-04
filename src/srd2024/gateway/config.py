@@ -176,6 +176,9 @@ class GatewayConfig:
     narrator: str = "off"
     # OpenDM Freeze F8: opt-in for kind="dm" broker runs. Off by default so arena configs stay byte-unchanged.
     dm_enabled: bool = False
+    # CoS 4983 (Patrick): dm runs may call the Master's tools (gateway/dm_tools.py, an exact-name allowlist) on
+    # /broker/v1/gemini/generate. Off by default: everything else still drops tools (#182). Needs dm_enabled.
+    dm_tools: bool = False
     # OpenDM S12: optional loopback reverse-proxy for /v1/*, /play/*, /j/*, /v/*. Off (None) on arena configs.
     opendm: OpenDMConfig | None = None
 
@@ -338,6 +341,11 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
     dm_enabled = raw.get("dm_enabled", False)
     if not isinstance(dm_enabled, bool):
         raise ConfigError("dm_enabled must be a boolean.")
+    dm_tools = raw.get("dm_tools", False)
+    if not isinstance(dm_tools, bool):
+        raise ConfigError("dm_tools must be a boolean.")
+    if dm_tools and not dm_enabled:
+        raise ConfigError("dm_tools needs dm_enabled.")
     opendm_raw = raw.get("opendm")
     opendm: OpenDMConfig | None = None
     if opendm_raw is not None:
@@ -373,5 +381,6 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
         retention=retention,
         narrator=narrator,
         dm_enabled=dm_enabled,
+        dm_tools=dm_tools,
         opendm=opendm,
     )
