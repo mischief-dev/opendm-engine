@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import dm_tools
-from .config import GatewayConfig, reserve_output_tokens
+from .config import THINKING_ORDER, THINKING_RESERVE_TOKENS, GatewayConfig, ModelRoute, reserve_output_tokens
 from .httputil import DM_CALL_KINDS, GAME_ID_RE, RUN_ID_RE, BadRequest
 from .store import AuditLog, Store, sha256_hex
 
@@ -41,6 +41,8 @@ _ROLES = frozenset({"system", "user", "assistant"})
 MAX_MESSAGES = 200
 CHARS_PER_TOKEN_FLOOR = 2.0  # conservative prompt-token estimate for the reservation
 
+
+RUN_CALLS_PAGE = 200  # opendm CoS 5614: /broker/runs/<id>/calls returns at most this many
 
 def urllib_transport(url: str, headers: dict[str, str], body: bytes, timeout: float) -> tuple[int, bytes]:
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
@@ -127,6 +129,7 @@ class _Call:
     call_kind: str | None
     reserve: float
     audit_extra: dict[str, Any]
+    route: ModelRoute
 
 
 def _sse_json(obj: dict[str, Any]) -> bytes:
@@ -321,6 +324,23 @@ class Broker:
             r = self._finish(run_id, tester_id, reason)
         return 200, {"run_id": run_id, "feedback_required": bool(r is not None and r["feedback_state"] == "owed")}
 
+    # ---- POST /broker/runs/<id>/calls
+
+    def run_calls(self, child_key: str | None, run_id: str, body: Any) -> tuple[int, dict[str, Any]]:
+        """opendm CoS 5614: the run's billed calls after ``after`` (a call id), oldest first, at most
+        ``RUN_CALLS_PAGE``: model, tokens, $ and status as the ledger has them. Every call the broker billed is
+        here, including those whose client had already given up, so the child can keep a complete record."""
+        tester_id = self.tester_for_child_key(child_key) if child_key else None
+        if tester_id is None:
+            return 401, {"error": "Unknown child."}
+        r = self.store.run(run_id) if RUN_ID_RE.match(run_id) else None
+        if r is None or r["tester_id"] != tester_id:
+            return 404, {"error": "Unknown run."}
+        after = body.get("after", 0) if isinstance(body, dict) else 0
+        if isinstance(after, bool) or not isinstance(after, int) or after < 0:
+            return 400, {"error": "after must be a call id (an integer >= 0)."}
+        return 200, {"run_id": run_id, "calls": self.store.run_calls(run_id, after, RUN_CALLS_PAGE)}
+
     def _finish(self, run_id: str, tester_id: str, reason: str) -> Any:
         """End a run once and decide what it owes. The child's /end body only names the reason; whether feedback is
         owed comes from the gateway's own records (calls made, the broker's cap flag) and the trace it reads itself.
@@ -369,6 +389,18 @@ class Broker:
 
     # ---- POST /broker/v1/chat/completions
 
+    def _route(self, body: dict[str, Any]) -> tuple[ModelRoute, str]:
+        """opendm CoS 5614: (the allowlisted model, the thinking level) for a request. A request may name an
+        allowlisted model (any other name, or none, runs on the primary) and ask for thinking at or below that
+        model's ceiling; more is lowered to the ceiling."""
+        route = self.config.provider.route(body.get("model"))
+        asked = body.get("thinking_level")
+        if asked is None:
+            return route, route.thinking_level
+        if not isinstance(asked, str) or asked not in THINKING_ORDER:
+            raise BadRequest(400, f"thinking_level must be one of {', '.join(THINKING_ORDER)}.")
+        return route, min(asked, route.thinking_level, key=THINKING_ORDER.index)
+
     def _clean_request(self, body: Any, *, dm_run: bool = False) -> tuple[dict[str, Any], int, str | None]:
         p = self.config.provider
         if not isinstance(body, dict):
@@ -385,9 +417,10 @@ class Broker:
             clean.append({"role": m["role"], "content": m["content"]})
         if chars > p.max_prompt_chars:
             raise BadRequest(413, "Prompt too long.")
-        req_max = body.get("max_tokens", body.get("max_completion_tokens", p.max_tokens))
+        route, level = self._route(body)
+        req_max = body.get("max_tokens", body.get("max_completion_tokens", route.max_tokens))
         if isinstance(req_max, bool) or not isinstance(req_max, int) or req_max < 1:
-            req_max = p.max_tokens
+            req_max = route.max_tokens
         call_kind: str | None = None
         if dm_run:
             raw_ck = body.get("call_kind")
@@ -396,7 +429,7 @@ class Broker:
                     raise BadRequest(400, "call_kind must be one of writer, judge, rewrite, ending, ending_judge, parse.")
                 call_kind = raw_ck
         out: dict[str, Any] = dict(p.extra_body)
-        out.update({"model": p.model, "messages": clean, "max_tokens": min(int(req_max), p.max_tokens)})
+        out.update({"model": route.model, "messages": clean, "max_tokens": min(int(req_max), route.max_tokens)})
         if dm_run and "temperature" in body and body["temperature"] is not None:
             temp = body["temperature"]
             if isinstance(temp, bool) or not isinstance(temp, (int, float)):
@@ -405,8 +438,8 @@ class Broker:
             if not math.isfinite(temp_f) or not (0.0 <= temp_f <= 1.0):
                 raise BadRequest(400, "temperature must be a finite number in [0, 1].")
             out["temperature"] = temp_f
-        if p.thinking_level != "none":
-            out["reasoning_effort"] = p.thinking_level
+        if level != "none":
+            out["reasoning_effort"] = level
         return out, chars, call_kind
 
     def _usage_cost(self, usage: Any) -> tuple[int, int, int, float] | None:
@@ -441,15 +474,15 @@ class Broker:
             gen_n.update({"maxOutputTokens": req["max_tokens"], "candidateCount": 1})
             if "temperature" in req:
                 gen_n["temperature"] = req["temperature"]
-            if p.thinking_level != "none":
-                gen_n["thinkingConfig"] = {"thinkingLevel": p.thinking_level}
+            if req.get("reasoning_effort"):
+                gen_n["thinkingConfig"] = {"thinkingLevel": req["reasoning_effort"]}
             body_n: dict[str, Any] = {"contents": n["contents"], "generationConfig": gen_n}
             if n["system"]:
                 body_n["systemInstruction"] = {"parts": [{"text": n["system"]}]}
             if n["tools"]:
                 body_n["tools"] = n["tools"]
             method_n = "streamGenerateContent?alt=sse" if p.gemini_stream else "generateContent"
-            return f"{p.base_url}/v1beta/models/{p.model}:{method_n}", json.dumps(body_n).encode("utf-8")
+            return f"{p.base_url}/v1beta/models/{req['model']}:{method_n}", json.dumps(body_n).encode("utf-8")
         if p.api == "openai":
             return f"{p.base_url}/chat/completions", json.dumps(req).encode("utf-8")
         system = [m["content"] for m in req["messages"] if m["role"] == "system"]
@@ -460,8 +493,8 @@ class Broker:
         gen.update({"maxOutputTokens": req["max_tokens"], "candidateCount": 1})
         if dm_run and self.config.dm_enabled and "temperature" in req:
             gen["temperature"] = req["temperature"]
-        if p.thinking_level != "none":
-            gen["thinkingConfig"] = {"thinkingLevel": p.thinking_level}
+        if req.get("reasoning_effort"):
+            gen["thinkingConfig"] = {"thinkingLevel": req["reasoning_effort"]}
         body: dict[str, Any] = {
             "contents": [{"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
                          for m in turns],
@@ -470,7 +503,7 @@ class Broker:
         if system:
             body["systemInstruction"] = {"parts": [{"text": "\n\n".join(system)}]}
         method = "streamGenerateContent?alt=sse" if p.gemini_stream else "generateContent"
-        return f"{p.base_url}/v1beta/models/{p.model}:{method}", json.dumps(body).encode("utf-8")
+        return f"{p.base_url}/v1beta/models/{req['model']}:{method}", json.dumps(body).encode("utf-8")
 
     def _parse_upstream(self, raw: bytes) -> tuple[dict[str, Any] | None, tuple[int, int, int, float] | None]:
         """(an OpenAI-shaped completion or None, (prompt, output, cached, usd) or None)."""
@@ -585,9 +618,10 @@ class Broker:
             audit_extra["game_id"] = game_id
         if call_kind is not None:
             audit_extra["call_kind"] = call_kind
-        p, caps = self.config.provider, self.config.caps
-        reserve = p.pricing.cost(math.ceil(chars / CHARS_PER_TOKEN_FLOOR) + 64, req["max_tokens"]
-                                 + reserve_output_tokens(p) - p.max_tokens)
+        caps = self.config.caps
+        route = self.config.provider.route(req["model"])
+        reserve = route.pricing.cost(math.ceil(chars / CHARS_PER_TOKEN_FLOOR) + 64, req["max_tokens"]
+                                     + THINKING_RESERVE_TOKENS[req.get("reasoning_effort") or "none"])
         with self._lock:
             run_left = caps.per_run_usd - float(self.store.run(run_id)["cost_usd"]) - self._reserved(run_id=run_id)
             tester_left = caps.per_tester_day_usd - self.store.spent_today(tester_id) - self._reserved(tester_id=tester_id)
@@ -602,7 +636,7 @@ class Broker:
             self._inflight_seq += 1
             call_id = str(self._inflight_seq)
             self._inflight[call_id] = (run_id, reserve)
-        return None, _Call(call_id, run_id, tester_id, req, is_dm, call_kind, reserve, audit_extra)
+        return None, _Call(call_id, run_id, tester_id, req, is_dm, call_kind, reserve, audit_extra, route)
 
     def _headers(self) -> dict[str, str]:
         p = self.config.provider
@@ -627,11 +661,15 @@ class Broker:
             prompt, output, cached, cost = 0, 0, 0, c.reserve
         elif usage is None:
             prompt, output, cached, cost = 0, 0, 0, 0.0
-        else:
-            prompt, output, cached, cost = usage
-        self.store.record_call(c.run_id, c.tester_id, prompt, output, cost, status, cached, call_kind=c.call_kind)
+        else:  # priced at the model that ran (CoS 5614), not the primary
+            prompt, output, cached = usage[:3]
+            cost = c.route.pricing.cost(prompt, output, cached)
+            usage = (prompt, output, cached, cost)
+        self.store.record_call(c.run_id, c.tester_id, prompt, output, cost, status, cached, call_kind=c.call_kind,
+                               model=c.route.model)
         self.audit.write("model_call", tester=c.tester_id, run=c.run_id, status=status, prompt_tokens=prompt,
-                         output_tokens=output, cached_tokens=cached, cost_usd=round(cost, 6), **c.audit_extra)
+                         output_tokens=output, cached_tokens=cached, cost_usd=round(cost, 6), model=c.route.model,
+                         **c.audit_extra)
         return payload, usage
 
     def _release(self, c: "_Call") -> None:
@@ -654,7 +692,7 @@ class Broker:
             self._release(c)
         if not (200 <= status < 300) or not isinstance(payload, dict):
             return 502, {"error": "Model provider error.", "upstream_status": status}
-        return 200, _safe_completion(payload, p.model)
+        return 200, _safe_completion(payload, c.route.model)
 
     def chat_stream(self, run_bearer: str | None, body: Any) -> tuple[int, dict[str, Any]] | Iterator[bytes]:
         """The same call as :meth:`chat` (same checks, same request cleaning, same billing), with the reply's
@@ -681,7 +719,7 @@ class Broker:
                 self._release(c)
             if not (200 <= status < 300) or not isinstance(payload, dict):
                 return 502, {"error": "Model provider error.", "upstream_status": status}
-            done = _safe_completion(payload, p.model)
+            done = _safe_completion(payload, c.route.model)
             return iter([_sse_delta(done["choices"][0]["message"]["content"]),
                          _sse_last(done["choices"][0]["finish_reason"], done.get("usage")), b"data: [DONE]\n\n"])
         url, wire = self._upstream_request(c.req, dm_run=c.is_dm)
@@ -706,11 +744,14 @@ class Broker:
         system, contents, tools, chars = dm_tools.clean_native(body)
         if chars > p.max_prompt_chars:
             raise BadRequest(413, "Prompt too long.")
-        req_max = body.get("max_tokens", p.max_tokens)
+        route, level = self._route(body)
+        req_max = body.get("max_tokens", route.max_tokens)
         if isinstance(req_max, bool) or not isinstance(req_max, int) or req_max < 1:
-            req_max = p.max_tokens
+            req_max = route.max_tokens
         out: dict[str, Any] = {"native": {"system": system, "contents": contents, "tools": tools},
-                               "max_tokens": min(int(req_max), p.max_tokens)}
+                               "model": route.model, "max_tokens": min(int(req_max), route.max_tokens)}
+        if level != "none":
+            out["reasoning_effort"] = level
         temp = body.get("temperature")
         if temp is not None:
             if isinstance(temp, bool) or not isinstance(temp, (int, float)) or not math.isfinite(float(temp)) \
@@ -784,7 +825,7 @@ class Broker:
             return 502, {"error": "The model called a tool that isn't allowed."}
         return 200, {"candidates": [{"content": {"role": "model", "parts": _merge_text(parts)},
                                      "finishReason": finish or "STOP"}],
-                     "usageMetadata": self._usage_meta(usage), "modelVersion": p.model}
+                     "usageMetadata": self._usage_meta(usage), "modelVersion": c.route.model}
 
     def generate_stream(self, run_bearer: str | None, body: Any) -> tuple[int, dict[str, Any]] | Iterator[bytes]:
         """:meth:`generate`, passed on as Gemini SSE chunks as they arrive; the last carries
@@ -873,7 +914,7 @@ class Broker:
         if broken or not isinstance(payload, dict):
             yield _sse_json({"error": {"message": "Model provider error."}})
             return
-        done = _safe_completion(payload, self.config.provider.model)
+        done = _safe_completion(payload, c.route.model)
         yield _sse_last(done["choices"][0]["finish_reason"], done.get("usage"))
         yield b"data: [DONE]\n\n"
 

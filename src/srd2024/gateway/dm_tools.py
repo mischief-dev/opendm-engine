@@ -120,7 +120,7 @@ def clean_native(body: Any) -> tuple[str, list[dict[str, Any]], list[dict[str, A
     """(system text, contents, tools, chars) from a native request, or BadRequest."""
     b = _obj(body, "Body")
     if set(b) - {"system_instruction", "systemInstruction", "contents", "tools", "max_tokens", "temperature",
-                 "stream", "call_kind"}:
+                 "stream", "call_kind", "model", "thinking_level"}:
         raise BadRequest(400, "Unknown field in the request.")
     sys_raw = b.get("system_instruction", b.get("systemInstruction"))
     system = ""

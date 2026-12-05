@@ -980,6 +980,8 @@ class _BrokerHandler(_Base):
                     return
             elif path.startswith("/broker/runs/") and path.endswith("/end"):
                 status, out = gw.broker.end_run(auth, path[len("/broker/runs/"):-len("/end")], body)
+            elif path.startswith("/broker/runs/") and path.endswith("/calls"):  # opendm CoS 5614
+                status, out = gw.broker.run_calls(auth, path[len("/broker/runs/"):-len("/calls")], body)
             else:
                 raise BadRequest(404, "Not found.")
             self._json(status, out)

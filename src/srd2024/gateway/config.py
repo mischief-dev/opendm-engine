@@ -44,13 +44,27 @@ class Pricing:
 # Output tokens reserved for thinking per call, on top of max_tokens, before the provider reports usage (#182):
 # the per-run and daily caps are checked against this worst case, so one call can't blow through them.
 NARRATOR_MODES = ("off", "offline", "broker")
-THINKING_RESERVE_TOKENS: dict[str, int] = {"none": 0, "low": 2048, "medium": 8192, "high": 16384, "xhigh": 32768}
+THINKING_RESERVE_TOKENS: dict[str, int] = {"none": 0, "minimal": 512, "low": 2048, "medium": 8192, "high": 16384,
+                                           "xhigh": 32768}
+#: Lowest to highest: a request may ask for less thinking than its model's ceiling, never more.
+THINKING_ORDER: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh")
+
+
+@dataclass(frozen=True)
+class ModelRoute:
+    """One allowlisted model (opendm CoS 5614): its price, its thinking ceiling and its max_tokens clamp, all fixed
+    here. A request may name the model and ask for thinking at or below the ceiling; nothing else."""
+
+    model: str
+    pricing: Pricing
+    thinking_level: str
+    max_tokens: int
 
 
 @dataclass(frozen=True)
 class ProviderConfig:
     base_url: str  # OpenAI-compatible, e.g. https://api.example.com/v1
-    model: str  # the one allowlisted model
+    model: str  # the primary model: every call that names no other allowlisted model runs on it
     pricing: Pricing
     api_key_env: str | None = None
     api_key_file: str | None = None
@@ -68,6 +82,20 @@ class ProviderConfig:
     timeout_s: float = 60.0
     # Extra JSON fields the provider wants (e.g. {"temperature": 0}); never tools.
     extra_body: dict[str, Any] = field(default_factory=dict)
+    # opendm CoS 5614: more allowlisted models (e.g. a flash-lite for the intent parser and scene summary), each
+    # with its own price, thinking ceiling and clamp. Same provider, key and caps.
+    models: tuple[ModelRoute, ...] = ()
+
+    @property
+    def primary(self) -> ModelRoute:
+        return ModelRoute(self.model, self.pricing, self.thinking_level, self.max_tokens)
+
+    def route(self, model: Any) -> ModelRoute:
+        """The allowlisted model a request named, else the primary (an unlisted or missing name never picks)."""
+        for r in self.models:
+            if r.model == model:
+                return r
+        return self.primary
 
     def read_key(self) -> str | None:
         if self.auth == "none":
@@ -258,8 +286,20 @@ def _num(raw: dict[str, Any], key: str, default: float, *, lo: float, hi: float)
     return float(v)
 
 
-def reserve_output_tokens(p: ProviderConfig) -> int:
+def reserve_output_tokens(p: ProviderConfig | ModelRoute) -> int:
     return p.max_tokens + THINKING_RESERVE_TOKENS[p.thinking_level]
+
+
+def _pricing(pr: Any, where: str) -> Pricing:
+    if not isinstance(pr, dict):
+        raise ConfigError(f"{where} must be an object.")
+    return Pricing(
+        input_per_mtok=_num(pr, "input_per_mtok", -1, lo=0, hi=1000),
+        output_per_mtok=_num(pr, "output_per_mtok", -1, lo=0, hi=1000),
+        cached_input_per_mtok=(
+            _num(pr, "cached_input_per_mtok", 0, lo=0, hi=1000) if "cached_input_per_mtok" in pr else None
+        ),
+    )
 
 
 def load_config(path: str | Path) -> GatewayConfig:
@@ -289,19 +329,26 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
     base_url = str(p.get("base_url") or "").rstrip("/")
     if not (base_url.startswith("https://") or base_url.startswith("http://127.0.0.1:")):
         raise ConfigError("provider.base_url must be https:// (or http://127.0.0.1:<port> for a local fake).")
-    pr = p.get("pricing") or {}
-    if not isinstance(pr, dict):
-        raise ConfigError("provider.pricing must be an object.")
-    pricing = Pricing(
-        input_per_mtok=_num(pr, "input_per_mtok", -1, lo=0, hi=1000),
-        output_per_mtok=_num(pr, "output_per_mtok", -1, lo=0, hi=1000),
-        cached_input_per_mtok=(
-            _num(pr, "cached_input_per_mtok", 0, lo=0, hi=1000) if "cached_input_per_mtok" in pr else None
-        ),
-    )
+    pricing = _pricing(p.get("pricing"), "provider.pricing")
     level = str(p.get("thinking_level") or "low")
     if level not in THINKING_RESERVE_TOKENS:
         raise ConfigError(f"provider.thinking_level must be one of {sorted(THINKING_RESERVE_TOKENS)}.")
+    raw_models = p.get("models") or []
+    if not isinstance(raw_models, list) or len(raw_models) > 8:
+        raise ConfigError("provider.models must be a list of at most 8 objects.")
+    routes: list[ModelRoute] = []
+    for i, m in enumerate(raw_models):
+        where = f"provider.models[{i}]"
+        if not isinstance(m, dict) or set(m) - {"model", "pricing", "thinking_level", "max_tokens"}:
+            raise ConfigError(f"{where} must be an object with model, pricing, thinking_level and max_tokens.")
+        name = str(m.get("model") or "")
+        if not _MODEL_RE.match(name) or name == model or any(r.model == name for r in routes):
+            raise ConfigError(f"{where}.model must be a single model id, not provider.model or a repeat.")
+        m_level = str(m.get("thinking_level") or "")
+        if m_level not in THINKING_RESERVE_TOKENS:
+            raise ConfigError(f"{where}.thinking_level must be one of {sorted(THINKING_RESERVE_TOKENS)}.")
+        routes.append(ModelRoute(name, _pricing(m.get("pricing"), f"{where}.pricing"), m_level,
+                                 int(_num(m, "max_tokens", 1024, lo=16, hi=8192))))
     api = str(p.get("api") or "openai")
     if api not in ("openai", "gemini"):
         raise ConfigError("provider.api must be 'openai' or 'gemini'.")
@@ -333,6 +380,7 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
         max_prompt_chars=int(_num(p, "max_prompt_chars", 200_000, lo=1000, hi=2_000_000)),
         timeout_s=_num(p, "timeout_s", 60.0, lo=1, hi=600),
         extra_body=dict(extra),
+        models=tuple(routes),
     )
 
     c = raw.get("caps") or {}
