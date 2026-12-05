@@ -22,6 +22,8 @@ from srd2024.gateway.dm_tools import MASTER_TOOLS
 OPENDM_MASTER_TOOLS = frozenset({
     "move", "door", "door_ajar", "peek", "use", "item", "hide", "influence", "demand_surrender",
     "check", "look", "loot", "rest", "feature", "attack", "cast", "choose", "reveal", "story_fact",
+    # opendm master.py FIGHT_TOOLS (#420/#421, 3c0ea3c), declared with TOOLS while OPENDM_MASTER_FIGHT is on
+    "combat_move", "dash", "disengage", "dodge", "end_turn", "help", "ready",
 })
 
 USAGE = {"promptTokenCount": 200, "candidatesTokenCount": 7, "cachedContentTokenCount": 150, "totalTokenCount": 207}
@@ -104,6 +106,16 @@ class DmToolsTests(_BrokerHarness):
         broker, store, r = self.broker(_Up())
         decls = [{"name": n, "parameters": {"type": "object"}} for n in sorted(MASTER_TOOLS)]
         self.assertEqual(broker.generate(r["run_bearer"], _body(tools=[{"functionDeclarations": decls}]))[0], 200)
+
+    def test_5731_a_master_fight_turn_s_declarations_and_call_are_accepted(self) -> None:
+        """opendm 0da6ef5 live replay: every Master call declares the 19 tools plus the 7 fight tools;
+        the broker refused each one (400) and every turn fell back to the old path."""
+        up = _Up(reply=_reply([{"functionCall": {"name": "end_turn", "args": {}}, "thoughtSignature": "sig-e"}]))
+        broker, store, r = self.broker(up)
+        decls = [{"name": n, "parameters": {"type": "object"}} for n in sorted(OPENDM_MASTER_TOOLS)]
+        st, out = broker.generate(r["run_bearer"], _body(tools=[{"functionDeclarations": decls}]))
+        self.assertEqual(st, 200, out)
+        self.assertEqual(out["candidates"][0]["content"]["parts"][0]["functionCall"]["name"], "end_turn")
 
     def test_a_request_carrying_feature_is_accepted_and_an_unknown_name_is_refused(self) -> None:
         up = _Up(reply=_reply([{"functionCall": {"name": "feature", "args": {"name": "rage"}},
