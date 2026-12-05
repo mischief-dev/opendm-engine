@@ -27,10 +27,15 @@ from .httputil import BadRequest
 #: object and are forwarded as sent; there is no per-tool argument schema.
 #: An exact set, never a pattern or prefix. ``feature`` is the nineteenth name
 #: (present on opendm main, whose latest edit of that file is fa22f06).
+#: opendm CoS 5731: plus ``FIGHT_TOOLS`` (opendm #420/#421, on by default since 3c0ea3c), which
+#: every Master call declares while OPENDM_MASTER_FIGHT is on; without them every call was a 400.
+MASTER_FIGHT_TOOLS: frozenset[str] = frozenset({
+    "combat_move", "dash", "disengage", "dodge", "end_turn", "help", "ready",
+})
 MASTER_TOOLS: frozenset[str] = frozenset({
     "move", "door", "door_ajar", "peek", "use", "item", "hide", "influence", "demand_surrender",
     "check", "look", "loot", "rest", "feature", "attack", "cast", "choose", "reveal", "story_fact",
-})
+}) | MASTER_FIGHT_TOOLS
 MAX_CONTENTS = 400
 MAX_DECL_CHARS = 64 * 1024
 _SIG_MAX = 64 * 1024
