@@ -6,6 +6,9 @@ ap = argparse.ArgumentParser()
 for a in ("--save", "--outbox", "--session-id", "--limit"):
     ap.add_argument(a, required=True)
 ap.add_argument("--die", action="store_true")
+ap.add_argument("--linger", choices=("no", "stdin", "term"), default="no")  # CoS 5673: after its end:
+# "stdin" stays until its stdin closes (the real child before the fix: a play thread kept it up);
+# "term" ignores the closed stdin too and stays until SIGTERM
 args = ap.parse_args()
 if args.die:  # CoS 5298: what a missing save looked like: a traceback on stderr, exit before reading stdin
     print("Traceback (most recent call last):", file=sys.stderr)
@@ -62,5 +65,10 @@ for line in sys.stdin:
     elif req["op"] == "end":
         ev("end", reason="ended_by_player")
         say({"done": True})
+        if args.linger == "term":
+            while True:
+                time.sleep(3600)  # SIGTERM's on_term ends it
+        if args.linger == "stdin":
+            continue  # keep reading: exit when stdin closes
         break
     say({"done": True})
