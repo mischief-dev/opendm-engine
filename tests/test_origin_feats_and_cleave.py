@@ -140,6 +140,42 @@ class LightOffhand(_Base):
         self.assertEqual(self._offhand(st, light[1])["status"], "ok")
 
 
+    # opendm CoS 5759 (Patrick: "attack g1 with sword and follow with dagger" was Blocked, out of
+    # attacks): the follow-up with the other Light weapon is the Light extra attack, flag or no flag.
+    def _plain(self, st, weapon):
+        return step(st, {"type": "attack", "actor_id": "pc", "target_id": "g1", "weapon": weapon},
+                    self.rules, roll_overrides=[15, 3, 3])
+
+    def test_a_plain_second_attack_with_the_other_light_weapon_is_the_light_extra_attack(self) -> None:
+        st = self.fight("kaelen")
+        ws = {w["slug"].split(":")[-1]: w for w in st["combatants"]["pc"]["weapons"]}
+        self.assertIn("light", ws["shortsword"]["properties"])
+        self.assertIn("light", ws["dagger"]["properties"])
+        st = self.attack(st, "shortsword", [15, 3])["state"]
+        res = self._plain(st, "dagger")
+        self.assertEqual(res["status"], "ok", res.get("error"))
+        tr = res["state"]["combatants"]["pc"]["turn_resources"]
+        nick = ws["dagger"].get("mastery") == "nick" and ws["dagger"].get("mastery_active")
+        if nick:  # Nick: part of the Attack action, the Bonus Action kept
+            self.assertTrue(tr["nick_used"] and tr["bonus_action"])
+        else:
+            self.assertFalse(tr["bonus_action"])
+        self.assertEqual(self._plain(res["state"], "shortsword")["status"], "invalid_intent")  # only one
+
+    def test_the_same_light_weapon_twice_is_refused(self) -> None:
+        st = self.attack(self.fight("kaelen"), "shortsword", [15, 3])["state"]
+        self.assertEqual(self._plain(st, "shortsword")["status"], "invalid_intent")
+
+    def test_after_the_bow_the_dagger_is_refused(self) -> None:
+        st = self.fight("kaelen")
+        bow = next(w["slug"] for w in st["combatants"]["pc"]["weapons"] if "light" not in (w.get("properties") or [])
+                   and str(w.get("weapon_range") or "") != "melee")
+        st = self.attack(st, bow, [15, 3])["state"]
+        res = self._plain(st, "dagger")
+        self.assertEqual(res["status"], "invalid_intent")
+        self.assertIn("no Action or Extra Attacks remaining", res.get("error") or "")
+
+
 class WithoutTheOption(_Base):
     """The arena and recorded traces: no origin_feats, the earlier rules (CoS 5356)."""
 
