@@ -78,7 +78,8 @@ CREATE TABLE IF NOT EXISTS calls (
     cost_usd REAL NOT NULL,
     status INTEGER NOT NULL,
     cached_tokens INTEGER NOT NULL DEFAULT 0,
-    call_kind TEXT
+    call_kind TEXT,
+    model TEXT
 );
 CREATE TABLE IF NOT EXISTS feedback (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -111,6 +112,7 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("calls", "cached_tokens", "INTEGER NOT NULL DEFAULT 0"),
     ("runs", "game_id", "TEXT"),
     ("calls", "call_kind", "TEXT"),
+    ("calls", "model", "TEXT"),  # opendm CoS 5614: the model that ran
 )
 
 
@@ -398,14 +400,22 @@ class Store:
                            (tester_id, start))
         return float(row["c"]) if row else 0.0
 
+    def run_calls(self, run_id: str, after: int, limit: int) -> list[dict[str, Any]]:
+        """opendm CoS 5614: one run's ledger rows with id > ``after``, oldest first."""
+        rows = self.q(
+            "SELECT id, ts, model, call_kind, status, prompt_tokens, cached_tokens, completion_tokens, cost_usd "
+            "FROM calls WHERE run_id=? AND id>? ORDER BY id LIMIT ?", (run_id, int(after), int(limit)))
+        return [dict(r) for r in rows]
+
     def record_call(self, run_id: str, tester_id: str, prompt_tokens: int, completion_tokens: int, cost: float,
-                    status: int, cached_tokens: int = 0, call_kind: str | None = None) -> None:
+                    status: int, cached_tokens: int = 0, call_kind: str | None = None,
+                    model: str | None = None) -> None:
         with self.tx():
             self.x(
                 "INSERT INTO calls(run_id, tester_id, ts, prompt_tokens, completion_tokens, cost_usd, status, "
-                "cached_tokens, call_kind) VALUES (?,?,?,?,?,?,?,?,?)",
+                "cached_tokens, call_kind, model) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (run_id, tester_id, self.now(), prompt_tokens, completion_tokens, cost, status, cached_tokens,
-                 call_kind),
+                 call_kind, model),
             )
             self.x(
                 "UPDATE runs SET calls=calls+1, prompt_tokens=prompt_tokens+?, completion_tokens=completion_tokens+?, "
