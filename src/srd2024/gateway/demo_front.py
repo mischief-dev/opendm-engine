@@ -53,6 +53,8 @@ STARTUP_WAIT_S = 30.0
 #: opendm CoS 5673: after a session's ``end``, how long its process gets to exit once its stdin is
 #: closed, and again after SIGTERM, before SIGKILL. Every exit is then waited on (no zombies).
 END_GRACE_S = 10.0
+#: opendm CoS 5691: the reasons the Worker may give when it ends a session (lifecycle limit kinds).
+WORKER_END_REASONS = ("idle", "ceiling", "deadline", "limit")
 #: A session process's stderr in the log: at most this many lines, each cut to MAX_STDERR_CHARS.
 MAX_STDERR_LINES = 200
 MAX_STDERR_CHARS = 500
@@ -205,7 +207,9 @@ class DemoFront:
         if what == "turns" and method == "POST":
             return self._ask(s, {"op": "turn", "input": req.get("input")})
         if what == "end" and method == "POST":
-            return self._ask(s, {"op": "end"})
+            # opendm CoS 5691: the Worker says why when it ends a session itself (its sweep)
+            why = req.get("reason") if isinstance(req, dict) else None
+            return self._ask(s, {"op": "end", **({"reason": why} if why in WORKER_END_REASONS else {})})
         if what == "state" and method == "GET":
             return self._state(s)
         return _err("not_found", "no such route")

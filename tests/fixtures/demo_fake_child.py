@@ -63,7 +63,7 @@ for line in sys.stdin:
     elif req["op"] == "state":
         say({"state": {"status": "active", "game_id": os.environ.get("OPENDM_BROKER_GAME_ID")}})
     elif req["op"] == "end":
-        ev("end", reason="ended_by_player")
+        ev("end", reason="ended_by_player", **({"why": req["reason"]} if "reason" in req else {}))
         say({"done": True})
         if args.linger == "term":
             while True:

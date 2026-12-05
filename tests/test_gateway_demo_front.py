@@ -200,6 +200,21 @@ class DemoFrontTests(unittest.TestCase):
             time.sleep(0.05)
         return False
 
+    def test_5691_the_worker_s_end_reason_reaches_the_child_and_only_a_known_one(self) -> None:
+        for d in ("idle", "ceiling", "bogus", "None"):
+            (self.tmp / d).mkdir()
+        for given, passed in (("idle", "idle"), ("ceiling", "ceiling"), ("bogus", None), (None, None)):
+            with self.subTest(given=given):
+                r = _Rig(self.tmp / str(given), cap=10)
+                try:
+                    sid = _events(r.call("POST", "/v1/sessions", NEW))[0]["data"]["session_id"]
+                    body = {"reason": given} if given else None
+                    (end,) = _events(r.call("POST", f"/v1/sessions/{sid}/end", body))
+                    self.assertEqual(end["data"].get("why"), passed)
+                finally:
+                    r.close()
+                time.sleep(0.2)
+
     @unittest.skipUnless(Path("/proc/self").exists(), "needs /proc")
     def test_5673_after_end_the_child_is_gone_and_reaped(self) -> None:
         """opendm CoS 5673: after its end the child exits and is waited on: no zombie. Three children:

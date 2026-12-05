@@ -42,6 +42,7 @@ MAX_MESSAGES = 200
 CHARS_PER_TOKEN_FLOOR = 2.0  # conservative prompt-token estimate for the reservation
 
 
+RUN_END_DETAILS = ("ended_by_player", "ending", "limit", "deadline", "idle", "ceiling")
 RUN_CALLS_PAGE = 200  # opendm CoS 5614: /broker/runs/<id>/calls returns at most this many
 
 def urllib_transport(url: str, headers: dict[str, str], body: bytes, timeout: float) -> tuple[int, bytes]:
@@ -300,6 +301,8 @@ class Broker:
         return resp
 
     # ---- POST /broker/runs/<id>/end
+    # opendm CoS 5691: a demo session's own end reasons, kept as end_reason in place of finished/aborted
+    # (a player's /quit read "aborted"). Anything else keeps the old words.
 
     def end_run(self, child_key: str | None, run_id: str, body: Any) -> tuple[int, dict[str, Any]]:
         tester_id = self.tester_for_child_key(child_key) if child_key else None
@@ -312,10 +315,12 @@ class Broker:
             return 404, {"error": "Unknown run."}
         outcome = body.get("outcome") if isinstance(body, dict) else None
         detail = body.get("reason") if isinstance(body, dict) else None
-        if outcome == "finished":
-            reason = "finished"
-        elif outcome == "aborted" and detail == "error":
+        if outcome == "aborted" and detail == "error":
             reason = "error"
+        elif outcome in ("finished", "aborted") and detail in RUN_END_DETAILS:
+            reason = detail  # opendm CoS 5691: the ledger says how the session really ended
+        elif outcome == "finished":
+            reason = "finished"
         elif outcome == "aborted":
             reason = "aborted"
         else:

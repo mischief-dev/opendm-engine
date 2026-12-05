@@ -332,6 +332,29 @@ class TestDmZeroTokensAndNoFeedback(_BrokerHarness):
             self.assertIsNone(store.pending_feedback_run(two_host))
         self.assertFalse(trace_called)
 
+    def test_5691_a_dm_run_s_end_reason_is_how_the_session_ended(self) -> None:
+        """opendm CoS 5691: a player's /quit read "aborted" in runs.end_reason; now the session's own reason."""
+        broker, store, _, child_keys, _ = self.make_broker()
+        host = store.create_tester("reasons", start_tokens=0, token_ttl_days=7)
+        key = "ck_" + secrets.token_urlsafe(24)
+        child_keys[key] = host
+        cases = [({"outcome": "aborted", "reason": "ended_by_player"}, "ended_by_player"),
+                 ({"outcome": "finished", "reason": "ending"}, "ending"),
+                 ({"outcome": "finished", "reason": "limit"}, "limit"),
+                 ({"outcome": "aborted", "reason": "idle"}, "idle"),
+                 ({"outcome": "aborted", "reason": "ceiling"}, "ceiling"),
+                 ({"outcome": "aborted", "reason": "deadline"}, "deadline"),
+                 ({"outcome": "aborted", "reason": "error"}, "error"),
+                 ({"outcome": "aborted", "reason": "made-up"}, "aborted"),
+                 ({"outcome": "finished"}, "finished"),
+                 ({"outcome": "nonsense", "reason": "idle"}, "abandoned")]
+        for i, (body, want) in enumerate(cases):
+            with self.subTest(body=body):
+                st, r = broker.issue_run(key, {"kind": "dm", "game_id": f"g_{i}"})
+                self.assertEqual(st, 200)
+                self.assertEqual(broker.end_run(key, r["run_id"], body)[0], 200)
+                self.assertEqual(store.run(r["run_id"])["end_reason"], want)
+
     def test_arena_feedback_lock_does_not_block_dm_runs(self) -> None:
         broker, store, _, child_keys, _ = self.make_broker(
             trace_reader=lambda tid, rid: {"actions": [{"seq": 1}]},
