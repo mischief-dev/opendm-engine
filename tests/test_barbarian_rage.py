@@ -113,6 +113,41 @@ class TestBarbarianRage(unittest.TestCase):
         self.assertFalse(any(e.get("kind") == "rage" for e in res["state"]["combatants"]["b1"]["active_effects"]))
         self.assertIn("rage_ended", [e["type"] for e in res["events"]])
 
+    def _no_attack_turn(self, st: dict[str, Any]) -> dict[str, Any]:
+        st = step(st, {"type": "end_turn", "actor_id": "b1"}, self.rules)["state"]  # the turn he raged: kept
+        return step(st, {"type": "end_turn", "actor_id": "g1"}, self.rules)["state"]
+
+    def test_a_bonus_action_extends_the_rage(self) -> None:
+        """CoS 5489 (1): SRD 5.2 extends Rage by a Bonus Action too, not only an attack roll."""
+        st = self._no_attack_turn(self._rage(self._fight())["state"])
+        legal = compute_legal_actions(st, self.rules)
+        self.assertIn("rage", legal["class_features"])  # while raging: "rage" extends it
+        res = step(st, {"type": "class_feature", "actor_id": "b1", "feature": "rage"}, self.rules)
+        self.assertEqual(res["status"], "ok", res.get("error"))
+        self.assertIn("rage_extended", [e["type"] for e in res["events"]])
+        b1 = res["state"]["combatants"]["b1"]
+        self.assertFalse(b1["turn_resources"]["bonus_action"])
+        self.assertEqual(b1["class_resources"]["rage"]["remaining"], 1)  # extending spends no use
+        st = step(res["state"], {"type": "end_turn", "actor_id": "b1"}, self.rules)["state"]
+        self.assertTrue(any(e.get("kind") == "rage" for e in st["combatants"]["b1"]["active_effects"]))
+        again = step(res["state"], {"type": "class_feature", "actor_id": "b1", "feature": "rage"}, self.rules)
+        self.assertNotEqual(again["status"], "ok")  # one Bonus Action a turn
+
+    def test_forcing_an_enemy_to_save_extends_the_rage(self) -> None:
+        """CoS 5489 (1): an enemy's save on his turn, from what he did, extends it like an attack roll."""
+        st = self._no_attack_turn(self._rage(self._fight())["state"])
+        _roll_save(st, "g1", "str", 13, self.rules, DeterministicRNG(3), _StepTracker(st), reason="topple_mastery")
+        res = step(st, {"type": "end_turn", "actor_id": "b1"}, self.rules)
+        self.assertTrue(any(e.get("kind") == "rage" for e in res["state"]["combatants"]["b1"]["active_effects"]))
+        self.assertNotIn("rage_ended", [e["type"] for e in res["events"]])
+
+    def test_saves_he_didnt_force_never_extend_it(self) -> None:
+        for reason, who in (("Death Burst", "g1"), ("end_turn_save_frightened", "g1"), ("save", "b1")):
+            st = self._no_attack_turn(self._rage(self._fight())["state"])
+            _roll_save(st, who, "con", 13, self.rules, DeterministicRNG(3), _StepTracker(st), reason=reason)
+            res = step(st, {"type": "end_turn", "actor_id": "b1"}, self.rules)
+            self.assertIn("rage_ended", [e["type"] for e in res["events"]], reason)
+
     def test_no_spells_while_raging(self) -> None:
         st = self._rage(self._fight())["state"]
         res = step(st, {"type": "cast_spell", "actor_id": "b1", "spell": "fire-bolt", "target_ids": ["g1"]}, self.rules)

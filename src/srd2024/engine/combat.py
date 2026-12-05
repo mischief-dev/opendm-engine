@@ -1482,6 +1482,7 @@ def _roll_save(
     against: Any = (),
 ) -> dict[str, Any]:
     target = state["combatants"][target_id]
+    _extend_rage_on_forced_save(state, target_id, str(reason))
     ab = strip_prefix(ability)
     auto_fails = _auto_fail_saves(target, rules)
 
@@ -1606,6 +1607,28 @@ def _rage_effect(combatant: dict[str, Any]) -> dict[str, Any] | None:
         if eff.get("kind") == "rage":
             return eff
     return None
+
+
+#: Saves no one on the active side forced (CoS 5489): they never extend that side's Rage.
+_UNFORCED_SAVES = ("Death Burst", "Undead Fortitude")
+
+
+def _extend_rage_on_forced_save(state: dict[str, Any], target_id: str, reason: str) -> None:
+    """SRD 5.2 Rage is extended when the Barbarian forces an enemy to make a saving throw (CoS 5489):
+    a save an enemy of the active combatant makes on that combatant's turn, from what it did (its
+    spell, its weapon's mastery, the Concentration save its damage forced). Saves the creature
+    makes for itself (an end-of-turn save, Death Burst, Undead Fortitude) don't count."""
+    order = state.get("turn_order") or []
+    if not order or state.get("status") == "ended" or reason in _UNFORCED_SAVES or str(reason).startswith("end_turn_save"):
+        return
+    active_id = order[int(state.get("active_index", 0)) % len(order)]
+    if active_id == target_id:
+        return
+    active = state["combatants"].get(active_id) or {}
+    target = state["combatants"].get(target_id) or {}
+    rage = _rage_effect(active)
+    if rage is not None and active.get("side") != target.get("side"):
+        rage["kept"] = True
 
 
 def _end_rage(combatant_id: str, combatant: dict[str, Any], tracker: "_StepTracker", reason: str) -> None:
@@ -3260,8 +3283,8 @@ def compute_legal_actions(state: dict[str, Any], rules: RulesStore) -> dict[str,
             if (
                 "barbarian-rage" in actor_feats
                 and res.get("bonus_action")
-                and _rage_effect(actor) is None
-                and int((cr.get("rage") or {}).get("remaining", 0)) >= 1
+                # a new Rage needs a use; one already going is extended by the Bonus Action (CoS 5489)
+                and (_rage_effect(actor) is not None or int((cr.get("rage") or {}).get("remaining", 0)) >= 1)
             ):
                 class_features.append("rage")
                 if "class_feature" not in bonus_actions:
@@ -6169,7 +6192,24 @@ def step(
             if "barbarian-rage" not in actor_feats:
                 return _invalid(copy.deepcopy(state), f"{actor_id} does not have the Rage feature.", rules)
             if _rage_effect(actor) is not None:
-                return _invalid(copy.deepcopy(state), f"{actor_id} is already raging.", rules)
+                # SRD 5.2: a Bonus Action on his turn extends a Rage already going (CoS 5489).
+                if not res.get("bonus_action"):
+                    return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining to extend the Rage.", rules)
+                s["pending_reroll"] = None
+                res["bonus_action"] = False
+                _rage_effect(actor)["kept"] = True
+                tracker.emit("rage_extended", actor_id=actor_id, reason="bonus_action")
+                tracker.hook(f"{actor['name']} keeps the Rage burning.")
+                s["rng"] = rng.to_dict()
+                return {
+                    "status": "ok",
+                    "error": None,
+                    "events": tracker.events,
+                    "state_diff": tracker.build_diff(s),
+                    "state": s,
+                    "legal_actions": compute_legal_actions(s, rules),
+                    "narrative_hooks": tracker.hooks,
+                }
             if not res.get("bonus_action"):
                 return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining for Rage.", rules)
             r_res = cr.get("rage")
