@@ -33,11 +33,56 @@ The `gateway.json` keys demo mode needs (the config refuses to load without them
 |---|---|
 | `secret_file` | The Worker's signing secret (`DEMO_SIGNING_KEY` on the Worker side), at least 32 bytes. Owned by `srdgw`, mode 600, under `/srv/srd-playtest/data`. It's never in argv or the config. A secret key put in the config is refused. |
 | `run_state`, `deadline_epoch`, `session_cap` | `demo_limits.RunState`: the run's deadline (unix seconds) and its session cap. After the deadline, every demo request gets 503, also after a restart. |
-| `child_argv` | The session process, with an absolute interpreter path (the launcher's environment is minimal), e.g. `["/opt/srd-playtest/venv/bin/python", "-m", "opendm.demo.child"]`. |
+| `child_argv` | The session process: `["/opt/srd-playtest/venv/bin/python", "-m", "opendm.demo.child"]`. The interpreter path must be absolute, because the launcher's environment is minimal. The runtime comes from the demo bundle (below), and setup checks this argv. |
 | `save_dir`, `outbox` | Absolute paths under `/srv/srd-playtest/data`. `outbox` is what `pool_collect.sh --outbox` reads, by default `/srv/srd-playtest/data/outbox`. |
 | `module`, `character`, `tester_handle` | Optional. Defaults: `lamplighters-vault`, `kaelen`, `demo`. |
 
 The kill switch (`srdgw kill on`, or the kill file) stops the demo session at once and makes every route 503, as it does for playtest children.
+
+### The session process's runtime (CoS 5227)
+
+The demo session process runs opendm, which needs Python 3.11. The Sprite's own `python3` is 3.14, and setup runs with egress closed, so the runtime arrives as a pinned bundle. The operator builds it off the Sprite, and setup installs it offline. The pins:
+
+| What | Pin |
+|---|---|
+| Interpreter | CPython 3.11.18, the build the opendm CI runner uses: [actions/python-versions](https://github.com/actions/python-versions) release `3.11.18-40260280589`, asset `python-3.11.18-linux-26.04-x64.tar.gz`, sha256 `0a446ea4a20256d83f10c38f05707e6028a8ecd462abcf2e89ee48fc0c3e32e7` (the release's digest). These are constants in `demo_runtime.py`. |
+| opendm | `7c9a602ce8139a09a6811c8d0abe22d9d8653253`. Update this line whenever a bundle is built from a newer commit. |
+| Engine, for the child | `eb20396b6a1af9799bdebaba27ecf7f24aab6d2a`, read from that opendm commit's `engine.lock`. It's separate from the gateway's own app commit. |
+
+**1. Build the bundle on the operator machine.** You need clones of both repos, plus git and curl.
+
+    deploy/sprite/build_demo_bundle.sh <opendm-clone> <engine-clone> <opendm-commit> <empty-out-dir>
+
+The script writes four files to the output directory:
+- `PIN`, a JSON file with both commits, the interpreter pin and every file's sha256;
+- `opendm.tar`, a `git archive` of `opendm/`, `modules/`, `LICENSE`, `NOTICE`, `pyproject.toml` and `engine.lock` only;
+- `engine.tar`, a `git archive` of the engine commit;
+- the interpreter tarball, downloaded and checked against its sha256.
+
+**2. Fill the pool with the bundle.**
+
+    pool_fill.sh ... <app.tar> <gateway.json> <commit-sha> <bundle-dir> <opendm-commit>
+
+pool_fill.sh pushes the bundle with the rest and passes it to `setup.sh`. With a `demo` block in `gateway.json`, setup.sh and pool_fill.sh refuse to run without a bundle. They also refuse a bundle when there's no `demo` block.
+
+**What setup installs** (`demo_runtime.py install`, then `chown -R root:root` and `chmod -R u=rwX,go=rX`)
+- **The interpreter, at `/opt/hostedtoolcache/Python/3.11.18/x64`.**
+  - That exact prefix is the binary's RUNPATH. libpython loads from there with no `LD_LIBRARY_PATH`, which matters because the session process gets a minimal environment.
+  - Setup refuses unless the interpreter reports 3.11.18.
+- **`/opt/srd-playtest/venv`, a venv built from that interpreter.**
+  - The engine is pip-installed from `engine.tar` with `--no-index --no-deps`. The image has no git (CoS 5249), so setup then writes the PEP 610 `direct_url.json` that pip writes for a git install of `https://github.com/mischief-dev/opendm-engine@<engine commit>`, and updates its `RECORD` line.
+  - opendm's `engine/pin.py` checks that commit at the start of every session.
+- **`/opt/srd-playtest/opendm`, the opendm source tree.**
+  - The venv finds it through `opendm-src.pth`.
+  - It's a source tree, not a wheel, because opendm finds `modules/` and its prompts relative to the tree.
+- **`/opt/srd-playtest/OPENDM_COMMIT`**, which holds the opendm commit.
+
+**The check after setup** (`demo_runtime.py check-child`): setup runs `demo.child_argv`'s own interpreter as `srdgw`, in an environment as bare as the session process gets. It refuses unless all of these hold:
+- the interpreter runs;
+- `-m <module>` is found;
+- `opendm.engine.pin.verify()` passes, which means the engine commit and the rules sha256 are the pinned ones.
+
+The launcher doesn't re-check the venv at each start, because it's outside the app manifest. Root ownership and read-only modes protect it (CoS 5237).
 
 ## What the launcher guarantees
 
