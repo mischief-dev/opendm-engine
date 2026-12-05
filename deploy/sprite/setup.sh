@@ -4,10 +4,14 @@
 # (deploy/sprite/network-policy.json) from outside FIRST, and record the policy's API read-back in the run log:
 # setup proves egress closed before installing anything, and the final self-test needs it.
 #
-#   sudo bash setup.sh <app.tar> <gateway.json> <commit-sha>
+#   sudo bash setup.sh <app.tar> <gateway.json> <commit-sha> [<demo-bundle-dir> <opendm-commit>]
 #
 #   app.tar      `git archive --format=tar <commit-sha>` of the reviewed commit (pushed with `sprite file push`)
 #   gateway.json the reviewed gateway config (provider.auth "none"; see docs/gateway.sprite.example.json)
+#   demo-bundle-dir, opendm-commit  (CoS 5227) required when gateway.json has a `demo` block: the demo child's
+#                runtime from build_demo_bundle.sh, and the opendm commit it must hold. demo_runtime.py installs
+#                the pinned CPython 3.11 (/opt/hostedtoolcache/Python/3.11.18/x64), /opt/srd-playtest/venv and
+#                /opt/srd-playtest/opendm offline, root-owned and read-only, then checks demo.child_argv as srdgw.
 #
 # It installs, root-owned and read-only:
 #   /opt/srd-playtest/app                  the code (root:root, no group/other write)
@@ -34,8 +38,9 @@ WRAPPER=/usr/local/bin/srdgw
 die() { echo "setup: REFUSED: $*" >&2; exit 1; }
 run() { if [ "$DRY_RUN" = 1 ]; then printf 'RUN %s\n' "$*"; else "$@"; fi; }
 
-[ "$#" -eq 3 ] || { echo "usage: $0 <app.tar> <gateway.json> <commit-sha>" >&2; exit 2; }
-TAR="$1"; CFG="$2"; SHA="$3"
+[ "$#" -eq 3 ] || [ "$#" -eq 5 ] || {
+  echo "usage: $0 <app.tar> <gateway.json> <commit-sha> [<demo-bundle-dir> <opendm-commit>]" >&2; exit 2; }
+TAR="$1"; CFG="$2"; SHA="$3"; BUNDLE="${4:-}"; ODM_SHA="${5:-}"
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || die "commit sha must be the full 40-hex reviewed commit"
 [ -f "$TAR" ] || die "no app tarball at $TAR"
 [ -f "$CFG" ] || die "no config at $CFG"
@@ -60,6 +65,17 @@ ok = (p.get("auth") == "none" and not p.get("api_key_env") and not p.get("api_ke
       and p.get("api") == "gemini")
 sys.exit(0 if ok else 1)
 PY
+
+# 2a. Demo mode (CoS 5227): its session process needs the bundled runtime, and the bundle must match its pins.
+DEMO="$(python3 -c 'import json,sys; print(1 if json.load(open(sys.argv[1])).get("demo") else 0)' "$CFG")"
+if [ "$DEMO" = 1 ] && [ -z "$BUNDLE" ]; then
+  die "gateway.json has a demo block: pass the demo bundle and its opendm commit (build_demo_bundle.sh)"
+fi
+if [ -n "$BUNDLE" ]; then
+  [ "$DEMO" = 1 ] || die "a demo bundle was given but gateway.json has no demo block"
+  [ -d "$BUNDLE" ] || die "no demo bundle at $BUNDLE"
+  python3 "$HERE/demo_runtime.py" verify "$BUNDLE" "$ODM_SHA" || die "the demo bundle doesn't match its pins"
+fi
 
 # 2b. Egress must already be closed (policy applied from outside) BEFORE setup installs anything: the self-test at
 #     the end checks it, and setup needs no network (everything was pushed with `sprite file push`). (#203 MF4)
@@ -97,9 +113,25 @@ run python3 "$HERE/srd_playtest_launch.py" --write-manifest "$APP" "$ROOT/app.ma
 run chmod 0444 "$ROOT/app.manifest.sha256"
 run sh -c "printf '%s\n' '$SHA' > '$ROOT/COMMIT' && chmod 0444 '$ROOT/COMMIT'"
 
+# 4b. The demo child's runtime (CoS 5227): offline from the verified bundle, then root-owned and read-only.
+if [ -n "$BUNDLE" ]; then
+  run python3 "$HERE/demo_runtime.py" install "$BUNDLE" "$ODM_SHA"
+  for d in /opt/hostedtoolcache/Python/3.11.18/x64 "$ROOT/venv" "$ROOT/opendm"; do
+    run chown -R root:root "$d"
+    run chmod -R u=rwX,go=rX "$d"
+  done
+  run chmod 0444 "$ROOT/OPENDM_COMMIT"
+fi
+
 # 5. Config and data.
 run install -o root -g srdgw -m 0640 "$CFG" "$ROOT/gateway.json"
 run install -d -o srdgw -g srdgw -m 0700 /srv/srd-playtest "$DATA"
+
+# 5b. demo.child_argv works as srdgw, in an environment as bare as the child's: its interpreter runs, its
+#     module is found, and opendm's engine pin (engine commit, rules sha) verifies.
+if [ -n "$BUNDLE" ]; then
+  run python3 "$HERE/demo_runtime.py" check-child "$ROOT/gateway.json" --as srdgw
+fi
 
 # 6. Launcher (hash-pinned above) and the operator wrapper.
 run install -o root -g root -m 0755 "$HERE/srd_playtest_launch.py" "$LAUNCHER"
@@ -107,5 +139,5 @@ run sh -c "printf '%s\n' '#!/bin/sh' '# Operator CLI for the playtest gateway (#
 
 # 7. Self-test. setup installs only; the `srd-gateway` service is created and started as its own step (#207 F4).
 run sudo -n "$LAUNCHER" --self-test
-echo "setup: installed (commit $SHA). No service was created: that's its own step (docs/hosting.md 4.8), after" \
+echo "setup: installed (commit $SHA${BUNDLE:+, demo runtime opendm $ODM_SHA}). No service was created: that's its own step (docs/hosting.md 4.8), after" \
   "--self-test passes and only once the deploy is ready to serve. The URL stays url-auth sprite." >&2
