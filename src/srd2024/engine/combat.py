@@ -117,6 +117,21 @@ def _has_non_incapacitated_ally_within_5ft(
     return False
 
 
+#: opendm CoS 5743: the actions ``skill_action`` charges for, by their SRD 5.2 names
+#: ("check": any other ability check that takes her Action in a fight).
+SKILL_ACTIONS: dict[str, str | None] = {"hide": "Hide", "search": "Search", "study": "Study",
+                                        "influence": "Influence", "utilize": "Utilize", "check": None}
+
+
+def _has_cunning_action(combatant: dict[str, Any]) -> bool:
+    """SRD 5.2 Rogue level 2, Cunning Action: Dash, Disengage or Hide as a Bonus Action."""
+    feats = {strip_prefix(str(f)) for f in (combatant.get("features") or [])}
+    if "rogue-cunning-action" in feats:
+        return True
+    return (combatant.get("kind") == "pc" and strip_prefix(str(combatant.get("source_id") or "")) == "rogue"
+            and int(combatant.get("level", 1) or 1) >= 2)
+
+
 def _consume_non_magic_action(res: dict[str, Any]) -> bool:
     """Consume regular Action first, otherwise Action Surge's `surge_action`."""
     if res.get("action"):
@@ -5829,6 +5844,59 @@ def step(
             tracker.emit("action_help", actor_id=actor_id, ally_id=ally_id, target_id=target_id)
             tracker.hook(f"{actor['name']} takes the Help action.")
 
+        s["rng"] = rng.to_dict()
+        return {
+            "status": "ok",
+            "error": None,
+            "events": tracker.events,
+            "state_diff": tracker.build_diff(s),
+            "state": s,
+            "legal_actions": compute_legal_actions(s, rules),
+            "narrative_hooks": tracker.hooks,
+        }
+
+    # ------------------------------------------------------------------
+    # 5b. `skill_action` (opendm CoS 5743): an action resolved by an ability check outside the
+    # engine (Hide, Search, Study, Influence, Utilize, or another check). The engine only rules
+    # what it costs: the Action, or a Bonus Action for Hide when the actor has Cunning Action
+    # (SRD 5.2 Rogue level 2). The check itself is the caller's.
+    # ------------------------------------------------------------------
+    if intent_type == "skill_action":
+        s["pending_reroll"] = None
+        action = str(intent.get("action") or "check").strip().lower()
+        if action not in SKILL_ACTIONS:
+            return _invalid(copy.deepcopy(state), f"Unknown skill action '{action}'.", rules)
+        as_ = intent.get("as")
+        if as_ not in (None, "action", "bonus_action"):
+            return _invalid(copy.deepcopy(state), "as must be 'action' or 'bonus_action'.", rules)
+        if actor_id != active_id:
+            return _invalid(copy.deepcopy(state), f"It is {active_id}'s turn, not {actor_id}'s.", rules)
+        if not actor.get("alive"):
+            return _invalid(copy.deepcopy(state), f"{actor_id} is not alive.", rules)
+        if _has_modifier_flag(actor, "cannot_act", rules):
+            return _invalid(copy.deepcopy(state), f"{actor_id} is Incapacitated and cannot take actions.", rules)
+        res = actor["turn_resources"]
+        cunning = action == "hide" and _has_cunning_action(actor)
+        if as_ == "bonus_action" and not cunning:
+            return _invalid(copy.deepcopy(state),
+                            f"{actor_id} can't take the {action.title()} action as a Bonus Action.", rules)
+        # Hide with Cunning Action takes the Bonus Action while it's free (her Action stays for an
+        # attack), unless she asks to use the Action.
+        use_bonus = cunning and bool(res.get("bonus_action")) and as_ != "action"
+        if use_bonus:
+            res["bonus_action"] = False
+            spent = "bonus_action"
+        elif as_ != "bonus_action" and _consume_non_magic_action(res):
+            spent = "action"
+        else:
+            what = "Bonus Action" if as_ == "bonus_action" else "Action"
+            return _invalid(copy.deepcopy(state), f"{actor_id} has no {what} remaining this turn.", rules)
+        tracker.emit("action_skill", actor_id=actor_id, action=action, spent=spent)
+        label = SKILL_ACTIONS[action]
+        if label is None:
+            tracker.hook(f"{actor['name']} uses the Action for an ability check.")
+        else:
+            tracker.hook(f"{actor['name']} takes the {label} action" + (" (Cunning Action)." if spent == "bonus_action" else "."))
         s["rng"] = rng.to_dict()
         return {
             "status": "ok",

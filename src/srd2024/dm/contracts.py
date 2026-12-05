@@ -137,6 +137,7 @@ COMBAT_EVENT_TYPES: tuple[str, ...] = (
     "action_disengage",
     "action_dodge",
     "action_help",
+    "action_skill",  # opendm CoS 5743: a check-resolved action (Hide, Search...) paid for
     "attack_roll",
     "class_feature_used",
     "combatant_defeated",
