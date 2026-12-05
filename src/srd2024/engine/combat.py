@@ -4442,6 +4442,15 @@ def step(
         mastery_slug = weapon.get("mastery") if (use_mastery and weapon.get("mastery_active")) else None
         res = actor["turn_resources"]
         omit_pos_mod = False
+        # SRD 5.2 Light (opendm CoS 5759): with the Attack action's attacks spent, an attack with a
+        # different Light weapon after a Light-weapon attack this turn IS the Light extra attack (a
+        # Bonus Action, or part of the Attack action under Nick), whether or not the caller flagged
+        # it. "Attack with the shortsword and follow with the dagger" was refused as out of attacks.
+        if (not offhand and "light" in props and res.get("light_attack_made")
+                and int(res.get("attacks_remaining", 0)) == 0 and not res.get("action")
+                and not res.get("surge_action")
+                and res.get("light_attack_weapon") not in (None, w_slug)):
+            offhand = True
 
         # Economy validation (Action / Extra Attack / Light + Nick mastery).
         if offhand:
@@ -4481,6 +4490,7 @@ def step(
                 return _invalid(copy.deepcopy(state), f"{actor_id} has no Action or Extra Attacks remaining.", rules)
             if "light" in props:
                 res["light_attack_made"] = True
+                res["light_attack_weapon"] = w_slug  # the extra attack must use a different Light weapon
 
         atk_res = _resolve_single_weapon_attack(
             s,
