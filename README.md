@@ -132,7 +132,7 @@ Off-turn reaction spells such as Shield, sent through `srd encounter` or `srd_en
 Both `./bin/srd-arena <subcommand>` and `./bin/srd arena <subcommand>` support identical flags and 1:1 JSON parity:
 
 ```bash
-# Inspect built-in 5e 2024 (SRD 5.2) arena scenarios (goblin-ambush, crypt-of-ghouls, wyrmling-lair)
+# Inspect built-in 5e 2024 (SRD 5.2) arena scenarios (goblin-ambush, crypt-of-ghouls, ruined-keep, wyrmling-lair)
 ./bin/srd-arena scenarios
 ./bin/srd arena scenarios --format json
 
@@ -213,12 +213,12 @@ OPENAI_API_KEY=... ./bin/srd-arena run goblin-ambush \
 
 # Anthropic Messages API
 ANTHROPIC_API_KEY=... ./bin/srd-arena run crypt-of-ghouls \
-  --party-agent anthropic:claude-sonnet-4-5 \
+  --party-agent anthropic:claude-sonnet-5-5 \
   --enemy-agent heuristic-tactical
 
 # Google Gemini generateContent API
 GEMINI_API_KEY=... ./bin/srd-arena run wyrmling-lair \
-  --party-agent gemini:gemini-2.5-flash \
+  --party-agent gemini:gemini-4-neon \
   --enemy-agent heuristic-tactical
 
 # OpenAI (current models: sends max_completion_tokens, no temperature)
@@ -311,6 +311,16 @@ It is local-only: it binds `127.0.0.1` (any other `--host` is refused), every AP
 
 ---
 
+## AI DM Layer & Hosted Playtest Gateway
+
+These sit on top of the rules engine. The engine still owns every roll and rule; nothing here changes combat.
+
+- **AI DM layer (`src/srd2024/dm/`)**: the non-combat layer around `engine/combat.py`: module format, visibility (fog of war), interactive objects, exploration, a story director, and a narrator. The contracts are in [`docs/dm/CONTRACTS.md`](docs/dm/CONTRACTS.md), and the narrator spec is [`docs/AGENT-NARRATOR-SPEC.md`](docs/AGENT-NARRATOR-SPEC.md). In the browser tabletop: `bin/srd-web ... --dm-module <module> --director --narrator offline` (or a live narrator spec; see `bin/srd-web --help`). A live narrator makes paid model calls; `bin/srd-with-gemini-key` runs a command with the Gemini key in its environment only, and `bin/srd-dm-narrator-smoke` is a live (paid) smoke run.
+- **Hosted playtest gateway (`src/srd2024/gateway/`, `bin/srd-gateway`)**: invite-only, one `srd-web` child per tester, bound to `127.0.0.1` unless `--bind` says otherwise. It deploys nothing; TLS and hosting are in front of it ([`docs/hosting.md`](docs/hosting.md)). Example configs are `docs/gateway*.example.json`. `bin/killctl` is its kill switch: with it on, every route answers 503 and every child stops. `gateway/demo_front.py` is the signed front for OpenDM's browser demo, in front of one session of the OpenDM game.
+- **OpenDM** (the AI game master and its adventures) is developed separately and pins this repository, by commit, as its rules engine.
+
+---
+
 ## Stdio MCP Server (`bin/srd-mcp`)
 
 `bin/srd-mcp` implements a pure-stdlib JSON-RPC 2.0 MCP server over newline-delimited JSON on `stdin`/`stdout` (with errors strictly on `stderr`).
@@ -370,7 +380,7 @@ data/raw/2024/en/*.json (25 upstream files, 2,029 entities)
              │ dist/web/rules-coverage.json (static coverage manifest)  │
              └──────────────────────────────────────────────────────────┘
                         │  strictly read-only (zero runtime LLM required for Stage 1+2)
-                        ▼  src/srd2024/engine/ + src/srd2024/arena/ + src/srd2024/runtime/
+                        ▼  src/srd2024/engine/ + arena/ + runtime/ + dm/ + gateway/
    bin/srd (CLI + arena) │ bin/srd-arena │ bin/srd-mcp (5 / --engine 8 / --arena 11 tools) │ bin/srd-engine-mcp │ skills/srd-2024/SKILL.md
 ```
 
@@ -392,18 +402,17 @@ Static web apps (interactive SRD explorers, cross-reference graph visualizers, r
 - `dist/web/graph.json` — compact directed graph (`nodes` map + sorted `[src_id, dst_id, rel, meta]` edge tuples) supporting client-side BFS, reverse lookups, and ego-graphs.
 - `dist/web/types/<type>.json` — 25 lazy-loaded per-type shards containing `card_body_md` and `refs`, enabling full browser-side resolved-bundle parity using the same token estimator (`Math.ceil(text.length / 4)`) and anti-hub rule (`tier === 1 || card_tokens_est <= 400`).
 
-The static explorer under `web/` loads a different set of those files on each route (gzip -9):
+The static explorer under `web/` loads a different set of those files on each route:
 
 | Route | What it fetches beyond the shell | Gzipped |
 |---|---|---:|
-| `#/` Explorer | `dist/manifest.json` and `dist/web/index.json` | 1,224 and 85,101 |
+| `#/` Explorer | `dist/manifest.json` and `dist/web/index.json` | about 1 KB and 85 KB |
 | `#/e/<id>` Card | the explorer files, then one `dist/cards/<type>/<slug>.md` | a card is a few KB |
-| `#/bundle/<id>` Inspector | the explorer files, then `dist/web/graph.json` and only the type shards the bundle touches | graph 70,903; Longsword depth 1 adds 105,476 including that graph and five shards |
-| `#/graph/<id>` Graph | the explorer files, then `dist/web/graph.json`, `web/lib/ego.js`, `web/lib/graph-view.js`, `web/lib/bundle.js`, and `web/lib/inspector-data.js` | 82,809. No type shards |
+| `#/bundle/<id>` Inspector | the explorer files, then `dist/web/graph.json` and only the type shards the bundle touches | graph about 71 KB; a depth-1 bundle such as Longsword adds about 105 KB, that graph included |
+| `#/graph/<id>` Graph | the explorer files, then `dist/web/graph.json`, `web/lib/ego.js`, `web/lib/graph-view.js`, `web/lib/bundle.js`, and `web/lib/inspector-data.js` | about 83 KB. No type shards |
+| `#/replay`, `#/replay/<id>?step=N` Replay | the explorer files, then `web/lib/replay-*.js`, `dist/replays/index.json`, and the chosen `dist/replays/<id>.trace.json` | a few KB each |
 
-| `#/replay`, `#/replay/<id>?step=N` Replay | the explorer files, then `web/lib/replay-*.js`, `dist/replays/index.json`, and the chosen `dist/replays/<id>.trace.json` | index 1,027; goblin-nl-1 trace 5,881; the three modules 17,235 |
-
-`graph.json` and the type shards are not requested on the explorer route. The graph view draws at most 80 nodes from that file.
+Sizes are gzip -9 at the time of writing and move with each build. `graph.json` and the type shards are not requested on the explorer route. The graph view draws at most 80 nodes from that file.
 
 The replay viewer steps through arena traces on a 5-ft grid. It reads the committed traces through `dist/replays/`, which `python3 scripts/build_replay_index.py` regenerates from the traces git tracks under `examples/sessions/` (run it after committing a new trace; `--check` reports a stale copy). A local `.trace.json` can also be opened or dropped onto the page; it is read with `FileReader` and never leaves the browser. A trace is shown only when it validates as schema_version `"4"` and stepping through every action reproduces its `final_state`.
 
@@ -413,9 +422,9 @@ See [`docs/SPEC.md`](docs/SPEC.md) for the complete schema and contract specific
 
 ## GitHub Pages
 
-The site is **not live**. GitHub Pages is off, and `.github/workflows/pages.yml` does not turn it on. The workflow runs only when someone dispatches it by hand. Enabling Pages, and the first dispatch, need sign-off from the CTO and from Patrick.
+The static explorer is live at **https://mischief-dev.github.io/opendm-engine/** (Pages source: GitHub Actions).
 
-The job would publish a sibling layout (`web/`, `dist/`, `bin/`, and `skills/srd-2024/SKILL.md`) built from an allowlist, after the Node tests, the Python tests, and `scripts/check_site.sh`. CI (`.github/workflows/ci.yml`) runs those tests on pull requests and on pushes to `main`. It does not deploy.
+`.github/workflows/pages.yml` deploys only when someone dispatches it by hand, never on push, so the site can be behind `main`. Its last run is under the workflow's Actions tab. The job publishes a sibling layout (`web/`, `dist/`, `bin/`, and `skills/srd-2024/SKILL.md`) built from an allowlist, after the Node tests, the Python tests, and `scripts/check_site.sh`. CI (`.github/workflows/ci.yml`) runs those tests on pull requests and on pushes to `main`; it does not deploy.
 
 The kill switch, the 404 check, and rollback are in [`docs/SECURITY-PAGES.md`](docs/SECURITY-PAGES.md). The deployment decision is [ADR 0002](docs/adr/0002-pages-deploy-gates.md).
 
