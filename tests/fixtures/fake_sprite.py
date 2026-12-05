@@ -47,7 +47,22 @@ elif cmd == "file" and argv[1] == "pull":
     shutil.copy(p, Path(target) / p.name)
 elif cmd == "exec":
     rest = argv[argv.index("--") + 1:]
-    if rest[0] == "ls":
+    # CoS 5198: the data dir is srdgw 0700. With $FAKE_SPRITE_PRIVATE set, only commands run
+    # as srdgw (sudo -n -u srdgw ...) can see it; $FAKE_SPRITE_FAIL=sudo makes that sudo fail.
+    as_gw = rest[:4] == ["sudo", "-n", "-u", "srdgw"]
+    if as_gw:
+        if fail == "sudo":
+            sys.exit("sudo: a password is required")
+        rest = rest[4:]
+    elif os.environ.get("FAKE_SPRITE_PRIVATE") and any("/srv/srd-playtest/data" in a for a in rest):
+        sys.exit("ls: cannot open directory: Permission denied")
+    if rest[0] == "base64":
+        import base64
+        p = box(opt("-s")) / rest[-1].lstrip("/")
+        if not p.exists():
+            sys.exit(1)
+        sys.stdout.write(base64.b64encode(p.read_bytes()).decode())
+    elif rest[0] == "ls":
         p = box(opt("-s")) / rest[-1].lstrip("/")
         if not p.exists():
             sys.exit(2)

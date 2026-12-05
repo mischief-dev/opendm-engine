@@ -121,13 +121,19 @@ class DemoFront:
     def __init__(self, *, verifier: Verifier, run: RunState, child_argv: Sequence[str], save_dir: Path,
                  outbox: Path, module: str = "lamplighters-vault", character: str = "kaelen",
                  make_save: Callable[[Path], None] | None = None,
-                 spend: Callable[[str], float | None] | None = None) -> None:
+                 spend: Callable[[str], float | None] | None = None,
+                 child_env: Callable[[str], Mapping[str, str]] | None = None,
+                 on_spawn: Callable[[str, subprocess.Popen], None] | None = None) -> None:
         self.verifier, self.run, self.child_argv = verifier, run, list(child_argv)
         self.save_dir, self.outbox, self.module, self.character = Path(save_dir), Path(outbox), module, character
         self.make_save = make_save
         # CoS 5106/5117: what a session cost, by its id (the child's broker game_id), for the `end`
         # event's optional spent_usd. None, or no lookup: left out, and the Worker keeps the reservation.
         self.spend = spend
+        # CoS 5198: in the gateway service, a session process's whole environment (with its own
+        # broker key) comes from the gateway's ChildManager, which learns the process in on_spawn.
+        # Unset (the standalone entrypoint, tests): this process's environment, as before.
+        self.child_env, self.on_spawn = child_env, on_spawn
         self._lock = threading.Lock()
         self.current: _Session | None = None
 
@@ -188,7 +194,9 @@ class DemoFront:
                 [*self.child_argv, "--save", str(save), "--outbox", str(self.outbox), "--session-id", sid,
                  "--limit", json.dumps({"limit_type": lim["limit_type"], "limit_value": lim["limit_value"]})],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
-                env={**os.environ, GAME_ENV: sid})
+                env={**(self.child_env(sid) if self.child_env else os.environ), GAME_ENV: sid})
+            if self.on_spawn:
+                self.on_spawn(sid, proc)
             s = _Session(sid, principal, proc, queue.Queue())
             threading.Thread(target=self._read, args=(s,), daemon=True).start()
             s.backstop = Backstop(proc, session_deadline(lim, self.run, time.monotonic()),

@@ -327,6 +327,7 @@ class Gateway:
                 monotonic=monotonic,
             )
         self.feedback = Feedback(config, self.store, self.audit)
+        self.demo = self._build_demo() if config.demo is not None else None
         lim = config.limits
         self.tester_rate = RateLimiter(lim.tester_rps, lim.tester_burst)
         self.invite_rate = RateLimiter(lim.invite_ip_per_hour / 3600.0, lim.invite_ip_per_hour)
@@ -334,6 +335,26 @@ class Gateway:
         self.access_log: Callable[[str], None] = _stderr_line
         self._threads: list[threading.Thread] = []
         self._stop = threading.Event()
+
+    def _build_demo(self) -> Any:
+        """CoS 5198: the demo front, in this process, behind the public listener. Its sessions' broker
+        runs are charged to one fixed tester (CoS 5214 (a)); their keys come from ChildManager."""
+        from .demo_front import DemoFront, Verifier, read_secret
+        from .demo_limits import RunState
+
+        d = self.config.demo
+        assert d is not None
+        row = self.store.tester_by_handle(d.tester_handle)
+        tester_id = str(row["id"]) if row is not None else self.store.create_tester(
+            d.tester_handle, start_tokens=0, token_ttl_days=1)
+        save_dir = Path(d.save_dir)
+        return DemoFront(
+            verifier=Verifier(read_secret(Path(d.secret_file))),
+            run=RunState(Path(d.run_state), deadline_epoch=d.deadline_epoch, session_cap=d.session_cap),
+            child_argv=list(d.child_argv), save_dir=save_dir, outbox=Path(d.outbox),
+            module=d.module, character=d.character, spend=self.store.game_spend,
+            child_env=lambda sid: self.children.demo_env(sid, tester_id, save_dir),
+            on_spawn=self.children.demo_attach)
 
     @property
     def broker_url(self) -> str:
@@ -402,6 +423,8 @@ class Gateway:
                 self.audit.write("kill_on", source="admin")
                 n = self.children.stop_all(reason="kill")
                 self.audit.write("kill_children", stopped=n)
+                if self.demo is not None:  # CoS 5198
+                    self.demo._stop_current()
         else:
             kf.unlink(missing_ok=True)
             with self._kill_lock:
@@ -447,6 +470,8 @@ class Gateway:
         self.public_server.shutdown()
         self.broker_server.shutdown()
         self.children.stop_all(reason="shutdown")
+        if self.demo is not None:
+            self.demo._stop_current()
         self.public_server.server_close()
         self.broker_server.server_close()
         self.store.close()
@@ -636,6 +661,13 @@ class _PublicHandler(_Base):
             if path == "/healthz":
                 self._json(200, {"ok": True})
                 return
+            if gw.demo is not None:  # CoS 5198/5214: demo mode serves the demo API and nothing else
+                if path.startswith("/v1/"):
+                    self._demo(path)
+                else:
+                    self.close_connection = True
+                    self._json(404, {"error": "Not found."})
+                return
             if path.startswith("/i/"):
                 self._invite(path[3:])
                 return
@@ -652,6 +684,34 @@ class _PublicHandler(_Base):
         except BadRequest as exc:
             self.close_connection = True
             self._json(exc.status, {"error": exc.message})
+
+    def _demo(self, path: str) -> None:
+        """The signed demo API (gateway/demo_front.py): JSON, or an SSE stream passed through as it comes."""
+        from .demo_front import MAX_BODY
+
+        if self.command not in ("GET", "POST"):
+            raise BadRequest(405, "Method not allowed.")
+        body = self._body(MAX_BODY) if self.command == "POST" else b""
+        r = self.server.gw.demo.handle(self.command, path, {k: v for k, v in self.headers.items()}, body)
+        if r.stream is None:
+            self._json(r.status, r.json or {})
+            return
+        self.close_connection = True
+        self.send_response(200)
+        for k, v in GATEWAY_HEADERS.items():
+            self.send_header(k, v)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        for chunk in r.stream:
+            try:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+            except OSError:
+                for _ in r.stream:  # the client went; let the turn finish
+                    pass
+                return
 
     def _authed(self, tester_id: str | None, path: str, target: str) -> None:
         gw = self.server.gw

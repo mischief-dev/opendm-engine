@@ -14,6 +14,11 @@
 # DEST and DEST/demo are 0700, files 0600. A session already collected with the same sha is
 # skipped, so a second run changes nothing; a different sha for a known id stops the run.
 # SPRITE (default: sprite) picks the CLI, for tests.
+#
+# CoS 5198: the outbox is under the gateway's data dir, srdgw 0700, so the platform user can't
+# list or read it. Every read on a Sprite runs as srdgw (`sudo -n -u srdgw`, the platform user's
+# own sudo) and every failure stops the run: nothing is skipped quietly. Files come back as
+# base64 over `sprite exec` and are sha256-checked as before.
 set -euo pipefail
 set +x
 umask 077
@@ -50,16 +55,26 @@ p = sys.argv[1]
 print("\n".join(sorted(n for n in set(walk(json.loads(sys.stdin.read() or "[]"))) if re.fullmatch(re.escape(p) + r"-[0-9]{2}", n))))' "$PREFIX" <<<"$listing")" \
   || die "sprite list --json did not parse"
 
+# as_gw NAME CMD...: run CMD on the Sprite as srdgw (the data dir's owner).
+as_gw() { local n="$1"; shift; "$SPRITE" exec -o "$ORG" -s "$n" --no-stdin -- sudo -n -u srdgw "$@"; }
+# pull NAME REMOTE LOCAL_DIR: copy one file out as srdgw; fails on any error.
+pull() {
+  local out="$3/$(basename "$2")"
+  as_gw "$1" base64 -w0 -- "$2" >"$out.b64" || { rm -f "$out.b64"; return 1; }
+  base64 -d <"$out.b64" >"$out" || { rm -f "$out.b64" "$out"; return 1; }
+  rm -f "$out.b64"
+}
+
 new=0 same=0
 for name in $names; do
-  ids="$("$SPRITE" exec -o "$ORG" -s "$name" --no-stdin -- ls -1 "$OUTBOX" 2>/dev/null || true)"
+  ids="$(as_gw "$name" ls -1 -- "$OUTBOX")" || die "$name: can't list $OUTBOX as srdgw"
   for f in $ids; do
     [[ "$f" =~ ^([A-Za-z0-9_-]{1,64})\.done$ ]] || continue
     id="${BASH_REMATCH[1]}"
     final="$DEST/demo/$id.sqlite" side="$DEST/demo/$id.json"
     tmp="$work/$name.$id"
     mkdir -p "$tmp"
-    "$SPRITE" file pull -o "$ORG" -s "$name" "$OUTBOX/$id.sqlite.sha256" "$tmp/" || die "$name/$id: sha pull failed"
+    pull "$name" "$OUTBOX/$id.sqlite.sha256" "$tmp" || die "$name/$id: sha pull failed"
     want="$(awk 'NR==1{print $1}' "$tmp/$id.sqlite.sha256")"
     [[ "$want" =~ ^[0-9a-f]{64}$ ]] || die "$name/$id: bad sha256 file"
     if [ -f "$final" ]; then
@@ -68,12 +83,13 @@ for name in $names; do
       [ -f "$side" ] || die "$name/$id: collected save has no sidecar"
       same=$((same + 1)); continue
     fi
-    "$SPRITE" file pull -o "$ORG" -s "$name" "$OUTBOX/$id.sqlite" "$tmp/" || die "$name/$id: save pull failed"
+    pull "$name" "$OUTBOX/$id.sqlite" "$tmp" || die "$name/$id: save pull failed"
     got="$(sha256sum "$tmp/$id.sqlite" | awk '{print $1}')"
     [ "$got" = "$want" ] || die "$name/$id: sha256 mismatch (got $got, want $want)"
-    if "$SPRITE" file pull -o "$ORG" -s "$name" "$OUTBOX/$id.survey.json" "$tmp/" >/dev/null 2>&1; then
-      "$SPRITE" file pull -o "$ORG" -s "$name" "$OUTBOX/$id.survey.json.sha256" "$tmp/" >/dev/null 2>&1 \
-        || die "$name/$id: survey without its sha256"
+    if grep -qxF "$id.survey.json" <<<"$ids"; then  # listed above: there, so a failed pull is an error
+      pull "$name" "$OUTBOX/$id.survey.json" "$tmp" || die "$name/$id: survey pull failed"
+      grep -qxF "$id.survey.json.sha256" <<<"$ids" || die "$name/$id: survey without its sha256"
+      pull "$name" "$OUTBOX/$id.survey.json.sha256" "$tmp" || die "$name/$id: survey sha pull failed"
       sv_want="$(awk 'NR==1{print $1}' "$tmp/$id.survey.json.sha256")"
       [ "$(sha256sum "$tmp/$id.survey.json" | awk '{print $1}')" = "$sv_want" ] || die "$name/$id: survey sha256 mismatch"
     fi
