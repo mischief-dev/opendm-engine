@@ -14,9 +14,23 @@ from test_gateway_dm_f8 import _BrokerHarness
 
 from srd2024.gateway.dm_tools import MASTER_TOOLS
 
+#: Checked copy of the names of ``TOOLS`` in mischief-dev/opendm
+#: ``opendm/dm/master/master.py``. This repo does not import opendm, so the copy
+#: is what keeps the allowlist on that list. Update both when the Master gains a
+#: tool. Same nineteen names on opendm main and at fa22f06 (``feature`` is the
+#: one the allowlist used to omit).
+OPENDM_MASTER_TOOLS = frozenset({
+    "move", "door", "door_ajar", "peek", "use", "item", "hide", "influence", "demand_surrender",
+    "check", "look", "loot", "rest", "feature", "attack", "cast", "choose", "reveal", "story_fact",
+})
+
 USAGE = {"promptTokenCount": 200, "candidatesTokenCount": 7, "cachedContentTokenCount": 150, "totalTokenCount": 207}
 MOVE = {"name": "move", "description": "Walk somewhere.",
         "parameters": {"type": "object", "properties": {"to": {"type": "string"}}, "required": ["to"]}}
+# opendm master.py: _obj({"name": {"type": "string", "enum": ["rage"]}}, ["name"])
+FEATURE = {"name": "feature", "description": "She uses a class feature by itself, now: Rage (her Bonus Action).",
+           "parameters": {"type": "object", "properties": {"name": {"type": "string", "enum": ["rage"]}},
+                          "required": ["name"]}}
 
 
 def _reply(parts, finish="STOP", usage=USAGE):
@@ -86,10 +100,36 @@ class DmToolsTests(_BrokerHarness):
         self.assertEqual(out2["candidates"][0]["content"]["parts"], [{"text": "You step into the guardroom."}])
 
     def test_every_master_tool_is_allowed_and_nothing_else(self) -> None:
-        self.assertEqual(len(MASTER_TOOLS), 18)
+        self.assertEqual(MASTER_TOOLS, OPENDM_MASTER_TOOLS)
         broker, store, r = self.broker(_Up())
         decls = [{"name": n, "parameters": {"type": "object"}} for n in sorted(MASTER_TOOLS)]
         self.assertEqual(broker.generate(r["run_bearer"], _body(tools=[{"functionDeclarations": decls}]))[0], 200)
+
+    def test_a_request_carrying_feature_is_accepted_and_an_unknown_name_is_refused(self) -> None:
+        up = _Up(reply=_reply([{"functionCall": {"name": "feature", "args": {"name": "rage"}},
+                                 "thoughtSignature": "sig-f"}]))
+        broker, store, r = self.broker(up)
+        st, out = broker.generate(r["run_bearer"], _body(tools=[{"functionDeclarations": [FEATURE]}]))
+        self.assertEqual(st, 200, out)
+        self.assertEqual(up.sent[0]["tools"], [{"functionDeclarations": [FEATURE]}])
+        part = out["candidates"][0]["content"]["parts"][0]
+        self.assertEqual(part["functionCall"], {"name": "feature", "args": {"name": "rage"}})
+        nxt = _body(tools=[{"functionDeclarations": [FEATURE]}],
+                    contents=[*_body()["contents"], {"role": "model", "parts": [part]},
+                              {"role": "user", "parts": [{"functionResponse": {"name": "feature",
+                                                                                "response": {"record": "raging"}}}]}])
+        up.reply = _reply([{"text": "Rage takes you."}])
+        st2, out2 = broker.generate(r["run_bearer"], nxt)
+        self.assertEqual(st2, 200, out2)
+        sent = len(up.sent)
+        cost = float(store.run(r["run_id"])["cost_usd"])
+        self.assertGreater(cost, 0)
+        # a prefix of an allowed name is still unknown: the allowlist is exact
+        st3, out3 = broker.generate(r["run_bearer"],
+                                    _body(tools=[{"functionDeclarations": [{**FEATURE, "name": "features"}]}]))
+        self.assertEqual(st3, 400, out3)
+        self.assertEqual(len(up.sent), sent)
+        self.assertEqual(float(store.run(r["run_id"])["cost_usd"]), cost)
 
     def test_anything_not_on_the_allowlist_is_refused_before_a_byte_goes_out(self) -> None:
         up = _Up()
