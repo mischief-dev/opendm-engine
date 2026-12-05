@@ -190,6 +190,49 @@ class DemoFrontTests(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(r.call("POST", "/v1/sessions", NEW).status, 503)
 
+    def _gone(self, proc, within: float) -> bool:
+        """True once ``proc`` has exited and been reaped by the gateway: no /proc entry (a zombie
+        keeps one). Never polls it itself, which would reap it for the gateway."""
+        deadline = time.monotonic() + within
+        while time.monotonic() < deadline:
+            if proc.returncode is not None and not Path(f"/proc/{proc.pid}").exists():
+                return True
+            time.sleep(0.05)
+        return False
+
+    @unittest.skipUnless(Path("/proc/self").exists(), "needs /proc")
+    def test_5673_after_end_the_child_is_gone_and_reaped(self) -> None:
+        """opendm CoS 5673: after its end the child exits and is waited on: no zombie. Three children:
+        one that exits by itself, one that needs its stdin closed, one that needs SIGTERM."""
+        for linger, within in (("no", 3.0), ("stdin", 3.0), ("term", 4.0)):
+            with self.subTest(linger=linger):
+                r = _Rig(self.tmp, extra_argv=("--linger", linger))
+                r.front.end_grace_s = 1.0
+                try:
+                    sid = _events(r.call("POST", "/v1/sessions", NEW))[0]["data"]["session_id"]
+                    proc = r.front.current.proc
+                    self.assertEqual([e["event"] for e in _events(r.call("POST", f"/v1/sessions/{sid}/end"))], ["end"])
+                    self.assertTrue(self._gone(proc, within), f"pid {proc.pid} still there ({linger})")
+                    deadline = time.monotonic() + 2.0  # the retire thread logs just after the wait returns
+                    while linger == "term" and time.monotonic() < deadline and not any(
+                            "didn't exit after its end" in m for m in r.logged):
+                        time.sleep(0.05)
+                    stopped = [m for m in r.logged if "didn't exit after its end" in m]
+                    self.assertEqual(bool(stopped), linger == "term", r.logged)
+                finally:
+                    r.close()
+
+    @unittest.skipUnless(Path("/proc/self").exists(), "needs /proc")
+    def test_5673_a_child_killed_from_outside_is_reaped_without_another_request(self) -> None:
+        import os
+        import signal
+
+        r = self.rig()
+        _events(r.call("POST", "/v1/sessions", NEW))
+        proc = r.front.current.proc
+        os.kill(proc.pid, signal.SIGKILL)  # what Infra Ops had to do, by hand
+        self.assertTrue(self._gone(proc, 3.0), f"pid {proc.pid} left a zombie")
+
     def test_end_carries_spent_usd_from_the_session_s_broker_runs(self) -> None:
         """CoS 5106/5117: the child's broker game id is the session id; the end event says what it cost."""
         asked = []

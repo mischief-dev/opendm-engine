@@ -50,6 +50,9 @@ MAX_BODY = 16 * 1024
 FIRST_EVENT_WAIT_S = 0.5
 #: How long a new session process may take to start (imports, opening its save) before it answers ``state``.
 STARTUP_WAIT_S = 30.0
+#: opendm CoS 5673: after a session's ``end``, how long its process gets to exit once its stdin is
+#: closed, and again after SIGTERM, before SIGKILL. Every exit is then waited on (no zombies).
+END_GRACE_S = 10.0
 #: A session process's stderr in the log: at most this many lines, each cut to MAX_STDERR_CHARS.
 MAX_STDERR_LINES = 200
 MAX_STDERR_CHARS = 500
@@ -158,6 +161,7 @@ class DemoFront:
                  log: Callable[[str], None] | None = None) -> None:
         self.verifier, self.run, self.child_argv = verifier, run, list(child_argv)
         self.save_dir, self.outbox, self.module, self.character = Path(save_dir), Path(outbox), module, character
+        self.end_grace_s = END_GRACE_S
         self.make_save = make_save
         # CoS 5106/5117: what a session cost, by its id (the child's broker game_id), for the `end`
         # event's optional spent_usd. None, or no lookup: left out, and the Worker keeps the reservation.
@@ -311,6 +315,33 @@ class DemoFront:
                     yield _sse(obj)
         finally:
             s.lock.release()
+            if s.ended:  # CoS 5673: the session is over: its process goes, and is reaped
+                threading.Thread(target=self._retire, args=(s,), daemon=True).start()
+
+    def _retire(self, s: _Session) -> None:
+        """opendm CoS 5673: after ``end`` the session process must exit. Close its stdin (the child
+        exits at end of input), wait; then SIGTERM, wait; then SIGKILL. Each step waits on it, so it
+        never lingers as a zombie (Infra Ops: sessions ac02c467, 883b0288 under gateway pid 172)."""
+        try:
+            if s.proc.stdin is not None:
+                s.proc.stdin.close()
+        except OSError:
+            pass
+        for step in ("exit", "terminate", "kill"):
+            if step == "terminate":
+                s.proc.terminate()
+            elif step == "kill":
+                s.proc.kill()
+            try:
+                s.proc.wait(timeout=self.end_grace_s if step != "kill" else None)
+                if step != "exit":
+                    how = "SIGTERM" if step == "terminate" else "SIGKILL"
+                    self.log(f"demo session {s.sid[:8]}: didn't exit after its end; stopped with {how}")
+                return
+            except subprocess.TimeoutExpired:
+                continue
+            except OSError:
+                return
 
     def _with_spend(self, s: _Session, obj: dict[str, Any]) -> dict[str, Any]:
         if self.spend is None or not isinstance(obj.get("data"), dict) or "spent_usd" in obj["data"]:
@@ -340,6 +371,15 @@ class DemoFront:
         s.lines.put(None)  # exited
         if s.backstop:
             s.backstop.cancel()
+        # CoS 5673: its output is closed, so it has exited (or is about to): reap it, whoever ended it
+        # (its own end, the backstop, a signal from outside). One that keeps running is killed.
+        try:
+            s.proc.wait(timeout=self.end_grace_s)
+        except subprocess.TimeoutExpired:
+            s.proc.kill()
+            s.proc.wait()
+        except OSError:
+            pass
 
     def _read_stderr(self, s: _Session, secret_values: Sequence[str]) -> None:
         n = 0
