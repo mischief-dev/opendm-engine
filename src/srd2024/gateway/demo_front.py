@@ -5,8 +5,12 @@ docs/demo-api.md), in front of one session process (``python -m opendm.demo.chil
   (below). Unsigned, stale, badly signed or replayed requests get 401.
 - One session at a time (the single-session claim) and at most ``session_cap`` per run; once
   the run's deadline passes (demo_limits.RunState) everything is 503, also after a restart.
-- SSE is passed through as the session emits it; the first byte (an SSE comment) goes out at
-  once, so the client sees the stream open within a second even while the game is thinking.
+- SSE is passed through as the session emits it, event by event; the first byte (an SSE comment)
+  goes out at once, so the client sees the stream open within a second even while the game is
+  thinking. A new session's stream opens once its process has started (it answered ``state``),
+  before the opening's model call.
+- A session process that dies before it starts (CoS 5298: a missing save) is a 503, and its unit
+  of ``session_cap`` is given back. Its stderr goes to the gateway's log, line by line, redacted.
 - The limit backstop (demo_limits.Backstop) SIGTERMs the session process at its deadline; the
   session flushes its save to the outbox and emits ``limit`` and ``end``.
 
@@ -44,6 +48,11 @@ from .demo_limits import Backstop, RunState, session_deadline
 SKEW_S = 60
 MAX_BODY = 16 * 1024
 FIRST_EVENT_WAIT_S = 0.5
+#: How long a new session process may take to start (imports, opening its save) before it answers ``state``.
+STARTUP_WAIT_S = 30.0
+#: A session process's stderr in the log: at most this many lines, each cut to MAX_STDERR_CHARS.
+MAX_STDERR_LINES = 200
+MAX_STDERR_CHARS = 500
 _NONCE = re.compile(r"[A-Za-z0-9_-]{16,128}")
 _SESSION_PATH = re.compile(r"^/v1/sessions/([0-9a-f]{32})/(turns|state|end)$")
 LIMIT_TYPES = ("turns", "wall_clock", "active_time")
@@ -106,6 +115,28 @@ class _Session:
     ended: bool = False
 
 
+_SECRETISH_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.I)
+_SECRET_PATTERNS = (
+    re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"),
+    # key=value / key: value / "key": "value" for anything named like a credential
+    re.compile(r"(?i)(\b[\w-]*(?:key|token|secret|password|passwd|authorization|credential)s?[\"']?\s*[:=]\s*[\"']?)"
+               r"[^\s\"',;]+"),
+    re.compile(r"()\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,})"),
+    re.compile(r"()\b[A-Za-z0-9_-]{32,}\b"),  # any long token-like run (keys, child keys, hashes)
+)
+
+
+def redact(line: str, secrets_: Sequence[str] = ()) -> str:
+    """``line`` with credentials replaced by ``[redacted]``: every value in ``secrets_`` (the
+    session's own environment secrets), then anything shaped like a key or token."""
+    out = line
+    for v in sorted((v for v in secrets_ if v and len(v) >= 8), key=len, reverse=True):
+        out = out.replace(v, "[redacted]")
+    for pat in _SECRET_PATTERNS:
+        out = pat.sub(lambda m: m.group(1) + "[redacted]", out)
+    return out
+
+
 def _sse(obj: Mapping[str, Any]) -> bytes:
     return (f"id: {obj['id']}\nevent: {obj['event']}\n"
             f"data: {json.dumps(obj['data'], ensure_ascii=False)}\n\n").encode()
@@ -123,7 +154,8 @@ class DemoFront:
                  make_save: Callable[[Path], None] | None = None,
                  spend: Callable[[str], float | None] | None = None,
                  child_env: Callable[[str], Mapping[str, str]] | None = None,
-                 on_spawn: Callable[[str, subprocess.Popen], None] | None = None) -> None:
+                 on_spawn: Callable[[str, subprocess.Popen], None] | None = None,
+                 log: Callable[[str], None] | None = None) -> None:
         self.verifier, self.run, self.child_argv = verifier, run, list(child_argv)
         self.save_dir, self.outbox, self.module, self.character = Path(save_dir), Path(outbox), module, character
         self.make_save = make_save
@@ -134,6 +166,8 @@ class DemoFront:
         # broker key) comes from the gateway's ChildManager, which learns the process in on_spawn.
         # Unset (the standalone entrypoint, tests): this process's environment, as before.
         self.child_env, self.on_spawn = child_env, on_spawn
+        # CoS 5298: where a session process's stderr goes (redacted); the gateway passes its own log.
+        self.log = log or _stderr_line
         self._lock = threading.Lock()
         self.current: _Session | None = None
 
@@ -190,19 +224,48 @@ class DemoFront:
             save = self.save_dir / f"{sid}.sqlite"
             if self.make_save:
                 self.make_save(save)
+            env = {**(self.child_env(sid) if self.child_env else os.environ), GAME_ENV: sid}
             proc = subprocess.Popen(
                 [*self.child_argv, "--save", str(save), "--outbox", str(self.outbox), "--session-id", sid,
                  "--limit", json.dumps({"limit_type": lim["limit_type"], "limit_value": lim["limit_value"]})],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1,
-                env={**(self.child_env(sid) if self.child_env else os.environ), GAME_ENV: sid})
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
+                env=env)
             if self.on_spawn:
                 self.on_spawn(sid, proc)
             s = _Session(sid, principal, proc, queue.Queue())
+            secret_values = [v for k, v in env.items() if _SECRETISH_ENV.search(k)]
             threading.Thread(target=self._read, args=(s,), daemon=True).start()
+            threading.Thread(target=self._read_stderr, args=(s, secret_values), daemon=True).start()
             s.backstop = Backstop(proc, session_deadline(lim, self.run, time.monotonic()),
                                   on_fire=lambda: self.run.check())
             self.current = s
+            if not self._started(s):
+                s.ended = True
+                if proc.poll() is None:
+                    proc.kill()
+                if s.backstop:
+                    s.backstop.cancel()
+                self.run.release()
+                self.log(f"demo session {sid[:8]}: the session process didn't start "
+                         f"(exit {proc.poll()}); session_cap unit returned")
+                return _err("unavailable", "the session could not start")
         return self._ask(s, {"op": "create"})
+
+    def _started(self, s: _Session) -> bool:
+        """CoS 5298: the new process answers ``state`` once it's up (its game built, its save open),
+        before any model call. Any answer it finishes (``done``) without an error means it's up. False
+        if it exits, answers with an error, or says nothing within STARTUP_WAIT_S."""
+        self._send(s, {"op": "state"})
+        deadline = time.monotonic() + STARTUP_WAIT_S
+        ok = True
+        while True:
+            obj = self._next(s, max(0.0, deadline - time.monotonic()))
+            if obj is None or obj.get("exited"):
+                return False
+            if "error" in obj:
+                ok = False
+            if "done" in obj:
+                return ok
 
     def _state(self, s: _Session) -> Reply:
         with s.lock:
@@ -233,10 +296,14 @@ class DemoFront:
         return Reply(200, stream=self._stream(s, first))
 
     def _stream(self, s: _Session, first: dict[str, Any] | None) -> Iterator[bytes]:
+        def objs() -> Iterator[dict[str, Any]]:  # CoS 5298: one by one as they come, never the whole turn
+            if first is not None:
+                yield first
+            yield from self._until_done(s, already_done=first is not None and "done" in first)
+
         try:
             yield b": open\n\n"
-            pending = [first] if first is not None else []
-            for obj in [*pending, *self._until_done(s, already_done=first is not None and "done" in first)]:
+            for obj in objs():
                 if "event" in obj:
                     if obj["event"] == "end":
                         s.ended = True
@@ -274,6 +341,15 @@ class DemoFront:
         if s.backstop:
             s.backstop.cancel()
 
+    def _read_stderr(self, s: _Session, secret_values: Sequence[str]) -> None:
+        n = 0
+        for line in s.proc.stderr:
+            n += 1
+            if n <= MAX_STDERR_LINES:
+                self.log(f"demo session {s.sid[:8]} stderr: {redact(line.rstrip(), secret_values)[:MAX_STDERR_CHARS]}")
+        if n > MAX_STDERR_LINES:
+            self.log(f"demo session {s.sid[:8]} stderr: ({n - MAX_STDERR_LINES} more lines not logged)")
+
     def _next(self, s: _Session, timeout: float | None) -> dict[str, Any] | None:
         try:
             obj = s.lines.get(timeout=timeout)
@@ -298,6 +374,12 @@ class DemoFront:
         s = self.current
         if s is not None and s.proc.poll() is None and s.backstop is not None:
             s.backstop.deadline = time.monotonic()  # fire now
+
+
+def _stderr_line(line: str) -> None:
+    import sys
+
+    print(line, file=sys.stderr, flush=True)
 
 
 def make_server(front: DemoFront, host: str = "127.0.0.1", port: int = 0):

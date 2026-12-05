@@ -354,7 +354,7 @@ class Gateway:
             child_argv=list(d.child_argv), save_dir=save_dir, outbox=Path(d.outbox),
             module=d.module, character=d.character, spend=self.store.game_spend,
             child_env=lambda sid: self.children.demo_env(sid, tester_id, save_dir),
-            on_spawn=self.children.demo_attach)
+            on_spawn=self.children.demo_attach, log=lambda line: self.access_log(line))
 
     @property
     def broker_url(self) -> str:
