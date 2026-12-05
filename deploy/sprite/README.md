@@ -37,6 +37,8 @@ The `gateway.json` keys demo mode needs (the config refuses to load without them
 | `save_dir`, `outbox` | Absolute paths under `/srv/srd-playtest/data`. `outbox` is what `pool_collect.sh --outbox` reads, by default `/srv/srd-playtest/data/outbox`. |
 | `module`, `character`, `tester_handle` | Optional. Defaults: `lamplighters-vault`, `kaelen`, `demo`. |
 
+Each session process makes its own save in `save_dir` (opendm 5298 fix and later): the Lamplighter's Vault with the demo prefab, on a fresh random seed that the save records. The prefab is the child's `--character`, `kaelen` by default. If `character` is set to another prefab, append `"--character", "<id>"` to `child_argv` so the two agree. A session process that dies before it starts gets a 503, and its `session_cap` unit is given back. Its stderr goes to the gateway's log (the journal), one line at a time, with secrets redacted.
+
 The kill switch (`srdgw kill on`, or the kill file) stops the demo session at once and makes every route 503, as it does for playtest children.
 
 ### The session process's runtime (CoS 5227)

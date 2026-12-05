@@ -16,7 +16,7 @@ import time
 import unittest
 from pathlib import Path
 
-from srd2024.gateway.demo_front import DemoFront, Verifier, make_server, sign
+from srd2024.gateway.demo_front import DemoFront, Verifier, make_server, redact, sign
 from srd2024.gateway.demo_limits import RunState
 
 FAKE = Path(__file__).resolve().parent / "fixtures" / "demo_fake_child.py"
@@ -24,11 +24,15 @@ SECRET = b"k" * 32
 
 
 class _Rig:
-    def __init__(self, tmp: Path, *, run_s: float = 600, cap: int = 3, spend=None) -> None:
+    def __init__(self, tmp: Path, *, run_s: float = 600, cap: int = 3, spend=None, extra_argv=(),
+                 child_env=None) -> None:
         self.tmp = tmp
+        self.logged: list[str] = []
         self.run = RunState(tmp / "run.json", deadline_epoch=time.time() + run_s, session_cap=cap)
-        self.front = DemoFront(verifier=Verifier(SECRET), run=self.run, child_argv=[sys.executable, str(FAKE)],
-                               save_dir=tmp, outbox=tmp / "outbox", spend=spend)
+        self.front = DemoFront(verifier=Verifier(SECRET), run=self.run,
+                               child_argv=[sys.executable, str(FAKE), *extra_argv],
+                               save_dir=tmp, outbox=tmp / "outbox", spend=spend, child_env=child_env,
+                               log=self.logged.append)
         self.srv = make_server(self.front)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.port = self.srv.server_address[1]
@@ -112,6 +116,64 @@ class DemoFrontTests(unittest.TestCase):
         err = r.call("POST", f"/v1/sessions/{sid}/turns", {"input": "/report x"})
         self.assertEqual((err.status, json.loads(err.read())["error"]["code"]), (400, "command_not_available"))
         self.assertEqual(r.call("GET", f"/v1/sessions/{sid}/state").status, 200)
+
+    def test_a_turn_streams_each_event_as_it_comes(self) -> None:
+        # CoS 5298 (1): `status` reaches the client while the turn is still being played (the old
+        # _stream held the whole turn back).
+        r = self.rig()
+        sid = _events(r.call("POST", "/v1/sessions", NEW))[0]["data"]["session_id"]
+        t0 = time.monotonic()
+        resp = r.call("POST", f"/v1/sessions/{sid}/turns", {"input": "pause, then look"})
+        first_event_at = None
+        while True:
+            line = resp.fp.readline().decode()
+            if not line:
+                break
+            if line.startswith("event: ") and first_event_at is None:
+                first_event_at, first = time.monotonic() - t0, line[7:].strip()
+        total = time.monotonic() - t0
+        self.assertEqual(first, "status")
+        self.assertLess(first_event_at, 1.0)
+        self.assertGreaterEqual(total, 1.4)
+
+    def test_a_session_process_that_dies_at_start_is_a_503_and_gives_the_unit_back(self) -> None:
+        # CoS 5298 (2): it was a 200 with an empty stream, and the unit was spent.
+        key = "ck_" + "Z" * 40
+        r = self.rig(cap=1, extra_argv=["--die"], child_env=lambda sid: {"PATH": "/usr/bin:/bin",
+                                                                         "SRD_BROKER_CHILD_KEY": key})
+        resp = r.call("POST", "/v1/sessions", NEW)
+        self.assertEqual((resp.status, json.loads(resp.read())["error"]["code"]), (503, "unavailable"))
+        self.assertEqual(r.run.sessions, 0)
+        self.assertEqual(json.loads((self.tmp / "run.json").read_text())["sessions"], 0)
+        # (3) its stderr is in the log, redacted
+        time.sleep(0.2)
+        log = "\n".join(r.logged)
+        self.assertIn("FileNotFoundError: campaign file not found", log)
+        self.assertNotIn(key, log)
+        self.assertNotIn("AIzaFAKE", log)
+        self.assertIn("[redacted]", log)
+        self.assertIn("session_cap unit returned", log)
+
+    def test_after_a_failed_start_the_next_session_starts(self) -> None:
+        r = self.rig(cap=1, extra_argv=["--die"])
+        self.assertEqual(r.call("POST", "/v1/sessions", NEW).status, 503)
+        r.front.child_argv = [sys.executable, str(FAKE)]
+        self.assertEqual([e["event"] for e in _events(r.call("POST", "/v1/sessions", NEW))], ["session"])
+        self.assertEqual(r.run.sessions, 1)
+
+    def test_redact(self) -> None:
+        self.assertEqual(redact("key ABCDEFGH12 here", ["ABCDEFGH12"]), "key [redacted] here")
+        # Fake values, built at run time so the repo's own secret scan has nothing to match.
+        fake_google = "AIza" + "Sy" + "A" * 4 + "1234567890123456789012"
+        for line in ("api_" + "key=" + fake_google, "Authorization: Bearer abc.def.ghi",
+                     "GEMINI_API_" + "KEY=xyz123456", "token: 'tok_abcdef'", "sk-" + "abcdefghijklmnop",
+                     "x " + "q" * 40):
+            out = redact(line)
+            self.assertIn("[redacted]", out, line)
+            for secret in ("AIzaSy", "abc.def.ghi", "xyz123456", "tok_abcdef", "sk-abcdefghijklmnop", "q" * 40):
+                self.assertNotIn(secret, out, line)
+        plain = 'File "/opt/srd-playtest/opendm/opendm/demo/child.py", line 45, in _game'
+        self.assertEqual(redact(plain), plain)
 
     def test_one_session_at_a_time_and_another_principal_cant_reach_it(self) -> None:
         r = self.rig()

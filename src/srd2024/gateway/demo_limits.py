@@ -72,6 +72,13 @@ class RunState:
             self._save()
             return True
 
+    def release(self) -> None:
+        """Give back the unit of a session that never started (CoS 5298); never below zero."""
+        with self._lock:
+            if self.sessions > 0:
+                self.sessions -= 1
+                self._save()
+
 
 class Backstop:
     """Stops one child at its deadline: SIGTERM, then SIGKILL after ``grace`` seconds.

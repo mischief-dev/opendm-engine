@@ -5,7 +5,13 @@ import argparse, json, os, signal, sqlite3, sys, time
 ap = argparse.ArgumentParser()
 for a in ("--save", "--outbox", "--session-id", "--limit"):
     ap.add_argument(a, required=True)
+ap.add_argument("--die", action="store_true")
 args = ap.parse_args()
+if args.die:  # CoS 5298: what a missing save looked like: a traceback on stderr, exit before reading stdin
+    print("Traceback (most recent call last):", file=sys.stderr)
+    print(f"FileNotFoundError: campaign file not found {args.save}", file=sys.stderr)
+    print(f"child key {os.environ.get('SRD_BROKER_CHILD_KEY', '')} api_key=AIzaFAKEFAKEFAKEFAKEFAKE123", file=sys.stderr)
+    sys.exit(1)
 limit = json.loads(args.limit)
 seq = 0
 
@@ -48,6 +54,8 @@ for line in sys.stdin:
             ev("status", stage="thinking")
             if "slow" in req["input"]:
                 time.sleep(3600)
+            if "pause" in req["input"]:
+                time.sleep(1.5)  # the first event is already out
             ev("text", chunk="You look around.")
     elif req["op"] == "state":
         say({"state": {"status": "active", "game_id": os.environ.get("OPENDM_BROKER_GAME_ID")}})
