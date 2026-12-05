@@ -22,10 +22,14 @@ from typing import Any
 
 from .httputil import BadRequest
 
-#: The Master's 18 tools (opendm opendm/dm/master/master.py TOOLS), by exact name.
+#: Exact names of ``TOOLS`` in mischief-dev/opendm ``opendm/dm/master/master.py``
+#: (what the Master declares and calls). Names only: ``parameters`` must be an
+#: object and are forwarded as sent; there is no per-tool argument schema.
+#: An exact set, never a pattern or prefix. ``feature`` is the nineteenth name
+#: (present on opendm main, whose latest edit of that file is fa22f06).
 MASTER_TOOLS: frozenset[str] = frozenset({
     "move", "door", "door_ajar", "peek", "use", "item", "hide", "influence", "demand_surrender",
-    "check", "look", "loot", "rest", "attack", "cast", "choose", "reveal", "story_fact",
+    "check", "look", "loot", "rest", "feature", "attack", "cast", "choose", "reveal", "story_fact",
 })
 MAX_CONTENTS = 400
 MAX_DECL_CHARS = 64 * 1024
