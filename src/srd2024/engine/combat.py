@@ -718,6 +718,34 @@ def compute_cover(
     return best_kind, best_bonus
 
 
+def _origin_feats(state: Any) -> bool:
+    """CoS 5338/5356 (option B): Savage Attacker, Cleave's automatic second creature and the Light
+    rule's Attack-action requirement apply only in an encounter started with ``origin_feats: true``
+    (opendm sets it). The arena's matches, and every recorded trace, keep the earlier rules until
+    they are turned on everywhere (engine issue, with a re-baseline)."""
+    return isinstance(state, dict) and state.get("origin_feats") is True
+
+
+def _cleave_auto_target(state: dict[str, Any], attacker_id: str, target_id: str, reach_ft: int) -> str | None:
+    """Cleave's second creature when none was named (CoS 5338): a living, conscious hostile other than the
+    first target, within 5 ft of it and within the attacker's reach; the nearest to the attacker, then by id."""
+    combs = state.get("combatants") or {}
+    attacker, target = combs[attacker_id], combs[target_id]
+    side = attacker.get("side")
+    best: tuple[int, str] | None = None
+    for cid, c in combs.items():
+        if cid in (attacker_id, target_id) or not c.get("alive") or int(c.get("hp", 0)) <= 0:
+            continue
+        if side is not None and c.get("side") == side:
+            continue
+        if distance_ft(target["position"], c["position"]) > 5:
+            continue
+        d = distance_ft(attacker["position"], c["position"])
+        if d <= reach_ft and (best is None or (d, cid) < best):
+            best = (d, cid)
+    return best[1] if best else None
+
+
 def path_blockers(mover: dict[str, Any], others: Any) -> set[tuple[int, int]]:
     """Squares `mover` can't move THROUGH (SRD 5.2, Moving Around Other Creatures).
 
@@ -2446,6 +2474,23 @@ def _resolve_single_weapon_attack(
     # Hit -> Roll damage.
     dice_str = _weapon_damage_dice(weapon, two_handed)
     dmg_roll = rng.roll_dice_expr(dice_str, crit=crit)
+    # SRD 5.2 Savage Attacker (origin feat, CoS 5338): once per turn, when he hits with a weapon, roll
+    # the weapon's damage dice twice and use either roll; the engine uses the higher. `savage_attacker_used`
+    # sits in turn_resources only once it's spent, and every turn start clears it for everyone.
+    savage_hook: str | None = None
+    if _origin_feats(state) \
+            and "savage-attacker" in {strip_prefix(str(f)) for f in attacker.get("feats") or ()} \
+            and not attacker["turn_resources"].get("savage_attacker_used"):
+        second = rng.roll_dice_expr(dice_str, crit=crit)
+        first_total, second_total = int(dmg_roll["total"]), int(second["total"])
+        attacker["turn_resources"]["savage_attacker_used"] = True
+        tracker.emit("savage_attacker", actor_id=attacker_id, target_id=target_id, weapon=weapon["slug"],
+                     dice=dice_str, rolls=[list(dmg_roll["rolls"]), list(second["rolls"])],
+                     totals=[first_total, second_total], used=max(first_total, second_total))
+        savage_hook = (f"Savage Attacker: {weapon['name']} damage dice rolled twice ({first_total} and "
+                       f"{second_total}); {attacker['name']} uses {max(first_total, second_total)}.")
+        if second_total > first_total:
+            dmg_roll = second
     raw_dmg_bonus = _weapon_damage_bonus(weapon, atk_ab_mod, omit_positive_mod)
     rage = _rage_effect(attacker)
     if rage is not None and atk_ab == "str":  # SRD 5.2 Rage Damage: attacks using Strength
@@ -2495,8 +2540,10 @@ def _resolve_single_weapon_attack(
         f"{attacker['name']} hits {target['name']} with {weapon['name']}{crit_txt} "
         f"({total_to_hit} vs AC {target_ac}{cover_txt}) for {eff_dmg} {dmg_type} damage.",
     )
+    if savage_hook is not None:
+        tracker.hooks.insert(hit_hook_idx + 1, savage_hook)
     if sa_hook_text is not None:
-        tracker.hooks.insert(hit_hook_idx + 1, sa_hook_text)
+        tracker.hooks.insert(hit_hook_idx + 1 + (savage_hook is not None), sa_hook_text)
     # A smite (#6) can follow a melee hit on the attacker's own turn. Recorded only for casters who know one,
     # so nobody else's state changes. Cleared when turn_resources reset at the start of the next turn.
     if not is_ranged and _knows_on_hit_smite(attacker):
@@ -2508,6 +2555,11 @@ def _resolve_single_weapon_attack(
     # Trigger on-hit 2024 Weapon Masteries. Push, Sap, Slow, Topple and Vex do nothing to a creature this hit
     # just dropped (or that was already at 0 HP): there is no effect to put on it (#27). Cleave is about a
     # second creature, so it still applies; Graze only works on a miss.
+    if mastery == "cleave" and allow_cleave and not cleave_target_id and not is_ranged \
+            and _origin_feats(state) and not attacker["turn_resources"].get("cleave_used"):
+        # CoS 5338: no second creature was named (opendm's attack intent never names one), so the engine
+        # picks it: the living hostile nearest him within 5 ft of the first target and within his reach.
+        cleave_target_id = _cleave_auto_target(state, attacker_id, target_id, reach_ft)
     target_down = not target.get("alive") or int(target.get("hp", 0)) <= 0
     if target_down and mastery in _TARGET_EFFECT_MASTERIES:
         tracker.emit(
@@ -3186,7 +3238,11 @@ def compute_legal_actions(state: dict[str, Any], rules: RulesStore) -> dict[str,
                     if "cast_spell" not in bonus_actions:
                         bonus_actions.append("cast_spell")
 
-        if res.get("bonus_action") and any("light" in (w.get("properties") or []) for w in actor.get("weapons", [])):
+        # SRD 5.2 Light: the extra attack follows an Attack-action attack with a Light weapon this turn
+        # (CoS 5338 / omarchy 5354; with origin_feats only, see _origin_feats).
+        light_ready = not _origin_feats(state) or bool(res.get("light_attack_made"))
+        if res.get("bonus_action") and light_ready \
+                and any("light" in (w.get("properties") or []) for w in actor.get("weapons", [])):
             if "offhand_attack" not in bonus_actions:
                 bonus_actions.append("offhand_attack")
 
@@ -3993,6 +4049,8 @@ def step(
         }
         if ssv >= 3:
             new_state["state_shape_version"] = STATE_SHAPE_VERSION
+        if intent.get("origin_feats") is True:  # CoS 5338/5356: opendm only; see _origin_feats
+            new_state["origin_feats"] = True
         if bounds is not None:
             new_state["bounds"] = bounds
         if terrain is not None:
@@ -4351,6 +4409,10 @@ def step(
         if offhand:
             if "light" not in props:
                 return _invalid(copy.deepcopy(state), f"Off-hand attack requires a Light weapon ('{w_slug}' is not Light).", rules)
+            if _origin_feats(s) and not res.get("light_attack_made"):
+                # SRD 5.2 Light (CoS 5338): only after an Attack-action attack with a Light weapon this turn.
+                return _invalid(copy.deepcopy(state), "An off-hand attack follows an attack with a Light weapon "
+                                "this turn (the Attack action); there hasn't been one.", rules)
             has_nick = mastery_slug == "nick" or any(
                 w.get("mastery") == "nick" and w.get("mastery_active") for w in actor.get("weapons", [])
             )
@@ -5892,6 +5954,7 @@ def step(
             for comb in s["combatants"].values():
                 if isinstance(comb.get("turn_resources"), dict):
                     comb["turn_resources"]["sneak_attack_used"] = False
+                    comb["turn_resources"].pop("savage_attacker_used", None)  # also once per turn
         new_actor["turn_resources"] = _fresh_turn_resources(ssv)
         new_actor["movement_remaining_ft"] = _effective_speed(new_actor, rules)
         tracker.emit("turn_started", actor_id=new_active_id, round=new_round)

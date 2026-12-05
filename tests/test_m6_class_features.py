@@ -181,6 +181,7 @@ def _start(
     bounds: dict[str, int] | None = None,
     terrain: dict[str, Any] | None = None,
     state_shape_version: int | None = None,
+    origin_feats: bool = False,
 ) -> dict[str, Any]:
     intent: dict[str, Any] = {
         "type": "start_encounter",
@@ -194,6 +195,8 @@ def _start(
         intent["terrain"] = terrain
     if state_shape_version is not None:
         intent["state_shape_version"] = state_shape_version
+    if origin_feats:
+        intent["origin_feats"] = True
     res = step(None, intent, rules, roll_overrides=init_rolls)
     assert res["status"] == "ok", f"start_encounter failed: {res.get('error')}"
     return res["state"]
