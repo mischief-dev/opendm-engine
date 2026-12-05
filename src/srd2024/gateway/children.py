@@ -23,6 +23,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .config import GatewayConfig
 from .store import AuditLog, sha256_hex
@@ -67,6 +68,8 @@ class ChildManager:
         self._lock = threading.RLock()
         self._children: dict[str, Child] = {}
         self._spawn_locks: dict[str, threading.Lock] = {}
+        # CoS 5198: demo session processes (demo_front), by session id: [key hash, tester, proc or None]
+        self._demo: dict[str, list[Any]] = {}
 
     # ---- lookup
 
@@ -85,7 +88,43 @@ class ChildManager:
             for c in self._children.values():
                 if secrets.compare_digest(c.key_hash, h) and c.alive():
                     return c.tester_id
+            for sid, (key_hash, tester, proc) in list(self._demo.items()):
+                if proc is not None and proc.poll() is not None:  # the session ended: its key with it
+                    self._demo.pop(sid, None)
+                elif secrets.compare_digest(key_hash, h):
+                    return tester
         return None
+
+    # ---- demo sessions (CoS 5198): demo_front starts them; the broker knows them by their key
+
+    def demo_env(self, session_id: str, tester_id: str, home: Path) -> dict[str, str]:
+        """A demo session process's whole environment: its own broker key, like a playtest child's,
+        valid while that process lives (see :meth:`demo_attach`). Nothing else from this process's env."""
+        child_key = secrets.token_urlsafe(32)
+        with self._lock:
+            self._demo = {s: v for s, v in self._demo.items() if v[2] is None or v[2].poll() is None}
+            self._demo[session_id] = [sha256_hex(child_key), tester_id, None]
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "LANG": "C.UTF-8",
+            "HOME": str(home),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "SRD_BROKER_URL": self.broker_url(),
+            "SRD_BROKER_CHILD_KEY": child_key,
+        }
+        if self.config.rules_path:
+            env["SRD2024_RULES"] = self.config.rules_path
+        self.audit.write("demo_child_key", session=session_id)
+        return env
+
+    def demo_attach(self, session_id: str, proc: Any) -> None:
+        with self._lock:
+            if session_id in self._demo:
+                self._demo[session_id][2] = proc
+
+    def demo_release(self, session_id: str) -> None:
+        with self._lock:
+            self._demo.pop(session_id, None)
 
     def live_testers(self) -> list[str]:
         with self._lock:
@@ -237,11 +276,15 @@ class ChildManager:
         with self._lock:
             kids = list(self._children.values())
             self._children.clear()
+            demo, self._demo = list(self._demo.values()), {}  # CoS 5198: their keys stop working at once
         threads = [threading.Thread(target=self._terminate, args=(c,), kwargs={"reason": reason}) for c in kids]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
+        for _key, _tester, proc in demo:
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
         return len(kids)
 
     def reap_idle(self) -> list[str]:

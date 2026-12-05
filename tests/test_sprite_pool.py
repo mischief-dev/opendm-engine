@@ -190,5 +190,35 @@ class CollectTests(_Pool):
         self.assertTrue((ob / "s1.sqlite").exists())
 
 
+    # ---- CoS 5198: the outbox is srdgw 0700; reads run as srdgw and fail loudly ----------
+
+    def test_a_private_outbox_is_read_as_srdgw(self) -> None:
+        _session(self.outbox("demo-pool-01"), "s1", survey={"nps": 7})
+        self.env["FAKE_SPRITE_PRIVATE"] = "1"
+        dest = self.root / "collected"
+        r = self.collect(dest)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(p.name for p in (dest / "demo").iterdir()), ["s1.json", "s1.sqlite"])
+        self.assertEqual(json.loads((dest / "demo" / "s1.json").read_text())["survey"], {"nps": 7})
+        execs = [c[c.index("--") + 1:] for c in self.log() if c[0] == "exec"]
+        self.assertTrue(execs)
+        for cmd in execs:
+            self.assertEqual(cmd[:4], ["sudo", "-n", "-u", "srdgw"], cmd)
+        self.assertFalse(any(c[:2] == ["file", "pull"] for c in self.log()))
+
+    def test_a_failed_listing_stops_the_run(self) -> None:
+        _session(self.outbox("demo-pool-01"), "s1")
+        r = self.run_(COLLECT, "-o", "org", "-p", "demo-pool", "-d", self.root / "collected", fail="sudo")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("demo-pool-01: can't list", r.stderr)
+        self.assertNotIn("0 new", r.stdout)
+
+    def test_a_missing_outbox_stops_the_run(self) -> None:
+        (self.root / "sprites" / "demo-pool-01").mkdir()  # set up, but no data dir
+        r = self.collect(self.root / "collected")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("can't list", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

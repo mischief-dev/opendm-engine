@@ -147,6 +147,64 @@ class OpenDMConfig:
     platform_secret_file: str
 
 
+@dataclass(frozen=True)
+class DemoConfig:
+    """CoS 5198: the opendm.dev demo front (gateway/demo_front.py) served by this gateway process.
+
+    With it set, the public listener serves the signed demo API (``/v1/*``) and ``/healthz``,
+    nothing else. Each session's process gets its broker access (``SRD_BROKER_URL``,
+    ``SRD_BROKER_CHILD_KEY``) from the gateway's ChildManager, like a playtest child, and its
+    broker runs are charged to the one tester ``tester_handle``. The signing secret is read from
+    ``secret_file`` (mode 600), never argv or this config."""
+
+    secret_file: str
+    run_state: str
+    deadline_epoch: float
+    session_cap: int
+    child_argv: tuple[str, ...]
+    save_dir: str
+    outbox: str
+    module: str = "lamplighters-vault"
+    character: str = "kaelen"
+    tester_handle: str = "demo"
+
+
+DEMO_REQUIRED = ("secret_file", "run_state", "deadline_epoch", "session_cap", "child_argv", "save_dir", "outbox")
+
+
+def _demo(raw: Any, *, dm_enabled: bool, dm_tools: bool, narrator: str, opendm: Any) -> DemoConfig | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ConfigError("demo must be an object.")
+    unknown = set(raw) - set(DemoConfig.__dataclass_fields__)
+    if unknown:
+        raise ConfigError(f"demo: unknown keys {sorted(unknown)}.")
+    missing = [k for k in DEMO_REQUIRED if k not in raw]
+    if missing:
+        raise ConfigError(f"demo is missing {', '.join(missing)}.")
+    # The demo is the AI DM through this gateway's broker: the Master's model calls and its tools.
+    if not (dm_enabled and dm_tools and narrator == "broker"):
+        raise ConfigError("demo needs dm_enabled: true, dm_tools: true and narrator: \"broker\".")
+    if opendm is not None:
+        raise ConfigError("demo and opendm both serve /v1/*: set only one.")
+    argv = raw["child_argv"]
+    if not (isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv)):
+        raise ConfigError("demo.child_argv must be a non-empty list of strings.")
+    for k in ("secret_file", "run_state", "save_dir", "outbox"):
+        if not (isinstance(raw[k], str) and raw[k].startswith("/")):
+            raise ConfigError(f"demo.{k} must be an absolute path.")
+    for k in ("module", "character", "tester_handle"):
+        if k in raw and not (isinstance(raw[k], str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", raw[k])):
+            raise ConfigError(f"demo.{k} must be a lowercase slug.")
+    return DemoConfig(
+        secret_file=raw["secret_file"], run_state=raw["run_state"],
+        deadline_epoch=_num(raw, "deadline_epoch", 0, lo=1, hi=10**11),
+        session_cap=int(_num(raw, "session_cap", 0, lo=1, hi=100_000)),
+        child_argv=tuple(argv), save_dir=raw["save_dir"], outbox=raw["outbox"],
+        **{k: raw[k] for k in ("module", "character", "tester_handle") if k in raw})
+
+
 # Headers that carry a client-supplied, forgeable chain: never accepted as client_ip_header.
 FORBIDDEN_CLIENT_IP_HEADERS = frozenset({"x-forwarded-for", "forwarded", "x-forwarded", "x-client-ip",
                                          "x-cluster-client-ip", "true-client-ip"})
@@ -181,6 +239,8 @@ class GatewayConfig:
     dm_tools: bool = False
     # OpenDM S12: optional loopback reverse-proxy for /v1/*, /play/*, /j/*, /v/*. Off (None) on arena configs.
     opendm: OpenDMConfig | None = None
+    # CoS 5198: the opendm.dev demo front, served by this process. Off (None) by default.
+    demo: DemoConfig | None = None
 
     @property
     def public_host(self) -> str:
@@ -383,4 +443,5 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
         dm_enabled=dm_enabled,
         dm_tools=dm_tools,
         opendm=opendm,
+        demo=_demo(raw.get("demo"), dm_enabled=dm_enabled, dm_tools=dm_tools, narrator=narrator, opendm=opendm),
     )

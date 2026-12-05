@@ -7,9 +7,37 @@ This is the install for `srd-playtest-live`, following the CTO hosting plan rev 
 | `setup.sh` | One-time install inside the live Sprite, as root. It refuses any launcher that isn't the hash-pinned one, and any config that isn't connector mode. |
 | `srd_playtest_launch.py` | The launcher, installed root-owned at `/usr/local/sbin/srd-playtest-launch`. Its SHA-256 is pinned in `LAUNCHER.sha256`; a test fails if they differ. |
 | `pool_fill.sh` | P1: fills the demo pool. It creates `PREFIX-NN` with a label, then closes egress from outside and checks the read-back. Then it pushes, runs `setup.sh` and `--self-test`, and makes a `clean` checkpoint. It skips names that exist, stops at the first failure and never destroys a Sprite. |
-| `pool_collect.sh` | P1: collects finished sessions (`outbox/<id>.done`) from `PREFIX-NN`. Each save's sha256 is checked, it's opened read-only, and it's written to `DEST/demo/<id>.sqlite` with the sidecar `<id>.json`, in 0700 directories. A second run is a no-op. It never destroys or deletes anything. Default outbox: `/srv/srd-playtest/data/outbox` (`--outbox`). |
+| `pool_collect.sh` | P1: collects finished sessions (`outbox/<id>.done`) from `PREFIX-NN`. Each save's sha256 is checked, it's opened read-only, and it's written to `DEST/demo/<id>.sqlite` with the sidecar `<id>.json`, in 0700 directories. A second run is a no-op. It never destroys or deletes anything. Every read on a Sprite runs as `srdgw` (`sudo -n -u srdgw`), because the data dir is `srdgw 0700`, and any failure stops the run (CoS 5198). Default outbox: `/srv/srd-playtest/data/outbox` (`--outbox`). |
 | `network-policy.json` | The Sprite egress policy: only `api.sprites.dev`. It's set from outside, because the Sprite can't change it from inside. |
 | `probe_connector.py`, `probe_policy.py`, `public_window.sh`, `ip_probe_server.py` | The probe tooling, already run on the throwaway at `83e6210` (results on #189). Its script fixes are on #72. |
+
+## Demo mode: the opendm.dev demo front (CoS 5198)
+
+The demo front (`src/srd2024/gateway/demo_front.py`) runs **inside the gateway process**. One process owns the public port. With a `demo` block in `gateway.json`, that port serves only the signed demo API (`/v1/*`) and `/healthz`. Invites (`/i/...`), `/gw/...` and the playtest app all answer 404 (CoS 5214). Each demo session's process gets its broker access (`SRD_BROKER_URL`, `SRD_BROKER_CHILD_KEY`) from the gateway's ChildManager, the same way a playtest child does. The key is its own and works only while that process lives. The process gets nothing else from the gateway's environment. Its broker runs are charged to one fixed tester, `demo`, which the gateway creates on first start. There is no tester per visitor (CoS 5214 (a)).
+
+The `gateway.json` keys demo mode needs (the config refuses to load without them):
+
+| Key | Value | Why |
+|---|---|---|
+| `dm_enabled` | `true` | Demo sessions are AI DM games: broker runs of kind `dm`, one per session (`game_id` = the session id). |
+| `dm_tools` | `true` | The Master's tool turns go through `/broker/v1/gemini/generate` (the `dm_tools.py` allowlist). |
+| `narrator` | `"broker"` | Every model call goes through this gateway's broker on the run's pass, metered by `caps`. |
+| `caps` | `per_run_usd <= per_tester_day_usd <= global_day_usd` (the config enforces this order) | `per_run_usd` caps one session. All demo sessions share the one `demo` tester, so `per_tester_day_usd` is the demo's daily cap inside the gateway. `global_day_usd` caps the gateway as a whole. The Worker's day budget (`web/worker/src/lifecycle.js` in opendm) stays the real cap, so set these at or above it. |
+| `limits.max_runs_per_tester_day` | at least the demo's sessions per day | Every session is at least one run for the `demo` tester. The default is 20. |
+| `opendm` | unset | It also serves `/v1/*`, so the config refuses both together. |
+| `demo` | the object below | |
+
+`demo` keys:
+
+| Key | |
+|---|---|
+| `secret_file` | The Worker's signing secret (`DEMO_SIGNING_KEY` on the Worker side), at least 32 bytes. Owned by `srdgw`, mode 600, under `/srv/srd-playtest/data`. It's never in argv or the config. A secret key put in the config is refused. |
+| `run_state`, `deadline_epoch`, `session_cap` | `demo_limits.RunState`: the run's deadline (unix seconds) and its session cap. After the deadline, every demo request gets 503, also after a restart. |
+| `child_argv` | The session process, with an absolute interpreter path (the launcher's environment is minimal), e.g. `["/opt/srd-playtest/venv/bin/python", "-m", "opendm.demo.child"]`. |
+| `save_dir`, `outbox` | Absolute paths under `/srv/srd-playtest/data`. `outbox` is what `pool_collect.sh --outbox` reads, by default `/srv/srd-playtest/data/outbox`. |
+| `module`, `character`, `tester_handle` | Optional. Defaults: `lamplighters-vault`, `kaelen`, `demo`. |
+
+The kill switch (`srdgw kill on`, or the kill file) stops the demo session at once and makes every route 503, as it does for playtest children.
 
 ## What the launcher guarantees
 
