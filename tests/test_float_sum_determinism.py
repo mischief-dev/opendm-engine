@@ -34,8 +34,9 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures" / "tie_115_fireball_vs_li
 # round 5 (Lyra casts Misty Step there now, so the Fireball/Lightning Bolt tie is covered by FIXTURE). Still an enemy
 # win, and the same on every Python version. Re-pinned for route-aware movement: moves now route around hostile
 # squares and Opportunity Attacks follow the route, which changes this fight's moves. Still an enemy win, and the
-# same with 3.11 summation.
-PINNED_DIGEST = "e9c34cfd4a871fdd1e70adfb0d0689033df68e6fd378277cd02ea3e850579890"
+# same with 3.11 summation. Re-pinned for species traits (CoS 5272): Lyra (elf) now carries
+# species_traits ["fey-ancestry"]; no roll or move changed (no Charmed save in this fight).
+PINNED_DIGEST = "4da6de6705a68b6f9b3f5b2e3580c228a418c799864b0c6c736e614408244d03"
 
 
 def _py311_sum(iterable, start=0):

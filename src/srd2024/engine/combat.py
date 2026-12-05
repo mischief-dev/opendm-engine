@@ -748,6 +748,8 @@ def path_blockers(mover: dict[str, Any], others: Any) -> set[tuple[int, int]]:
         rank = SIZE_RANK.get(str(o.get("size") or "Medium").strip().lower(), 2)
         if abs(rank - my_rank) >= 2:
             continue
+        if rank == my_rank + 1 and _species(mover, "halfling-nimbleness"):  # SRD 5.2 Halfling Nimbleness
+            continue
         pos = o.get("position") or {}
         out.add((int(pos["x"]), int(pos["y"])))
     return out
@@ -1398,6 +1400,45 @@ def _check_exhaustion_death(
     return False
 
 
+# ----------------------------------------------------------------------
+# Species traits (SRD 5.2), CoS 5272: the combat ones the engine resolves. A PC carries
+# `species_traits` only when it has one of these, so other states keep their shape.
+# ----------------------------------------------------------------------
+
+SPECIES_COMBAT_TRAITS = ("adrenaline-rush", "brave", "fey-ancestry", "halfling-nimbleness", "luck",
+                         "relentless-endurance")
+
+
+def _species(combatant: dict[str, Any], slug: str) -> bool:
+    return slug in (combatant.get("species_traits") or ())
+
+
+def _d20(combatant: dict[str, Any] | None, rng: DeterministicRNG, mode: str) -> dict[str, Any]:
+    """A D20 Test's roll. Halfling Luck (SRD 5.2): a 1 on the d20 is rerolled, and the new roll must be
+    used (each die of an Advantage/Disadvantage pair that shows 1 is rerolled once)."""
+    d20 = rng.roll_d20(mode)
+    if combatant is None or not _species(combatant, "luck") or 1 not in d20["rolls"]:
+        return d20
+    first = list(d20["rolls"])
+    rolls = [rng.roll_die(20) if r == 1 else r for r in first]
+    chosen = max(rolls) if d20["mode"] == "advantage" else min(rolls) if d20["mode"] == "disadvantage" else rolls[0]
+    return {**d20, "rolls": rolls, "chosen": chosen, "nat20": chosen == 20, "nat1": chosen == 1,
+            "luck": {"rerolled_from": first}}
+
+
+def _save_against(reason: str, rules: RulesStore) -> set[str]:
+    """The conditions a save is made to avoid or end, read from its reason: a spell's slug (its
+    on-fail conditions) or an end-of-turn save (`end_turn_save_<condition>`)."""
+    r = str(reason or "")
+    if r.startswith("end_turn_save_"):
+        return {r[len("end_turn_save_"):]}
+    spell = rules.get_spell(r) if r else None
+    if isinstance(spell, dict):
+        return {strip_prefix(str(c.get("condition") or "")) for c in spell.get("conditions_applied") or []
+                if isinstance(c, dict) and c.get("trigger") in (None, "on_fail")}
+    return set()
+
+
 def _roll_save(
     state: dict[str, Any],
     target_id: str,
@@ -1410,6 +1451,7 @@ def _roll_save(
     reason: str = "save",
     source_pos: dict[str, int] | None = None,
     ignore_cover: bool = False,
+    against: Any = (),
 ) -> dict[str, Any]:
     target = state["combatants"][target_id]
     ab = strip_prefix(ability)
@@ -1446,6 +1488,13 @@ def _roll_save(
     if ab == "str" and _rage_effect(target) is not None:  # SRD 5.2 Rage: Advantage on Strength saves
         adv_sources.append("rage")
 
+    # SRD 5.2 Brave (halfling) and Fey Ancestry (elf): Advantage on saves to avoid or end Frightened / Charmed.
+    guards = {strip_prefix(str(c)).lower() for c in against or ()} | _save_against(reason, rules)
+    if "frightened" in guards and _species(target, "brave"):
+        adv_sources.append("brave")
+    if "charmed" in guards and _species(target, "fey-ancestry"):
+        adv_sources.append("fey_ancestry")
+
     if ab == "dex":
         has_dodge = any(e.get("kind") == "dodge" for e in target.get("active_effects", []))
         if has_dodge and not _has_modifier_flag(target, "cannot_act", rules) and _effective_speed(target, rules) > 0:
@@ -1478,7 +1527,7 @@ def _roll_save(
                 cover_fields["cover"] = cover_kind
                 cover_fields["cover_save_bonus"] = cover_bonus
 
-    d20 = rng.roll_d20(mode)
+    d20 = _d20(target, rng, mode)
     base_mod = int(target["saves"].get(ab, 0))
     exh_pen = -2 * _exhaustion_level(target)
     bb_bonus, bb_details = _roll_bless_bane(target, "save", rng)
@@ -1653,6 +1702,18 @@ def _apply_damage_parts(
             target["alive"] = False
             tracker.emit("combatant_died", combatant_id=target_id, reason="death_save_failures")
 
+    # SRD 5.2 Relentless Endurance (orc): reduced to 0 HP but not killed outright, drop to 1 HP instead,
+    # once per Long Rest. Instant Death was checked just above, so reaching here means not killed outright.
+    if hp_before > 0 and target["hp"] == 0 and target.get("kind") == "pc" and target.get("alive") \
+            and _species(target, "relentless-endurance"):
+        re_res = (target.get("class_resources") or {}).get("relentless_endurance")
+        if isinstance(re_res, dict) and int(re_res.get("remaining", 0)) >= 1:
+            re_res["remaining"] = int(re_res["remaining"]) - 1
+            target["hp"] = 1
+            tracker.emit("relentless_endurance", combatant_id=target_id, hp_after=1,
+                         uses_left=int(re_res["remaining"]))
+            tracker.hook(f"{target['name']} refuses to fall (Relentless Endurance) and drops to 1 HP instead.")
+
     # Dropping to 0 HP.
     if hp_before > 0 and target["hp"] == 0:
         drop_idx = len(tracker.hooks)  # the 0-HP line goes before the concentration loss it causes (#56)
@@ -1730,6 +1791,7 @@ def _build_pc_combatant(entry: dict[str, Any], *, state_shape_version: int = STA
     wearing_armor = bool(ac_breakdown) and not ac_breakdown.startswith("Unarmored") and "Unarmored Defense" not in ac_breakdown
     traits = {strip_prefix(t) for t in (sb.get("traits") or [])}
     heroic_inspiration = bool(entry.get("heroic_inspiration", "resourceful" in traits))
+    species_traits = sorted(traits & set(SPECIES_COMBAT_TRAITS))
 
     raw_ds = entry.get("death_saves")
     if isinstance(raw_ds, dict):
@@ -1781,6 +1843,8 @@ def _build_pc_combatant(entry: dict[str, Any], *, state_shape_version: int = STA
         "monster_actions": [],
         "spellcasting": spellcasting,
     }
+    if species_traits:  # CoS 5272
+        comb["species_traits"] = species_traits
     # #132: a PC with a Shield starts with it donned, so its Two-Handed weapons are stowed until it doffs it.
     # PCs without a Shield carry none of these keys, so their state keeps its shape.
     shield_bonus = int(sb.get("shield_ac_bonus", 0) or 0)
@@ -1836,6 +1900,12 @@ def _build_pc_combatant(entry: dict[str, Any], *, state_shape_version: int = STA
                 item["max"] = rmax
                 item["remaining"] = rmax
                 class_resources[str(rname)] = item
+        # CoS 5272: species uses ride the class-resource carryover and rest recharges.
+        if "relentless-endurance" in species_traits:
+            class_resources.setdefault("relentless_endurance", {"max": 1, "remaining": 1, "recharge": "long_rest"})
+        if "adrenaline-rush" in species_traits:
+            pb = int(sb.get("proficiency_bonus", 2))
+            class_resources.setdefault("adrenaline_rush", {"max": pb, "remaining": pb, "recharge": "short_rest_all"})
 
         raw_cr_override = entry.get("class_resources")
         if isinstance(raw_cr_override, dict):
@@ -2261,7 +2331,7 @@ def _resolve_single_weapon_attack(
     )
     _consume_effects(state, consume)
 
-    d20 = rng.roll_d20(mode)
+    d20 = _d20(attacker, rng, mode)
     atk_bonus = int(weapon.get("attack_bonus", 0))
     exh_pen = -2 * _exhaustion_level(attacker)
     bb_bonus, bb_details = _roll_bless_bane(attacker, "attack", rng)
@@ -2978,7 +3048,8 @@ def _resolve_monster_action(
     if isinstance(save_block, dict) and conds_ir:
         r_ab = strip_prefix(save_block.get("ability") or "con")
         r_dc = int(save_block.get("dc") or 10)
-        save_ev = _roll_save(state, tid, r_ab, r_dc, rules, rng, tracker, reason=f"{act_name}_rider")
+        save_ev = _roll_save(state, tid, r_ab, r_dc, rules, rng, tracker, reason=f"{act_name}_rider",
+                             against=[c.get("condition") if isinstance(c, dict) else c for c in conds_ir])
         rider_idx = len(tracker.hooks)
         applied: list[str] = []
         if not save_ev["success"]:
@@ -3137,6 +3208,14 @@ def compute_legal_actions(state: dict[str, Any], rules: RulesStore) -> dict[str,
                 and int((cr.get("rage") or {}).get("remaining", 0)) >= 1
             ):
                 class_features.append("rage")
+                if "class_feature" not in bonus_actions:
+                    bonus_actions.append("class_feature")
+            if (
+                _species(actor, "adrenaline-rush")
+                and res.get("bonus_action")
+                and int((cr.get("adrenaline_rush") or {}).get("remaining", 0)) >= 1
+            ):
+                class_features.append("adrenaline_rush")
                 if "class_feature" not in bonus_actions:
                     bonus_actions.append("class_feature")
             if (
@@ -3879,7 +3958,7 @@ def step(
             adv = "invisible" in conds
             disadv = "incapacitated" in conds
             mode = "normal" if (adv and disadv) else ("advantage" if adv else ("disadvantage" if disadv else "normal"))
-            d20 = rng.roll_d20(mode)
+            d20 = _d20(comb, rng, mode)
             init_mod = int(comb.get("initiative_bonus", comb["ability_mods"]["dex"]))
             exh_pen = -2 * _exhaustion_level(comb)
             init_total = int(d20["chosen"]) + init_mod + exh_pen
@@ -5014,7 +5093,7 @@ def step(
                     disadvantage_override=bool(intent.get("disadvantage_override", False)),
                 )
                 _consume_effects(s, consume)
-                d20 = rng.roll_d20(mode)
+                d20 = _d20(actor, rng, mode)
                 exh_pen = -2 * _exhaustion_level(actor)
                 bb_bonus, bb_details = _roll_bless_bane(actor, "attack", rng)
                 total_to_hit = int(d20["chosen"]) + spell_atk + exh_pen + bb_bonus
@@ -5827,7 +5906,7 @@ def step(
                 and new_actor.get("alive")
                 and int(new_actor["death_saves"]["successes"]) < 3
             ):
-                ds_roll = rng.roll_d20("normal")
+                ds_roll = _d20(new_actor, rng, "normal")
                 val = int(ds_roll["chosen"])
                 if ds_roll["nat20"]:
                     new_actor["hp"] = 1
@@ -6045,6 +6124,37 @@ def step(
             tracker.emit("class_feature_used", actor_id=actor_id, feature="rage",
                          uses_left=int(r_res["remaining"]), damage_bonus=int(r_res.get("damage_bonus", 2)))
             tracker.hook(f"{actor['name']} flies into a Rage.")
+            s["rng"] = rng.to_dict()
+            return {
+                "status": "ok",
+                "error": None,
+                "events": tracker.events,
+                "state_diff": tracker.build_diff(s),
+                "state": s,
+                "legal_actions": compute_legal_actions(s, rules),
+                "narrative_hooks": tracker.hooks,
+            }
+
+        # O. Orc — Adrenaline Rush (SRD 5.2, CoS 5272): the Dash action as a Bonus Action, and Temporary Hit
+        #    Points equal to the Proficiency Bonus. PB uses, all regained on a Short or Long Rest.
+        if feature in ("adrenaline_rush", "adrenaline-rush"):
+            if not _species(actor, "adrenaline-rush"):
+                return _invalid(copy.deepcopy(state), f"{actor_id} does not have Adrenaline Rush.", rules)
+            if not res.get("bonus_action"):
+                return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining for Adrenaline Rush.", rules)
+            ar_res = cr.get("adrenaline_rush")
+            if not isinstance(ar_res, dict) or int(ar_res.get("remaining", 0)) < 1:
+                return _invalid(copy.deepcopy(state), f"{actor_id} has no Adrenaline Rush uses remaining.", rules)
+            res["bonus_action"] = False
+            ar_res["remaining"] = int(ar_res["remaining"]) - 1
+            added = _effective_speed(actor, rules)
+            actor["movement_remaining_ft"] = int(actor.get("movement_remaining_ft", 0)) + added
+            pb = int(actor.get("proficiency_bonus", 2))
+            actor["temp_hp"] = max(int(actor.get("temp_hp", 0)), pb)  # Temporary HP don't stack: keep the higher
+            tracker.emit("class_feature_used", actor_id=actor_id, feature="adrenaline_rush",
+                         uses_left=int(ar_res["remaining"]), added_movement_ft=added, temp_hp=pb)
+            tracker.hook(f"{actor['name']} surges with an Adrenaline Rush, Dashing (+{added} ft) and gaining "
+                         f"{pb} Temporary Hit Points.")
             s["rng"] = rng.to_dict()
             return {
                 "status": "ok",

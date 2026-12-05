@@ -168,6 +168,7 @@ COMBAT_EVENT_TYPES: tuple[str, ...] = (
     "pc_unconscious",
     "rage_ended",
     "reaction_parry",
+    "relentless_endurance",
     "saving_throw",
     "shield_doffed",
     "shield_donned",
