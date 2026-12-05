@@ -1221,6 +1221,8 @@ def _combatant_to_start_entry(comb: dict[str, Any]) -> dict[str, Any]:
         "extra_attacks": int(comb.get("extra_attacks", 1)),
         "features": list(comb.get("features", [])),
         "feats": list(comb.get("feats", [])),
+        # CoS 5272: the species traits the engine resolves (Luck, Brave, Relentless Endurance, ...).
+        "traits": list(comb.get("species_traits") or []),
         # #132: a shielded PC's Two-Handed weapons sit in `stowed_weapons`; the statblock lists every weapon.
         "weapon_profiles": copy.deepcopy(list(comb.get("weapons", [])) + list(comb.get("stowed_weapons") or [])),
         "spellcasting": copy.deepcopy(comb.get("spellcasting")),

@@ -1,0 +1,251 @@
+{
+ "aldric": {
+  "ability_method": "point_buy",
+  "asi_choices": [],
+  "background": "acolyte",
+  "background_asi": {
+   "cha": 2,
+   "wis": 1
+  },
+  "base_abilities": {
+   "cha": 13,
+   "con": 12,
+   "dex": 11,
+   "int": 9,
+   "str": 15,
+   "wis": 12
+  },
+  "cantrips": [],
+  "class": "paladin",
+  "equipment": {
+   "armor": "chain-mail",
+   "shield": true,
+   "weapons": [
+    "longsword",
+    "javelin"
+   ]
+  },
+  "extra_origin_feat": "alert",
+  "hp_method": "fixed",
+  "level": 1,
+  "name": "Aldric",
+  "origin_feat": "magic-initiate",
+  "prepared_spells": [
+   "bless",
+   "divine-smite"
+  ],
+  "size": "Medium",
+  "skill_proficiencies": [
+   "insight",
+   "religion",
+   "athletics",
+   "persuasion",
+   "perception"
+  ],
+  "species": "human",
+  "subclass": null,
+  "subspecies": null,
+  "weapon_mastery_weapons": [
+   "longsword",
+   "javelin"
+  ]
+ },
+ "bram": {
+  "ability_method": "point_buy",
+  "asi_choices": [],
+  "background": "soldier",
+  "background_asi": {
+   "con": 1,
+   "str": 2
+  },
+  "base_abilities": {
+   "cha": 8,
+   "con": 14,
+   "dex": 14,
+   "int": 8,
+   "str": 15,
+   "wis": 12
+  },
+  "cantrips": [],
+  "class": "fighter",
+  "equipment": {
+   "armor": "chain-mail",
+   "shield": true,
+   "weapons": [
+    "longsword",
+    "shortbow",
+    "javelin"
+   ]
+  },
+  "extra_origin_feat": "alert",
+  "fighting_style": "defense",
+  "hp_method": "fixed",
+  "level": 1,
+  "name": "Bram Ironhand",
+  "origin_feat": "savage-attacker",
+  "prepared_spells": [],
+  "size": "Medium",
+  "skill_proficiencies": [
+   "athletics",
+   "intimidation",
+   "perception",
+   "survival",
+   "acrobatics"
+  ],
+  "species": "human",
+  "subclass": null,
+  "subspecies": null,
+  "weapon_mastery_weapons": [
+   "longsword",
+   "shortbow",
+   "javelin"
+  ]
+ },
+ "kaelen": {
+  "ability_method": "standard_array",
+  "asi_choices": [],
+  "background": "criminal",
+  "background_asi": {
+   "con": 1,
+   "dex": 2
+  },
+  "base_abilities": {
+   "cha": 10,
+   "con": 14,
+   "dex": 15,
+   "int": 12,
+   "str": 8,
+   "wis": 13
+  },
+  "cantrips": [],
+  "class": "rogue",
+  "equipment": {
+   "armor": "studded-leather-armor",
+   "shield": false,
+   "weapons": [
+    "shortsword",
+    "dagger",
+    "shortbow"
+   ]
+  },
+  "hp_method": "fixed",
+  "level": 1,
+  "name": "Kaelen Whisper",
+  "origin_feat": "alert",
+  "prepared_spells": [],
+  "size": "Small",
+  "skill_proficiencies": [
+   "stealth",
+   "sleight-of-hand",
+   "acrobatics",
+   "perception",
+   "investigation",
+   "deception"
+  ],
+  "species": "halfling",
+  "subclass": null,
+  "subspecies": null,
+  "weapon_mastery_weapons": [
+   "shortsword",
+   "dagger"
+  ]
+ },
+ "talia": {
+  "ability_method": "standard_array",
+  "asi_choices": [],
+  "background": "sage",
+  "background_asi": {
+   "con": 1,
+   "int": 2
+  },
+  "base_abilities": {
+   "cha": 10,
+   "con": 13,
+   "dex": 14,
+   "int": 15,
+   "str": 8,
+   "wis": 12
+  },
+  "cantrips": [
+   "fire-bolt",
+   "ray-of-frost",
+   "acid-splash"
+  ],
+  "class": "wizard",
+  "equipment": {
+   "armor": null,
+   "shield": false,
+   "weapons": [
+    "quarterstaff",
+    "dagger"
+   ]
+  },
+  "hp_method": "fixed",
+  "level": 1,
+  "name": "Talia Spark",
+  "origin_feat": "magic-initiate",
+  "prepared_spells": [
+   "shield",
+   "magic-missile",
+   "mage-armor",
+   "burning-hands"
+  ],
+  "size": "Medium",
+  "skill_proficiencies": [
+   "arcana",
+   "history",
+   "investigation",
+   "insight"
+  ],
+  "species": "elf",
+  "subclass": null,
+  "subspecies": "elven-lineage-high-elf"
+ },
+ "torin": {
+  "ability_method": "point_buy",
+  "asi_choices": [],
+  "background": "soldier",
+  "background_asi": {
+   "con": 1,
+   "str": 2
+  },
+  "base_abilities": {
+   "cha": 8,
+   "con": 14,
+   "dex": 14,
+   "int": 8,
+   "str": 15,
+   "wis": 12
+  },
+  "cantrips": [],
+  "class": "barbarian",
+  "equipment": {
+   "armor": null,
+   "shield": false,
+   "weapons": [
+    "greataxe",
+    "handaxe",
+    "javelin"
+   ]
+  },
+  "hp_method": "fixed",
+  "level": 1,
+  "name": "Torin Ironhide",
+  "origin_feat": "savage-attacker",
+  "prepared_spells": [],
+  "size": "Medium",
+  "skill_proficiencies": [
+   "athletics",
+   "intimidation",
+   "perception",
+   "survival"
+  ],
+  "species": "orc",
+  "subclass": null,
+  "subspecies": null,
+  "weapon_mastery_weapons": [
+   "greataxe",
+   "handaxe"
+  ]
+ }
+}

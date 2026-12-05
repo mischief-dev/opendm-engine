@@ -97,6 +97,7 @@ KNOWN_OPTIONAL_COMBATANT_KEYS = frozenset(
         "shield_ac_bonus",  # #132: only PCs with a Shield
         "shield_donned",
         "slots_max",
+        "species_traits",  # CoS 5272: only PCs with a combat species trait
         "stowed_weapons",
         "subclass",
         "traits_ir",
