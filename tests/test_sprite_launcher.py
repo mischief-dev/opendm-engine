@@ -587,6 +587,33 @@ class TestPinsAndSetup(unittest.TestCase):
 
     GOOD = {"data_dir": "/srv/srd-playtest/data", "provider": {"auth": "none", "api": "gemini"}}
 
+    def test_setup_runs_only_on_the_exact_playtest_sprites(self) -> None:
+        """CoS 5846: setup's hostname guard is an exact allowlist, fail closed: the live pool and the
+        canary. A prefix match let any srd-playtest-live* name through. Not a dry run: the guard is
+        real, and a passing name stops at the next guard (not root), before anything is done."""
+        good = ["srd-playtest-live-01", "srd-playtest-live-02", "srd-playtest-live-03", "srd-canary-01"]
+        bad = ["srd-playtest-live", "srd-playtest-live-04", "srd-playtest-live-0", "srd-playtest-live-01x",
+               "srd-playtest-live-01.internal", "srd-canary-02", "srd-canary-01x", "srd-canary", "srdtest-dryrun",
+               "xsrd-playtest-live-01", "localhost", ""]
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "app.tar").write_bytes(b"")
+        (tmp / "gateway.json").write_text(json.dumps(self.GOOD))
+        fake = tmp / "bin"
+        fake.mkdir()
+        for host in good + bad:
+            with self.subTest(hostname=host):
+                (fake / "hostname").write_text(f"#!/bin/sh\nprintf '%s\\n' '{host}'\n")
+                (fake / "hostname").chmod(0o755)
+                p = subprocess.run(["bash", str(SPRITE_DIR / "setup.sh"), str(tmp / "app.tar"), str(tmp / "gateway.json"),
+                                    "a" * 40], capture_output=True, text=True, timeout=60,
+                                   env={**os.environ, "DRY_RUN": "0", "PATH": f"{fake}:{os.environ['PATH']}"})
+                self.assertNotEqual(p.returncode, 0)
+                refused = "isn't a playtest Sprite" in p.stderr
+                self.assertEqual(refused, host in bad, p.stderr)
+                if host in good and os.getuid() != 0:
+                    self.assertIn("run as root", p.stderr)
+
     def test_dry_run_lists_the_hardened_install_then_self_test_then_service(self) -> None:
         p = self._setup(self.GOOD)
         self.assertEqual(p.returncode, 0, p.stderr)
