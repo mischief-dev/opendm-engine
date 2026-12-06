@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import secrets
 import sys
 import tempfile
@@ -25,14 +26,14 @@ SECRET = b"k" * 32
 
 class _Rig:
     def __init__(self, tmp: Path, *, run_s: float = 600, cap: int = 3, spend=None, extra_argv=(),
-                 child_env=None) -> None:
+                 child_env=None, lane_env=None) -> None:
         self.tmp = tmp
         self.logged: list[str] = []
         self.run = RunState(tmp / "run.json", deadline_epoch=time.time() + run_s, session_cap=cap)
         self.front = DemoFront(verifier=Verifier(SECRET), run=self.run,
                                child_argv=[sys.executable, str(FAKE), *extra_argv],
                                save_dir=tmp, outbox=tmp / "outbox", spend=spend, child_env=child_env,
-                               log=self.logged.append)
+                               log=self.logged.append, lane_env=lane_env)
         self.srv = make_server(self.front)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.port = self.srv.server_address[1]
@@ -189,6 +190,68 @@ class DemoFrontTests(unittest.TestCase):
         self.assertEqual([e["event"] for e in _events(r.call("POST", f"/v1/sessions/{sid}/end"))], ["end"])
         time.sleep(0.3)
         self.assertEqual(r.call("POST", "/v1/sessions", NEW).status, 503)
+
+    # ---- opendm CoS 6172 (B1): the paid lane
+
+    def _paid_env(self) -> tuple[list[str], dict]:
+        made: list[str] = []
+
+        def env(sid: str) -> dict[str, str]:
+            made.append(sid)
+            return {**os.environ, "SRD_BROKER_CHILD_KEY": "paid-lane-child-key"}
+        return made, {"paid": env}
+
+    def test_6172_a_paid_session_plays_under_its_lane_env_and_takes_no_demo_unit(self) -> None:
+        made, lanes = self._paid_env()
+        r = self.rig(cap=1, lane_env=lanes)
+        resp = r.call("POST", "/v1/sessions", {**NEW, "lane": "paid"})
+        self.assertEqual(resp.status, 200)
+        sid = _events(resp)[0]["data"]["session_id"]
+        self.assertEqual(made, [sid], "the paid lane's own environment (its tester's broker key)")
+        self.assertEqual(r.front.current.lane, "paid")
+        self.assertEqual([e["event"] for e in _events(r.call("POST", f"/v1/sessions/{sid}/end"))], ["end"])
+        time.sleep(0.3)
+        demo = r.call("POST", "/v1/sessions", NEW)  # cap=1: still there, the paid game took none of it
+        self.assertEqual(demo.status, 200)
+        dsid = _events(demo)[0]["data"]["session_id"]
+        self.assertEqual(made, [sid], "a demo session never gets the paid environment")
+        self.assertEqual([e["event"] for e in _events(r.call("POST", f"/v1/sessions/{dsid}/end"))], ["end"])
+        time.sleep(0.3)
+        self.assertEqual(r.call("POST", "/v1/sessions", NEW).status, 503, "the demo's unit is used")
+        again = r.call("POST", "/v1/sessions", {**NEW, "lane": "paid"})
+        self.assertEqual(again.status, 200, "the demo's session cap never refuses a paid game")
+        again.read()
+
+    def test_6172_the_demo_run_ending_ends_the_demo_lane_only(self) -> None:
+        made, lanes = self._paid_env()
+        r = self.rig(run_s=1.0, lane_env=lanes)
+        sid = _events(r.call("POST", "/v1/sessions", {**NEW, "lane": "paid"}))[0]["data"]["session_id"]
+        time.sleep(1.3)  # the demo run's deadline passes
+        demo = r.call("POST", "/v1/sessions", NEW)
+        self.assertEqual((demo.status, json.loads(demo.read())["error"]["message"]), (503, "the demo is over"))
+        turn = r.call("POST", f"/v1/sessions/{sid}/turns", {"input": "look"})
+        self.assertEqual(turn.status, 200, "a paid game keeps playing past the demo's deadline")
+        self.assertEqual([e["event"] for e in _events(turn)], ["status", "text"])
+        self.assertIsNone(r.front.current.proc.poll(), "and its process wasn't stopped")
+        self.assertEqual([e["event"] for e in _events(r.call("POST", f"/v1/sessions/{sid}/end"))], ["end"])
+        time.sleep(0.3)
+        nxt = r.call("POST", "/v1/sessions", {**NEW, "lane": "paid"})
+        self.assertEqual(nxt.status, 200, "a new paid game starts after the demo is over")
+        nxt.read()
+
+    def test_6172_an_unknown_or_unconfigured_lane_is_bad_input(self) -> None:
+        plain = self.rig()
+        resp = plain.call("POST", "/v1/sessions", {**NEW, "lane": "paid"})
+        self.assertEqual((resp.status, json.loads(resp.read())["error"]["code"]), (400, "bad_input"))
+        plain.close()
+        _, lanes = self._paid_env()
+        (self.tmp / "b").mkdir()
+        r = _Rig(self.tmp / "b", lane_env=lanes)
+        self.addCleanup(r.close)
+        for lane in ("vip", 5, None, ""):
+            resp = r.call("POST", "/v1/sessions", {**NEW, "lane": lane})
+            self.assertEqual((resp.status, json.loads(resp.read())["error"]["code"]), (400, "bad_input"), lane)
+        self.assertIsNone(r.front.current, "nothing started")
 
     def _gone(self, proc, within: float) -> bool:
         """True once ``proc`` has exited and been reaped by the gateway: no /proc entry (a zombie

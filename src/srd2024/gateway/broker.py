@@ -204,26 +204,45 @@ class Broker:
         self._lock = threading.RLock()
         self._inflight: dict[str, tuple[str, float]] = {}  # call id -> (run_id, reserved usd)
         self._inflight_seq = 0
+        # opendm CoS 6172 (B1): the paid lane's tester ids (the gateway's demo front sets it)
+        self.paid_testers: set[str] = set()
 
     # ---- helpers
 
-    def _reserved(self, *, run_id: str | None = None, tester_id: str | None = None) -> float:
+    def _reserved(self, *, run_id: str | None = None, tester_id: str | None = None,
+                  paid: bool | None = None) -> float:
         total = 0.0
         for rid, usd in self._inflight.values():
             if run_id is not None and rid != run_id:
                 continue
-            if tester_id is not None:
+            if tester_id is not None or paid is not None:
                 r = self.store.run(rid)
-                if r is None or r["tester_id"] != tester_id:
+                if r is None:
+                    continue
+                if tester_id is not None and r["tester_id"] != tester_id:
+                    continue
+                if paid is not None and (str(r["tester_id"]) in self.paid_testers) != paid:
                     continue
             total += usd
         return total
+
+    def _global_left(self, tester_id: str) -> float:
+        """The day cap left for this tester's lane (opendm CoS 6172, B1). A paid-lane tester spends
+        from caps.paid_global_day_usd, counting only the paid lane's spend; everyone else from
+        caps.global_day_usd, counting everyone else's. With no paid testers, global_day_usd and all
+        spend, as before."""
+        caps = self.config.caps
+        if not self.paid_testers:
+            return caps.global_day_usd - self.store.spent_today() - self._reserved()
+        paid = str(tester_id) in self.paid_testers
+        cap = caps.paid_global_day_usd if paid else caps.global_day_usd
+        return cap - self.store.spent_today(lane=self.paid_testers, paid=paid) - self._reserved(paid=paid)
 
     def daily_headroom(self, tester_id: str) -> float:
         caps = self.config.caps
         with self._lock:
             tester_left = caps.per_tester_day_usd - self.store.spent_today(tester_id) - self._reserved(tester_id=tester_id)
-            global_left = caps.global_day_usd - self.store.spent_today() - self._reserved()
+            global_left = self._global_left(tester_id)
         return min(tester_left, global_left)
 
     def min_call_cost(self) -> float:
@@ -630,7 +649,7 @@ class Broker:
         with self._lock:
             run_left = caps.per_run_usd - float(self.store.run(run_id)["cost_usd"]) - self._reserved(run_id=run_id)
             tester_left = caps.per_tester_day_usd - self.store.spent_today(tester_id) - self._reserved(tester_id=tester_id)
-            global_left = caps.global_day_usd - self.store.spent_today() - self._reserved()
+            global_left = self._global_left(tester_id)
             which = ("run" if reserve > run_left else "tester_day" if reserve > tester_left
                      else "global_day" if reserve > global_left else None)
             if which is not None:

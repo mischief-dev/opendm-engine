@@ -338,15 +338,24 @@ class Gateway:
 
     def _build_demo(self) -> Any:
         """CoS 5198: the demo front, in this process, behind the public listener. Its sessions' broker
-        runs are charged to one fixed tester (CoS 5214 (a)); their keys come from ChildManager."""
+        runs are charged to one fixed tester per lane (CoS 5214 (a); the paid lane's own, opendm CoS 6172);
+        their keys come from ChildManager."""
         from .demo_front import DemoFront, Verifier, read_secret
         from .demo_limits import RunState
 
         d = self.config.demo
         assert d is not None
-        row = self.store.tester_by_handle(d.tester_handle)
-        tester_id = str(row["id"]) if row is not None else self.store.create_tester(
-            d.tester_handle, start_tokens=0, token_ttl_days=1)
+
+        def tester(handle: str) -> str:
+            row = self.store.tester_by_handle(handle)
+            return str(row["id"]) if row is not None else self.store.create_tester(
+                handle, start_tokens=0, token_ttl_days=1)
+
+        tester_id = tester(d.tester_handle)
+        # opendm CoS 6172 (B1): the paid lane's sessions are charged to their own tester, whose spend
+        # counts toward caps.paid_global_day_usd and never the demo's global_day_usd.
+        paid_id = tester(d.paid_tester_handle)
+        self.broker.paid_testers = {paid_id}
         save_dir = Path(d.save_dir)
         return DemoFront(
             verifier=Verifier(read_secret(Path(d.secret_file))),
@@ -354,6 +363,7 @@ class Gateway:
             child_argv=list(d.child_argv), save_dir=save_dir, outbox=Path(d.outbox),
             module=d.module, character=d.character, spend=self.store.game_spend,
             child_env=lambda sid: self.children.demo_env(sid, tester_id, save_dir),
+            lane_env={"paid": lambda sid: self.children.demo_env(sid, paid_id, save_dir)},
             on_spawn=self.children.demo_attach, log=lambda line: self.access_log(line))
 
     @property

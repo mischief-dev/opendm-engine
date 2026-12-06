@@ -116,6 +116,10 @@ class Caps:
     per_run_usd: float = 1.00  # Patrick, Nov 29 (#215); was 0.50
     per_tester_day_usd: float = 2.00
     global_day_usd: float = 25.00  # Patrick, Nov 28
+    # opendm CoS 6172/6175 (B1): the paid lane's own day cap. Its testers' spend counts here, and
+    # never toward global_day_usd; theirs never toward this. Patrick names the amount (config);
+    # the default is no more than $10.
+    paid_global_day_usd: float = 10.00
 
 
 @dataclass(frozen=True)
@@ -195,6 +199,8 @@ class DemoConfig:
     module: str = "lamplighters-vault"
     character: str = "kaelen"
     tester_handle: str = "demo"
+    # opendm CoS 6172 (B1): the tester the paid lane's sessions are charged to (caps.paid_global_day_usd)
+    paid_tester_handle: str = "paid"
 
 
 DEMO_REQUIRED = ("secret_file", "run_state", "deadline_epoch", "session_cap", "child_argv", "save_dir", "outbox")
@@ -222,7 +228,7 @@ def _demo(raw: Any, *, dm_enabled: bool, dm_tools: bool, narrator: str, opendm: 
     for k in ("secret_file", "run_state", "save_dir", "outbox"):
         if not (isinstance(raw[k], str) and raw[k].startswith("/")):
             raise ConfigError(f"demo.{k} must be an absolute path.")
-    for k in ("module", "character", "tester_handle"):
+    for k in ("module", "character", "tester_handle", "paid_tester_handle"):
         if k in raw and not (isinstance(raw[k], str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", raw[k])):
             raise ConfigError(f"demo.{k} must be a lowercase slug.")
     return DemoConfig(
@@ -230,7 +236,7 @@ def _demo(raw: Any, *, dm_enabled: bool, dm_tools: bool, narrator: str, opendm: 
         deadline_epoch=_num(raw, "deadline_epoch", 0, lo=1, hi=10**11),
         session_cap=int(_num(raw, "session_cap", 0, lo=1, hi=100_000)),
         child_argv=tuple(argv), save_dir=raw["save_dir"], outbox=raw["outbox"],
-        **{k: raw[k] for k in ("module", "character", "tester_handle") if k in raw})
+        **{k: raw[k] for k in ("module", "character", "tester_handle", "paid_tester_handle") if k in raw})
 
 
 # Headers that carry a client-supplied, forgeable chain: never accepted as client_ip_header.
@@ -396,9 +402,12 @@ def config_from_dict(raw: dict[str, Any], *, base_dir: Path | None = None) -> Ga
         per_run_usd=_num(c, run_key, 1.00, lo=0.01, hi=10),
         per_tester_day_usd=_num(c, day_key, 2.00, lo=0.01, hi=100),
         global_day_usd=_num(c, "global_day_usd", 25.00, lo=0.01, hi=1000),
+        paid_global_day_usd=_num(c, "paid_global_day_usd", 10.00, lo=0.01, hi=1000),
     )
     if not (caps.per_run_usd <= caps.per_tester_day_usd <= caps.global_day_usd):
         raise ConfigError("caps must satisfy per_run_usd <= per_tester_day_usd <= global_day_usd.")
+    if not caps.per_run_usd <= caps.per_tester_day_usd <= caps.paid_global_day_usd:
+        raise ConfigError("caps must satisfy per_run_usd <= per_tester_day_usd <= paid_global_day_usd.")
 
     lraw = raw.get("limits") or {}
     d = Limits()

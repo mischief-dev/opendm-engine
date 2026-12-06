@@ -15,7 +15,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -391,9 +391,25 @@ class Store:
                        (tester_id, utc_day_start(self.now())))
         return int(row["n"]) if row else 0
 
-    def spent_today(self, tester_id: str | None = None) -> float:
+    def spent_today(self, tester_id: str | None = None, *, lane: Collection[str] | None = None,
+                    paid: bool = False) -> float:
+        """Today's spend: one tester's, or everyone's. opendm CoS 6172: with ``lane`` (the paid lane's
+        tester ids), only theirs (``paid``) or everyone else's."""
         start = utc_day_start(self.now())
-        if tester_id is None:
+        if tester_id is None and lane is not None:
+            ids = sorted(lane)
+            marks = ",".join("?" * len(ids))
+            if paid:
+                if not ids:
+                    return 0.0
+                row = self.one(f"SELECT COALESCE(SUM(cost_usd),0) AS c FROM calls WHERE ts>=? AND tester_id IN ({marks})",
+                               (start, *ids))
+            elif ids:
+                row = self.one("SELECT COALESCE(SUM(cost_usd),0) AS c FROM calls WHERE ts>=? "
+                               f"AND (tester_id IS NULL OR tester_id NOT IN ({marks}))", (start, *ids))
+            else:
+                row = self.one("SELECT COALESCE(SUM(cost_usd),0) AS c FROM calls WHERE ts>=?", (start,))
+        elif tester_id is None:
             row = self.one("SELECT COALESCE(SUM(cost_usd),0) AS c FROM calls WHERE ts>=?", (start,))
         else:
             row = self.one("SELECT COALESCE(SUM(cost_usd),0) AS c FROM calls WHERE tester_id=? AND ts>=?",

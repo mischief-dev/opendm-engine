@@ -104,6 +104,18 @@ class DemoServiceTests(unittest.TestCase):
         self.assertEqual(end["event"], "end")
         self.assertAlmostEqual(end["data"]["spent_usd"], cost)
 
+    def test_6172_a_paid_lane_session_is_charged_to_the_paid_tester_and_its_own_day_cap(self) -> None:
+        paid = str(self.gw.store.tester_by_handle("paid")["id"])
+        self.assertEqual(self.gw.broker.paid_testers, {paid})
+        (session,) = _events(self.call("POST", "/v1/sessions", {**NEW, "lane": "paid"}))
+        sid = session["data"]["session_id"]
+        self.assertEqual(self.gw.demo.current.lane, "paid")
+        run = self.gw.store.one("SELECT tester_id, game_id FROM runs")
+        self.assertEqual((str(run["tester_id"]), run["game_id"]), (paid, sid), "the paid tester, not the demo's")
+        self.assertNotEqual(paid, str(self.gw.store.tester_by_handle("demo")["id"]))
+        (end,) = _events(self.call("POST", f"/v1/sessions/{sid}/end"))
+        self.assertEqual(end["event"], "end")
+
     def test_the_session_s_key_dies_with_it(self) -> None:
         (session,) = _events(self.call("POST", "/v1/sessions", NEW))
         sid = session["data"]["session_id"]

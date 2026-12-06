@@ -118,6 +118,7 @@ class _Session:
     backstop: Backstop | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     ended: bool = False
+    lane: str = "demo"  # opendm CoS 6172 (B1): whose tester, broker cap and RunState it plays under
 
 
 _SECRETISH_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.I)
@@ -160,7 +161,8 @@ class DemoFront:
                  spend: Callable[[str], float | None] | None = None,
                  child_env: Callable[[str], Mapping[str, str]] | None = None,
                  on_spawn: Callable[[str, subprocess.Popen], None] | None = None,
-                 log: Callable[[str], None] | None = None) -> None:
+                 log: Callable[[str], None] | None = None,
+                 lane_env: Mapping[str, Callable[[str], Mapping[str, str]]] | None = None) -> None:
         self.verifier, self.run, self.child_argv = verifier, run, list(child_argv)
         self.save_dir, self.outbox, self.module, self.character = Path(save_dir), Path(outbox), module, character
         self.end_grace_s = END_GRACE_S
@@ -172,6 +174,12 @@ class DemoFront:
         # broker key) comes from the gateway's ChildManager, which learns the process in on_spawn.
         # Unset (the standalone entrypoint, tests): this process's environment, as before.
         self.child_env, self.on_spawn = child_env, on_spawn
+        # opendm CoS 6172 (B1): the lanes besides "demo" this front plays, each with its session
+        # process environment (in the gateway: a broker key charged to that lane's own tester). The
+        # Worker names one in the signed create body ("lane"); none named is the demo. RunState
+        # (the demo run's deadline and session cap) is the demo lane's only: a paid game neither
+        # claims a unit of it nor ends when the demo run is over.
+        self.lane_env = dict(lane_env or {})
         # CoS 5298: where a session process's stderr goes (redacted); the gateway passes its own log.
         self.log = log or _stderr_line
         self._lock = threading.Lock()
@@ -184,23 +192,30 @@ class DemoFront:
         principal = self.verifier.principal(method, path, headers, body)
         if principal is None:
             return _err("unauthorized", "not signed by the Worker")
-        if not self.run.check():
-            self._stop_current()
-            return _err("unavailable", "the demo is over")
         try:
             req = json.loads(body) if body else {}
         except ValueError:
+            req = None
+        create = method == "POST" and path == "/v1/sessions"
+        m = None if create else _SESSION_PATH.match(path)
+        s = self.current
+        mine = m is not None and s is not None and s.sid == m.group(1) and s.principal == principal
+        lane = (req.get("lane", "demo") if create and isinstance(req, dict)
+                else s.lane if mine and s is not None else "demo")
+        if lane == "demo" and not self.run.check():  # CoS 6172: the demo run's end is the demo lane's
+            if s is not None and s.lane == "demo":
+                self._stop_current()
+            return _err("unavailable", "the demo is over")
+        if req is None:
             return _err("bad_input", "body must be JSON")
         if not isinstance(req, dict):
             return _err("bad_input", "body must be a JSON object")
-        if method == "POST" and path == "/v1/sessions":
+        if create:
             return self._create(principal, req)
-        m = _SESSION_PATH.match(path)
         if not m:
             return _err("not_found", "no such route")
         sid, what = m.groups()
-        s = self.current
-        if s is None or s.sid != sid or s.principal != principal:
+        if not mine or s is None:
             return _err("not_found", "no such session")
         if s.ended or s.proc.poll() is not None:
             return _err("session_ended", "the session has ended")
@@ -216,6 +231,10 @@ class DemoFront:
 
     def _create(self, principal: str, req: dict[str, Any]) -> Reply:
         lim = req.get("limit")
+        lane = req.get("lane", "demo")
+        if lane != "demo" and (not isinstance(lane, str) or lane not in self.lane_env):
+            return _err("bad_input", "unknown lane")
+        demo = lane == "demo"
         if req.get("module") != self.module or req.get("character") != self.character:
             return _err("bad_input", "unknown module or character")
         if (not isinstance(lim, dict) or lim.get("limit_type") not in LIMIT_TYPES
@@ -226,13 +245,14 @@ class DemoFront:
             cur = self.current
             if cur is not None and not cur.ended and cur.proc.poll() is None:
                 return _err("unavailable", "a session is already running")
-            if not self.run.claim():
+            if demo and not self.run.claim():
                 return _err("unavailable", "the demo is over")
             sid = uuid.uuid4().hex
             save = self.save_dir / f"{sid}.sqlite"
             if self.make_save:
                 self.make_save(save)
-            env = {**(self.child_env(sid) if self.child_env else os.environ), GAME_ENV: sid}
+            make_env = self.child_env if demo else self.lane_env[lane]
+            env = {**(make_env(sid) if make_env else os.environ), GAME_ENV: sid}
             proc = subprocess.Popen(
                 [*self.child_argv, "--save", str(save), "--outbox", str(self.outbox), "--session-id", sid,
                  "--limit", json.dumps({"limit_type": lim["limit_type"], "limit_value": lim["limit_value"]})],
@@ -240,12 +260,15 @@ class DemoFront:
                 env=env)
             if self.on_spawn:
                 self.on_spawn(sid, proc)
-            s = _Session(sid, principal, proc, queue.Queue())
+            s = _Session(sid, principal, proc, queue.Queue(), lane=lane)
             secret_values = [v for k, v in env.items() if _SECRETISH_ENV.search(k)]
             threading.Thread(target=self._read, args=(s,), daemon=True).start()
             threading.Thread(target=self._read_stderr, args=(s, secret_values), daemon=True).start()
-            s.backstop = Backstop(proc, session_deadline(lim, self.run, time.monotonic()),
-                                  on_fire=lambda: self.run.check())
+            if demo:
+                s.backstop = Backstop(proc, session_deadline(lim, self.run, time.monotonic()),
+                                      on_fire=lambda: self.run.check())
+            elif lim["limit_type"] == "wall_clock":  # CoS 6172: its own limit only, never the demo run's
+                s.backstop = Backstop(proc, time.monotonic() + float(lim["limit_value"]))
             self.current = s
             if not self._started(s):
                 s.ended = True
@@ -253,9 +276,10 @@ class DemoFront:
                     proc.kill()
                 if s.backstop:
                     s.backstop.cancel()
-                self.run.release()
+                if demo:
+                    self.run.release()
                 self.log(f"demo session {sid[:8]}: the session process didn't start "
-                         f"(exit {proc.poll()}); session_cap unit returned")
+                         f"(exit {proc.poll()})" + ("; session_cap unit returned" if demo else ""))
                 return _err("unavailable", "the session could not start")
         return self._ask(s, {"op": "create"})
 
