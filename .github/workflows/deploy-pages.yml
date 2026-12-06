@@ -203,8 +203,9 @@ jobs:
         run: |
           set +x -euo pipefail
           echo "FAILED_STEP=pages-smoke" >> "$GITHUB_ENV"
-          python3 scripts/deploy/pages_smoke.py "$SITE_URL" _build/_site
-          python3 scripts/deploy/pages_smoke.py "$PAGES_DEV_URL" _build/_site
+          # Bounded (CoS 6118): only 5xx answers are re-checked, 3 rounds at most, 10 s apart.
+          python3 scripts/deploy/pages_smoke.py "$SITE_URL" _build/_site --retries 6 --wait 10 --rounds 3
+          python3 scripts/deploy/pages_smoke.py "$PAGES_DEV_URL" _build/_site --retries 6 --wait 10 --rounds 3
           echo "ok=1" >> "$GITHUB_OUTPUT"
           echo "engine-pages $(cut -c1-7 <<<"$HEAD_SHA") ok" >> "$GITHUB_STEP_SUMMARY"
 
