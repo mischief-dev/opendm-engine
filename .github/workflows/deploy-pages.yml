@@ -1,0 +1,304 @@
+# Deploy engine.opendm.dev (Cloudflare Pages project opendm-engine) after CI is green on main.
+# CTO CI deploy pipeline spec, section 2.2. Zero AI on the normal path: GitHub Actions and shell
+# only. A failure rolls back to the previous Pages deployment, then opens or comments on the
+# "deploy-failure: engine-pages" issue (the record), then pages Infra Ops with one signed webhook
+# POST (spec 6a). Success is silent apart from the job summary. This workflow never publishes to
+# GitHub Pages.
+
+name: deploy-engine-site
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-engine-pages
+  cancel-in-progress: false
+
+env:
+  PAGES_PROJECT: opendm-engine
+  SITE_URL: https://engine.opendm.dev
+  PAGES_DEV_URL: https://opendm-engine.pages.dev
+  HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+
+jobs:
+  gate:
+    # Only a push to main whose CI concluded success; never a pull request.
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - name: CI green on this exact SHA, and the SHA is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set +x -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "head_sha is not a full SHA"; exit 1; }
+          runs=$(gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[] | {name, conclusion}]')
+          for name in test gitleaks; do
+            got=$(jq -r --arg n "$name" '[.[] | select(.name == $n) | .conclusion] | last // "missing"' <<<"$runs")
+            echo "$name: $got"
+            [ "$got" = success ] || { echo "required check $name is $got on $HEAD_SHA"; exit 1; }
+          done
+          main=$(gh api "repos/$REPO/commits/main" --jq .sha)
+          status=$(gh api "repos/$REPO/compare/$HEAD_SHA...$main" --jq .status)
+          case "$status" in identical|ahead) ;; *) echo "$HEAD_SHA is not on main ($status)"; exit 1;; esac
+
+  build-site:
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the CI-green SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: The SHA is on main
+        run: |
+          set +x -euo pipefail
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD origin/main
+
+      - name: Assemble the allowlist and check it
+        run: |
+          set +x -euo pipefail
+          python3 scripts/site_files.py assemble _build/_site
+          python3 scripts/site_files.py check _build/_site
+
+      - name: Exact allowlist, pinned count, no internal details; write the manifest
+        run: python3 scripts/deploy/site_artifact_check.py _build/_site --write-manifest
+
+      - name: Upload the build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-site
+          path: _build/
+          retention-days: 1
+          if-no-files-found: error
+          include-hidden-files: false
+
+  deploy:
+    needs: build-site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: engine-pages
+      url: https://engine.opendm.dev/
+    outputs:
+      failed_step: ${{ steps.failed.outputs.name }}
+      rollback: ${{ steps.rollback.outputs.result }}
+      prev_id: ${{ steps.prev.outputs.prev_id }}
+    steps:
+      - name: Checkout the same SHA (the checks, never the artifact, decide what is allowed)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Download the build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: engine-site
+          path: _build/
+
+      - id: track
+        name: Re-verify the build (manifest, exact allowlist, count, scan)
+        run: |
+          set +x -euo pipefail
+          echo "FAILED_STEP=verify" >> "$GITHUB_ENV"
+          python3 scripts/deploy/site_artifact_check.py _build/_site --verify-manifest
+          echo "FAILED_STEP=prev" >> "$GITHUB_ENV"
+
+      - id: prev
+        name: Record the live deployment (the rollback target)
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN_ENGINE_PAGES }}
+          CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
+        run: |
+          set +x -euo pipefail
+          [ -n "$CF_API_TOKEN" ] && [ -n "$CF_ACCOUNT_ID" ] || { echo "engine-pages environment is missing its token or account id"; exit 1; }
+          prev=$(curl -fsS -H "Authorization: Bearer $CF_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/pages/projects/$PAGES_PROJECT" \
+            | jq -r '.result.canonical_deployment.id // ""')
+          echo "prev_id=$prev" >> "$GITHUB_OUTPUT"
+          echo "live deployment before this run: ${prev:-none (first deploy)}"
+
+      - id: wrangler
+        name: Deploy with wrangler
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN_ENGINE_PAGES }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
+          PREV_ID: ${{ steps.prev.outputs.prev_id }}
+        run: |
+          set +x -euo pipefail
+          echo "FAILED_STEP=deploy" >> "$GITHUB_ENV"
+          npx --yes wrangler@4.171.0 pages deploy _build/_site --project-name "$PAGES_PROJECT" --branch main \
+            --commit-hash "$HEAD_SHA" --commit-message "opendm-engine $HEAD_SHA (site_files allowlist)" \
+            --commit-dirty=false 2>&1 | python3 scripts/deploy/redact.py
+          now=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$PAGES_PROJECT" \
+            | jq -r '.result.canonical_deployment.id // ""')
+          [ -n "$now" ] && [ "$now" != "$PREV_ID" ] || { echo "the live deployment did not change"; exit 1; }
+
+      - id: smoke
+        name: Smoke engine.opendm.dev and the pages.dev host
+        run: |
+          set +x -euo pipefail
+          echo "FAILED_STEP=pages-smoke" >> "$GITHUB_ENV"
+          python3 scripts/deploy/pages_smoke.py "$SITE_URL" _build/_site
+          python3 scripts/deploy/pages_smoke.py "$PAGES_DEV_URL" _build/_site
+          echo "ok=1" >> "$GITHUB_OUTPUT"
+          echo "engine-pages $(cut -c1-7 <<<"$HEAD_SHA") ok" >> "$GITHUB_STEP_SUMMARY"
+
+      - id: rollback
+        name: Roll back to the previous deployment
+        if: failure() && (steps.wrangler.outcome == 'failure' || steps.smoke.outcome == 'failure')
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN_ENGINE_PAGES }}
+          CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
+          PREV_ID: ${{ steps.prev.outputs.prev_id }}
+        run: |
+          set +x -uo pipefail
+          if [ -z "$PREV_ID" ]; then
+            echo "result=none (first deploy: no previous deployment; Infra Ops kill switch)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if curl -fsS -X POST -H "Authorization: Bearer $CF_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/pages/projects/$PAGES_PROJECT/deployments/$PREV_ID/rollback" \
+            -o /dev/null && python3 scripts/deploy/pages_smoke.py "$SITE_URL" /dev/null --retries 6 --wait 10 --reachable-only; then
+            echo "result=rolled back to $PREV_ID, site answers" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=rollback to $PREV_ID FAILED" >> "$GITHUB_OUTPUT"
+          fi
+
+      - id: failed
+        name: Publish which step failed (the last one that started)
+        if: always()
+        run: |
+          set +x -euo pipefail
+          echo "name=${FAILED_STEP:-verify}" >> "$GITHUB_OUTPUT"
+
+  page:
+    # CTO spec 6a (CoS 6018/6020): the issue is written first and stays the record; then one
+    # signed webhook POST pages Infra Ops. A non-2xx (or missing config) fails this job.
+    needs: [gate, build-site, deploy]
+    if: failure() || cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: engine-pages
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    env:
+      REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      GATE: ${{ needs.gate.result }}
+      BUILD: ${{ needs.build-site.result }}
+      DEPLOY_STEP: ${{ needs.deploy.outputs.failed_step }}
+    steps:
+      - name: Checkout (the page script only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/deploy
+
+      - id: step
+        name: Which step failed
+        run: |
+          set +x -euo pipefail
+          if [ "$GATE" != success ]; then step=gate
+          elif [ "$BUILD" != success ]; then step=build-site
+          else step="${DEPLOY_STEP:-deploy}"; fi
+          echo "name=$step" >> "$GITHUB_OUTPUT"
+
+      - name: Record it on the engine-pages deploy-failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP: ${{ steps.step.outputs.name }}
+          ROLLBACK: ${{ needs.deploy.outputs.rollback }}
+          PREV_ID: ${{ needs.deploy.outputs.prev_id }}
+        run: |
+          set +x -euo pipefail
+          body=$(printf '%s\n' \
+            "target: engine-pages (https://engine.opendm.dev/)" \
+            "sha: $HEAD_SHA" \
+            "run: $RUN_URL" \
+            "failed step: ${STEP:-unknown}" \
+            "auto-rollback: ${ROLLBACK:-not run (nothing was deployed)}" \
+            "previous deployment: ${PREV_ID:-unknown}" \
+            "" \
+            "Logs are in the run. Infra Ops: fix or revert, then close this issue with the root cause.")
+          gh label create deploy-failure -R "$REPO" --color B60205 --description "A CI deploy failed" 2>/dev/null || true
+          num=$(gh issue list -R "$REPO" --state open --label deploy-failure \
+            --json number,title --jq '[.[] | select(.title == "deploy-failure: engine-pages")][0].number // empty')
+          if [ -n "$num" ]; then
+            gh issue comment "$num" -R "$REPO" --body "$body"
+          else
+            gh issue create -R "$REPO" --title "deploy-failure: engine-pages" --label deploy-failure --body "$body"
+          fi
+
+      - name: Page Infra Ops (signed webhook POST, fails closed on non-2xx)
+        if: always()
+        env:
+          PAGING_WEBHOOK_URL: ${{ secrets.PAGING_WEBHOOK_URL }}
+          PAGING_WEBHOOK_HMAC: ${{ secrets.PAGING_WEBHOOK_HMAC }}
+          STEP: ${{ steps.step.outputs.name }}
+        run: |
+          set +x -euo pipefail
+          [ -z "$PAGING_WEBHOOK_URL" ] || echo "::add-mask::$PAGING_WEBHOOK_URL"
+          [ -z "$PAGING_WEBHOOK_HMAC" ] || echo "::add-mask::$PAGING_WEBHOOK_HMAC"
+          scripts/deploy/page_webhook.sh engine-pages "$RUN_URL" "${STEP:-unknown}" "$REPO" "$HEAD_SHA"
+
+  recovered:
+    # A green deploy closes the open failure issue, if there is one. Otherwise silent.
+    needs: deploy
+    if: success()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Close the engine-pages deploy-failure issue if open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set +x -euo pipefail
+          num=$(gh issue list -R "$REPO" --state open --label deploy-failure \
+            --json number,title --jq '[.[] | select(.title == "deploy-failure: engine-pages")][0].number // empty')
+          [ -z "$num" ] && exit 0
+          gh issue close "$num" -R "$REPO" --comment "recovered: $HEAD_SHA deployed and passed the smoke checks."

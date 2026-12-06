@@ -248,4 +248,5 @@ class HeadersFileTests(unittest.TestCase):
 
     def test_the_published_count_is_the_cto_approved_tree_plus_headers(self) -> None:
         names = {p.relative_to(self.site).as_posix() for p in self.site.rglob("*") if p.is_file()}
-        self.assertEqual(len(names), 2092)  # 2,091 at 7da59cb (CoS 5960) + _headers
+        self.assertEqual(len(names), 2093)  # 2,091 at 7da59cb (CoS 5960) + _headers + 404.html (CTO #317)
+        self.assertIn("404.html", names)

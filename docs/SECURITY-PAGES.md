@@ -36,6 +36,22 @@ done
 
 The retired GitHub Pages URL, `https://mischief-dev.github.io/opendm-engine/`, should stay 404.
 
+## Deploys (CI, no AI on the normal path)
+
+`.github/workflows/deploy-pages.yml` (CTO CI deploy pipeline spec, section 2.2) deploys `main` to the Cloudflare Pages project `opendm-engine`. It never publishes to GitHub Pages.
+
+1. **Trigger.** `workflow_run` of `ci`, only for a `push` to `main` that concluded `success`. Never on a pull request. Concurrency group `deploy-engine-pages`, never cancelled mid-run.
+2. **`gate`** (no secrets, `checks: read`). The `test` and `gitleaks` check runs are `success` on that exact SHA, and the SHA is on `main`.
+3. **`build-site`** (no secrets). Checks out the SHA, then runs `site_files.py assemble` and `check`. Then `scripts/deploy/site_artifact_check.py` confirms the tree is exactly the allowlist, with no symlinks, the file count equals `scripts/site_expected_count.txt`, and no internal hostname or e-mail address is published (hits print the file name only). It writes a `sha256sum` manifest and uploads a 1-day artifact.
+4. **`deploy`** (environment `engine-pages`, secret `CF_API_TOKEN_ENGINE_PAGES`, variable `CF_ACCOUNT_ID`).
+   - Re-verifies the artifact against the manifest and the same checks.
+   - Records the live deployment id, then runs `wrangler pages deploy` with output passed through `scripts/deploy/redact.py`, and confirms the live deployment changed.
+   - Smoke-tests `https://engine.opendm.dev` and `https://opendm-engine.pages.dev` with `scripts/deploy/pages_smoke.py`: the pages answer 200, one card and the sitemap are byte-identical to the build, the three headers are present, and the excluded paths answer 404 (the site ships a static `404.html`, so Pages never answers them with `index.html`).
+   - If the deploy or the smoke test fails, it rolls back to the recorded deployment. On the first deploy there is none to roll back to, and Infra Ops uses the kill switch.
+5. **`page`** (on any failure or cancel; `environment: engine-pages` for the two paging secrets only, `issues: write`). First it opens, or comments on, the single issue `deploy-failure: engine-pages` (label `deploy-failure`) with the SHA, the run link, the failed step and the rollback result; that issue is the record. Then `scripts/deploy/page_webhook.sh` pages Infra Ops with one POST to `PAGING_WEBHOOK_URL`: a jq-built body `{target, run_url, failed_step, repo, sha}` written to a file, `X-Hub-Signature-256: sha256=` the hex HMAC-SHA256 of that file keyed with `PAGING_WEBHOOK_HMAC`, sent with `--data-binary`. Both secrets are masked and never printed; a missing secret or a non-2xx answer fails the job. **`recovered`**: the next green deploy closes that issue (no page). A successful deploy is otherwise silent.
+
+The `engine-pages` environment exists (deployment branch `main` only, no reviewers, variable `CF_ACCOUNT_ID`; created 2026-12-06, CoS 6018). Patrick and Infra Ops add its secrets: the token `CF_API_TOKEN_ENGINE_PAGES` (Pages: Edit on the one account, 90-day expiry or less) and `PAGING_WEBHOOK_URL` / `PAGING_WEBHOOK_HMAC` (the same values in every deploy environment, from the one Infra Ops routine). No secret value is in this repository. Growing the published tree means bumping `scripts/site_expected_count.txt` in the same PR.
+
 ## Kill switch and rollback
 
 Both are Cloudflare Pages operations on the project serving engine.opendm.dev, done by Infra Ops: take the deployment down, or roll back to an earlier deployment. Afterwards, run the check above.
