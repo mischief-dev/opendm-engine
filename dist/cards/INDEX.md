@@ -1,4 +1,4 @@
-# 5e 2024 (SRD 5.2) Compiled Cards Index
+# SRD 5.2 Compiled Cards Index
 
 Compiled offline catalog of **2,029** entities across **25** resource types.
 

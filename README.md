@@ -11,7 +11,7 @@ The rules engine for OpenDM: a zero-server, local-first knowledge pack and rules
   - **CLI** (`bin/srd`) — Markdown or JSON output (Stage 1 retrieval + Stage 2 `rule`, `character`, `encounter`)
   - **Stdio MCP Server** (`bin/srd-mcp` / `bin/srd-engine-mcp`) — newline-delimited JSON-RPC 2.0 with 5 Stage 1 tools (or all 8 Stage 1 + Stage 2 tools via `bin/srd-engine-mcp` / `--engine`) + MCP resources
   - **Drop-in Agent Skill** (`skills/srd-2024/SKILL.md`) — progressive disclosure, resolved-bundle & Stage 2 neuro-symbolic playbook
-- **Stage 2 Neuro-Symbolic Rules Compiler & Engine (`dist/rules.json`, `src/srd2024/engine/`)**: Offline deterministic prose-to-IR compiler with honest `full` / `partial` / `narrative` coverage grading (`dist/web/rules-coverage.json`), deterministic 5e 2024 character validator/statblock compiler, and pure JSON-serializable combat state machine (all 8 weapon masteries, all 15 conditions, spells, concentration, death saves, seeded RNG).
+- **Stage 2 Neuro-Symbolic Rules Compiler & Engine (`dist/rules.json`, `src/srd2024/engine/`)**: Offline deterministic prose-to-IR compiler with explicit `full` / `partial` / `narrative` coverage grading (`dist/web/rules-coverage.json`), deterministic SRD 5.2 character validator/statblock compiler, and pure JSON-serializable combat state machine (all 8 weapon masteries, all 15 conditions, spells, concentration, death saves, seeded RNG).
 - **Compiled Markdown cards (`dist/cards/`)**: 2,029 token-tight Markdown + YAML frontmatter files with relative cross-reference links and `dist/cards/INDEX.md` for pure file-reading agents.
 - **Zero-server static web exports (`dist/web/`)**: Lean JSON catalog, compact directed graph, and lazy per-type card shards for browser-side explorers and bundle inspectors.
 
@@ -66,7 +66,7 @@ The runtime engine always opens SQLite strictly read-only (`file:<path>?mode=ro`
 
 ## Stage 2 Quickstart: Deterministic Rules Compiler & Engine
 
-Stage 2 adds an offline, deterministic **neuro-symbolic rules layer** (`dist/rules.json`, `src/srd2024/engine/`) so agents translate intent and narrate outcomes while Python executes every 5e 2024 calculation, mastery, condition, spell slot, and dice roll.
+Stage 2 adds an offline, deterministic **neuro-symbolic rules layer** (`dist/rules.json`, `src/srd2024/engine/`) so agents translate intent and narrate outcomes while Python executes every SRD 5.2 calculation, mastery, condition, spell slot, and dice roll.
 
 ### 1. Build Compiled Rules IR (`bin/srd-rules-build`)
 
@@ -89,7 +89,7 @@ Emits deterministic Stage 2 artifacts (also triggered automatically at the end o
 ./bin/srd character ./character-spec.json --format markdown
 ./bin/srd character --spec '{"name":"Aldric","species":"human","background":"soldier","background_asi":{"str":2,"con":1},"class":"fighter","level":1,"ability_method":"standard_array","base_abilities":{"str":15,"dex":13,"con":14,"int":8,"wis":12,"cha":10},"equipment":{"armor":"chain-mail","shield":true,"weapons":["longsword"]},"weapon_mastery_weapons":["longsword"]}' --format json
 
-# Advance a deterministic 5e 2024 encounter (stateless --state / --out-state round-trip)
+# Advance a deterministic SRD 5.2 encounter (stateless --state / --out-state round-trip)
 ./bin/srd encounter --intent '{"type":"start_encounter","seed":42,"combatants":[{"id":"g1","side":"enemy","monster":"goblin-warrior","position":{"x":5,"y":0}},{"id":"g2","side":"party","monster":"goblin-warrior","position":{"x":0,"y":0}}]}' --out-state /tmp/enc-state.json --format markdown
 ./bin/srd encounter --state /tmp/enc-state.json --intent '{"type":"end_turn"}' --out-state /tmp/enc-state.json --format json
 ```
@@ -123,7 +123,7 @@ Emits deterministic Stage 2 artifacts (also triggered automatically at the end o
 
 Experimental: arena scoring and isolation fixes are in progress. Do not run the arena or srd-mcp --arena with a model API key set in your environment.
 
-Stage 3 adds a deterministic, partial-observability **Multi-Agent 5e 2024 (SRD 5.2) Tabletop & Model Evaluation Arena** (`src/srd2024/arena/`, `bin/srd-arena`, `bin/srd arena`) strictly on top of the Stage 2 rules engine. Agents (offline deterministic bots or live LLMs over pure Python stdlib `urllib.request`) never roll dice or mutate state—every combat action is adjudicated by `srd2024.engine.combat.step()`, scored quantitatively (`0–100` across outcome, rules legality, tactical execution, and party coordination), and verifiable via 100% deterministic SHA-256 trace replay.
+Stage 3 adds a deterministic, partial-observability **Multi-Agent SRD 5.2 Tabletop & Model Evaluation Arena** (`src/srd2024/arena/`, `bin/srd-arena`, `bin/srd arena`) strictly on top of the Stage 2 rules engine. Agents (offline deterministic bots or live LLMs over pure Python stdlib `urllib.request`) never roll dice or mutate state—every combat action is adjudicated by `srd2024.engine.combat.step()`, scored quantitatively (`0–100` across outcome, rules legality, tactical execution, and party coordination), and verifiable via 100% deterministic SHA-256 trace replay.
 
 Off-turn reaction spells such as Shield, sent through `srd encounter` or `srd_encounter`, are accepted only when the encounter state already has a `reaction_window` naming that caster. The engine does not open that window when an attack hits; the caller has to set it. On the caster's own turn a reaction spell still spends their reaction.
 
@@ -132,7 +132,7 @@ Off-turn reaction spells such as Shield, sent through `srd encounter` or `srd_en
 Both `./bin/srd-arena <subcommand>` and `./bin/srd arena <subcommand>` support identical flags and 1:1 JSON parity:
 
 ```bash
-# Inspect built-in 5e 2024 (SRD 5.2) arena scenarios (goblin-ambush, crypt-of-ghouls, ruined-keep, wyrmling-lair)
+# Inspect built-in SRD 5.2 arena scenarios (goblin-ambush, crypt-of-ghouls, ruined-keep, wyrmling-lair)
 ./bin/srd-arena scenarios
 ./bin/srd arena scenarios --format json
 
@@ -262,7 +262,7 @@ Stage 4 adds **interactive human-in-the-loop tabletop play** on top of the Stage
 
 ### 1. Interactive Tabletop Play (`bin/srd-arena play` / `bin/srd arena play`)
 
-Play any 5e 2024 (SRD 5.2) scenario directly in the terminal with an ASCII 5-ft tactical HUD. Opposing observations and the human menu show HP bands only: they do not include the other side's exact HP, temporary HP, AC, save DC, or spell slots. Numbered legal actions, party `table_talk` (`say <msg>`), optional natural-language intent translation (`--nl-driver`), and `replay`-verifiable traces are included. On a natural-language turn the trace keeps what the player typed: `player_input` and `nl_driver` on the action (or on the violation, if the engine rejected the translated intent), and `nl_driver` on `rejected_inputs` rows the translator declined. Replay ignores both keys. Checkpoints store RNG state and exact HP for the player's own resume; they are not a shareable view, and `--resume` uses the drivers from the current command line rather than whatever the file names. `--save` and `--out-trace` refuse to overwrite an existing file unless `--force` is set. The `human` driver is only available in this interactive play command.
+Play any SRD 5.2 scenario directly in the terminal with an ASCII 5-ft tactical HUD. Opposing observations and the human menu show HP bands only: they do not include the other side's exact HP, temporary HP, AC, save DC, or spell slots. Numbered legal actions, party `table_talk` (`say <msg>`), optional natural-language intent translation (`--nl-driver`), and `replay`-verifiable traces are included. On a natural-language turn the trace keeps what the player typed: `player_input` and `nl_driver` on the action (or on the violation, if the engine rejected the translated intent), and `nl_driver` on `rejected_inputs` rows the translator declined. Replay ignores both keys. Checkpoints store RNG state and exact HP for the player's own resume; they are not a shareable view, and `--resume` uses the drivers from the current command line rather than whatever the file names. `--save` and `--out-trace` refuse to overwrite an existing file unless `--force` is set. The `human` driver is only available in this interactive play command.
 
 ```bash
 # Play 1 adventurer alongside AI companions (with live party table_talk)
@@ -302,7 +302,7 @@ It is local-only: it binds `127.0.0.1` (any other `--host` is refused), every AP
 ### 2. Deterministic Simulation Testing (`bin/srd-dst`) & AST Mutation Testing (`bin/srd-mutate`)
 
 ```bash
-# Run seeded deterministic simulation testing & universal 5e 2024 invariant checks
+# Run seeded deterministic simulation testing & universal SRD 5.2 invariant checks
 ./bin/srd-dst --seeds 50 --max-steps 50 --format markdown
 
 # Run isolated, non-destructive AST mutation testing against the Stage 2 rules engine
@@ -422,7 +422,7 @@ See [`docs/SPEC.md`](docs/SPEC.md) for the complete schema and contract specific
 
 ## Public site
 
-The static explorer is live at **https://engine.opendm.dev/** (Cloudflare Pages). The old GitHub Pages site is retired.
+The static explorer will be served at **https://engine.opendm.dev/** (Cloudflare Pages) once live. The old GitHub Pages site is retired.
 
 The published tree is a sibling layout (`web/`, `dist/`, `bin/`, and `skills/srd-2024/SKILL.md`, plus the generated `sitemap.xml` and `robots.txt` at the root) built from an allowlist by `scripts/site_files.py` and checked by `scripts/check_site.sh`. Every card is listed in `dist/cards/INDEX.md` and in the sitemap. CI (`.github/workflows/ci.yml`) runs the tests on pull requests and on pushes to `main`; it does not deploy.
 

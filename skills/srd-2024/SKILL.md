@@ -1,13 +1,13 @@
 ---
 name: srd-2024
-description: Query, validate and play 5e 2024 (SRD 5.2) rules locally. Use for rules lookups, cross-references (masteries, conditions, spells, feats, species, monsters), character builds, and deterministic combat. It serves progressive-disclosure search and single-shot resolved bundles over MCP (`bin/srd-mcp`), a CLI (`bin/srd`) or compiled Markdown cards (`dist/cards/`), plus a rules engine for character compilation and encounters, and a multi-agent arena for scored play.
+description: Query, validate and play SRD 5.2 rules locally. Use for rules lookups, cross-references (masteries, conditions, spells, feats, species, monsters), character builds, and deterministic combat. It serves progressive-disclosure search and single-shot resolved bundles over MCP (`bin/srd-mcp`), a CLI (`bin/srd`) or compiled Markdown cards (`dist/cards/`), plus a rules engine for character compilation and encounters, and a multi-agent arena for scored play.
 metadata:
   version: "0.4.0"
 ---
 
 # SRD 5.2 Agent Playbook
 
-Use this skill whenever answering 5e 2024 (SRD 5.2) rules questions, building or validating characters, designing encounters, or resolving mechanical cross-references (weapon masteries, conditions, damage types, spells, feats, species, monsters).
+Use this skill whenever answering SRD 5.2 rules questions, building or validating characters, designing encounters, or resolving mechanical cross-references (weapon masteries, conditions, damage types, spells, feats, species, monsters).
 
 All queries run locally and read-only against `dist/srd2024.sqlite` (25 resource types, 2,029 entities, zero external server calls).
 
@@ -75,13 +75,13 @@ If you only have filesystem read tools and cannot run `bin/srd` or connect to `b
 
 ## Stage 2: Neuro-Symbolic Playbook (Deterministic Rules Engine)
 
-Stage 2 layers a deterministic, zero-LLM 5e 2024 rules engine (`dist/rules.json`, `srd2024.engine`) on top of Stage 1 retrieval. Follow the neuro-symbolic division of labor: **you translate intent and narrate outcomes; Python computes every rule, roll, DC, modifier, and state transition.**
+Stage 2 layers a deterministic, zero-LLM SRD 5.2 rules engine (`dist/rules.json`, `srd2024.engine`) on top of Stage 1 retrieval. Follow the neuro-symbolic division of labor: **you translate intent and narrate outcomes; Python computes every rule, roll, DC, modifier, and state transition.**
 
 ### 1. Inspect Compiled Rules & Coverage Before Assuming Automation
 Call `srd_rule(id)` (or `bin/srd rule <id>`) or `srd_rule(coverage=true)` (or `bin/srd rule --coverage`) to check a rule's explicit coverage grade (`full` | `partial` | `narrative`) and `provenance.unmodeled_clauses`:
 - **`full`**: All combat/character mechanics are compiled and executed deterministically (all 8 weapon masteries, all 15 conditions, all 38 weapons, all 13 armor/shields, core combat spells & monsters).
 - **`partial`**: Core numeric mechanics (attacks, saves, damage, AC/HP, slots) run deterministically while listed `unmodeled_clauses` require GM/agent adjudication.
-- **`narrative`**: Exploration/social/divination/utility spells and mundane gear—the engine validates and logs use honestly without inventing mechanics.
+- **`narrative`**: Exploration/social/divination/utility spells and mundane gear—the engine validates and logs use without inventing mechanics.
 
 ### 2. Compile & Validate Characters Deterministically (Never Hand-Calculate)
 Instead of calculating AC, HP, saves, weapon bonuses, or 2024 legality by hand, pass a `CharacterBuildSpec` JSON to `srd_compile_character(spec)` (or `bin/srd character <spec.json>`):
@@ -149,7 +149,7 @@ Drive encounters with structured intents via `srd_encounter` (or `bin/srd encoun
 |---|---|---|
 | `srd_rule` | `bin/srd rule [<id>] [--coverage]` | Inspect compiled Rules IR or global coverage summary |
 | `srd_compile_character` | `bin/srd character (<spec.json> \| --spec <json>)` | Validate & compile a 2024 PC spec into a derived statblock |
-| `srd_encounter` | `bin/srd encounter (--intent <json> \| <payload.json>) [--state S] [--out-state O]` | Advance a deterministic 5e 2024 encounter step |
+| `srd_encounter` | `bin/srd encounter (--intent <json> \| <payload.json>) [--state S] [--out-state O]` | Advance a deterministic SRD 5.2 encounter step |
 
 ---
 
@@ -157,7 +157,7 @@ Drive encounters with structured intents via `srd_encounter` (or `bin/srd encoun
 
 Experimental: arena scoring and isolation fixes are in progress. Do not run the arena or srd-mcp --arena with a model API key set in your environment.
 
-Stage 3 layers a deterministic, partial-observability **Multi-Agent 5e 2024 (SRD 5.2) Tabletop & Model Evaluation Arena** (`src/srd2024/arena/`) on top of Stage 2. Every PC is compiled through `compile_character()` and every move, attack, mastery, spell, concentration save, and death save is adjudicated strictly by `combat.step()`—drivers only emit structured intents, rationales, and private party `table_talk`.
+Stage 3 layers a deterministic, partial-observability **Multi-Agent SRD 5.2 Tabletop & Model Evaluation Arena** (`src/srd2024/arena/`) on top of Stage 2. Every PC is compiled through `compile_character()` and every move, attack, mastery, spell, concentration save, and death save is adjudicated strictly by `combat.step()`—drivers only emit structured intents, rationales, and private party `table_talk`.
 
 ### 1. Scenarios, Dungeons & Drivers (`bin/srd-arena` / `bin/srd arena`)
 Both `bin/srd-arena <subcommand>` and `bin/srd arena <subcommand>` expose identical subcommands and 1:1 JSON parity:
@@ -203,7 +203,7 @@ Both `bin/srd-arena <subcommand>` and `bin/srd arena <subcommand>` expose identi
 
 | MCP Tool | CLI Equivalent (`bin/srd-arena` or `bin/srd arena`) | Purpose |
 |---|---|---|
-| `srd_arena_scenarios` | `bin/srd-arena scenarios` | List built-in 5e 2024 arena scenarios |
+| `srd_arena_scenarios` | `bin/srd-arena scenarios` | List built-in SRD 5.2 arena scenarios |
 | `srd_arena_run` | `bin/srd-arena run <scenario_or_json> [--party-agent A] [--enemy-agent E] [--seed N] [--out-trace P] [--force]` | Run a deterministic multi-agent match + scorecard |
 | `srd_arena_bench` | `bin/srd-arena bench [--scenarios S] [--agents A] [--enemy-agent E] [--seeds 1,2,3] [--out-json P] [--matches-jsonl P] [--budget-usd N --budget-ledger P]` | Run a multi-seed / multi-scenario leaderboard benchmark |
 | *(CLI replay)* | `bin/srd-arena replay <trace.json>` | Replay a saved transcript; judge it by `deterministic_match` and exit 0, not by `status` or the digests |
@@ -213,7 +213,7 @@ Both `bin/srd-arena <subcommand>` and `bin/srd arena <subcommand>` expose identi
 
 ## Stage 4: Human-in-the-Loop Interactive Play & Adversarial QA
 
-Stage 4 extends the 5e 2024 (SRD 5.2) pack with interactive human-in-the-loop tabletop play and automated adversarial engine verification (strictly Python 3.11+ stdlib, zero external dependencies):
+Stage 4 extends the SRD 5.2 pack with interactive human-in-the-loop tabletop play and automated adversarial engine verification (strictly Python 3.11+ stdlib, zero external dependencies):
 
 - **Interactive Play (`bin/srd-arena play` / `bin/srd arena play`):** Join any built-in or custom scenario with an ASCII 5-ft battlefield HUD. Opposing observations and menus use HP bands and do not include the other side's exact HP, temporary HP, AC, save DC, or spell slots. Numbered legal action menus, tactical shortcuts (`e`, `move <x> <y>`, `stand`, `say <msg>`, `save`, `quit`), and optional natural-language intent translation (`--nl-driver <spec>`). The `human` driver exists only in interactive play. Checkpoints hold RNG state and exact HP for the player's own resume; `--resume` takes drivers from the current command, and `--save` / `--out-trace` will not overwrite a file without `--force`.
   - Control one PC alongside AI companions (`--as pc-bram`), the whole party (`--as party`), the enemy side (`--as dm`), or mix arbitrary seats (`--seat pc-aldric=human --seat pc-lyra=heuristic-tactical`).
@@ -245,7 +245,7 @@ Stage 4 extends the 5e 2024 (SRD 5.2) pack with interactive human-in-the-loop ta
     - **Feedback panel:** after an AI run, the page shows a feedback panel. It needs 3 ratings (`fun`, `clarity`, `ai_quality`, each 1–5), 80+ characters of free text, and an answer to one question about a real decision in that run's trace. The gateway serves the panel's data at `/gw/feedback/pending` and accepts submissions at `/gw/feedback`.
     - **Shared helpers:** `srd2024.arena.playtest_feedback` provides `pick_decision_question(trace, run_id)` and `validate_feedback(payload, question)`. Both are pure and deterministic, and treat the trace as hostile input.
   - When a match or multi-room dungeon finishes, the finish panel offers unified actions: **Export trace** (`GET /api/trace`), **Replay** (opens the finished trace directly in the shared `#/replay` viewer), **Play again** (`POST /api/restart`, re-running the same launch scenario or dungeon cleanly), and—for Custom Builder runs—**Edit & Rerun** (`POST /api/builder/edit`, also available after pause/error, returning to the Builder lobby pre-populated with the exact party, rooms, terrain, monsters, and settings). Finished dungeon runs without `--out-trace` are automatically secret-scrubbed (via `scrub_trace_text`) and saved under the gitignored, unpublished local `traces/` directory (or `$SRD_AUTO_TRACE_DIR` if set).
-- **Deterministic Simulation Testing (`bin/srd-dst`):** Runs seeded stateful fuzzing across scenarios and adversarial intents, checking universal 5e 2024 invariants after every `step()` (HP/slot bounds, concentration/condition rules, occupancy, immutability, RNG monotonicity, and 100% seed determinism).
+- **Deterministic Simulation Testing (`bin/srd-dst`):** Runs seeded stateful fuzzing across scenarios and adversarial intents, checking universal SRD 5.2 invariants after every `step()` (HP/slot bounds, concentration/condition rules, occupancy, immutability, RNG monotonicity, and 100% seed determinism).
 - **AST Mutation Testing (`bin/srd-mutate`):** Runs isolated, non-destructive AST mutation campaigns against `src/srd2024/engine/{dice,character,combat}.py` to measure test suite fault-detection strength without modifying repository files.
 
 ### Stage 4 CLI Quick Reference
