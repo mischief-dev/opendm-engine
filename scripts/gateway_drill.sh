@@ -23,7 +23,8 @@
 #       Layers 1-3 against a Sprite. The default is a dry run: it prints every command and API call it would
 #       make, and makes none. `--live --i-understand-this-takes-the-playtest-down` runs it for real: Infra Ops,
 #       on a schedule, CTO and Patrick told first, and first on the throwaway Sprite with its dummy connector
-#       (docs/hosting.md). Only srd-playtest-live or srdtest-dryrun in admin-mischief-dev are accepted. Layer 3
+#       (docs/hosting.md). Only these exact org/sprite pairs are accepted (CoS 5831): opendm-demo with
+#       srd-playtest-live-01, -02 or -03 (the pool), and admin-mischief-dev with srd-playtest-live or srdtest-dryrun. Layer 3
 #       needs $SPRITES_TOKEN (an org token); it reaches curl only through a 0600 --config file, never argv. The
 #       policies are always the reviewed docs/hosting/connector-policy-{kill,live}.json (#194). Options:
 #       --other-sprite NAME (required live: a throwaway outside the prefix, for the prefix-denial check), --model
@@ -213,9 +214,13 @@ run_sprite() {
       *) echo "unknown argument: $1" >&2; usage ;;
     esac
   done
-  # Guards (both modes): only the two playtest Sprites, only the playtest org, and a gateway URL for this connector.
-  case "$name" in srd-playtest-live | srdtest-dryrun) ;; *) echo "--sprite must be srd-playtest-live or srdtest-dryrun" >&2; exit 2 ;; esac
-  [ "$org" = admin-mischief-dev ] || { echo "--org must be admin-mischief-dev" >&2; exit 2; }
+  # Guards (both modes): only these exact org/sprite pairs (CoS 5831), and a gateway URL for this connector.
+  case "$org/$name" in
+    opendm-demo/srd-playtest-live-01 | opendm-demo/srd-playtest-live-02 | opendm-demo/srd-playtest-live-03) ;;
+    admin-mischief-dev/srd-playtest-live | admin-mischief-dev/srdtest-dryrun) ;;
+    *) echo "--org/--sprite must be one of the playtest pairs: opendm-demo with srd-playtest-live-01/-02/-03," \
+         "or admin-mischief-dev with srd-playtest-live or srdtest-dryrun" >&2; exit 2 ;;
+  esac
   # Connection ids are conn_<id> or opaque url-safe ids (the H1 probe's was 22 characters). The gateway URL is
   # derived from the id, never passed in: https://api.sprites.dev/v1/gateway/gemini/<id> (Gemini provider connector).
   [[ "$conn" =~ ^(conn_[A-Za-z0-9_-]{1,76}|[A-Za-z0-9_-]{16,80})$ ]] ||

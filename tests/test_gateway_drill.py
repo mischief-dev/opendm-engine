@@ -275,6 +275,30 @@ class TestGatewayDrill(unittest.TestCase):
                     self.assertEqual(self._run(args, env=env).returncode, 2)
             self.assertFalse(log.exists())
 
+    def test_only_the_exact_org_and_sprite_pairs_are_accepted(self) -> None:
+        """CoS 5831: the pool (opendm-demo, srd-playtest-live-01..03) and the old pairs, as exact
+        org/sprite pairs; anything near is refused (a dry run either way: nothing is called)."""
+        good = [("opendm-demo", "srd-playtest-live-01"), ("opendm-demo", "srd-playtest-live-02"),
+                ("opendm-demo", "srd-playtest-live-03"), ("admin-mischief-dev", "srd-playtest-live"),
+                ("admin-mischief-dev", "srdtest-dryrun")]
+        bad = [("admin-mischief-dev", "srd-playtest-live-01"),  # a pool Sprite in the wrong org
+               ("opendm-demo", "srd-playtest-live"),  # the old name in the pool's org
+               ("another-org", "srd-playtest-live-02"),
+               ("opendm-demo", "srd-playtest-live-04"),  # not in the pool
+               ("opendm-demo", "srd-playtest-live-0"),  # a prefix only
+               ("opendm-demo", "srd-playtest-live-"),
+               ("opendm-demo", "srd-playtest-live-01x"),
+               ("opendm-demo", "srd-playtest-live-01/x"),
+               ("opendm-demo-x", "srd-playtest-live-01"),
+               ("opendm", "srd-playtest-live-01"),
+               ("", "srd-playtest-live-01"), ("opendm-demo", "")]
+        for org, name in good + bad:
+            with self.subTest(org=org, sprite=name):
+                proc = self._run(["sprite", "--sprite", name, "--org", org, "--connection", CONN])
+                self.assertEqual(proc.returncode, 0 if (org, name) in good else 2, proc.stdout + proc.stderr)
+                if (org, name) in good:
+                    self.assertIn(f"-o {org} -s {name} --url-auth sprite", proc.stdout)
+
     def test_connection_id_forms_and_the_derived_gateway_url(self) -> None:
         good = [CONN, "conn_abc123", "A" * 16, "x" * 80]
         bad = ["gemini", "v1", "short-id", "conn_", "has space", "a/b", "x" * 81, "conn;rm"]
