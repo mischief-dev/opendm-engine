@@ -36,7 +36,7 @@ BLOCKWINS_POLICY = {**LIVE_POLICY, "allowed_endpoints": [*LIVE_POLICY["allowed_e
                     "blocked_endpoints": [*LIVE_POLICY["blocked_endpoints"], "/v1beta/models/gemini-4-neon:generateContent"]}
 CONN = "DeaSns9CUT6lucCL8NRz1w"
 GW = f"https://api.sprites.dev/v1/gateway/gemini/{CONN}"
-SPRITE_ARGS = ["sprite", "--sprite", "srd-playtest-live", "--org", "admin-mischief-dev", "--connection", CONN,
+SPRITE_ARGS = ["sprite", "--sprite", "srd-playtest-live-01", "--org", "opendm-demo", "--connection", CONN,
                "--other-sprite", "srdtest-dryrun"]
 
 
@@ -96,7 +96,7 @@ class TestGatewayDrill(unittest.TestCase):
             self.assertIn("DRY RUN COMPLETE (no calls made)", out)
             self.assertIn("srdgw kill on", out)
             self.assertIn("srdgw kill off", out)
-            self.assertIn("sprite config update -o admin-mischief-dev -s srd-playtest-live --url-auth sprite", out)
+            self.assertIn("sprite config update -o opendm-demo -s srd-playtest-live-01 --url-auth sprite", out)
             self.assertIn("--data @" + str(REPO_ROOT / "docs" / "hosting" / "connector-policy-kill.json"), out)
             self.assertIn("--data @" + str(REPO_ROOT / "docs" / "hosting" / "connector-policy-live.json"), out)
             self.assertIn(f"https://api.sprites.dev/v1/oauth/connections/{CONN} ", out)
@@ -105,7 +105,7 @@ class TestGatewayDrill(unittest.TestCase):
             self.assertIn("-s srdtest-dryrun", out, "the prefix-denial check runs from the other Sprite")
             self.assertNotIn('{"access_policy": {}}', out, "the kill is the reviewed deny policy, never {}")
             self.assertIn("never deleted", out)
-            self.assertIn("sprite destroy -o admin-mischief-dev srd-playtest-live", out)
+            self.assertIn("sprite destroy -o opendm-demo srd-playtest-live-01", out)
             self.assertIn("NOT a kill", out)
             self.assertNotIn(TOKEN, out + proc.stderr)
 
@@ -275,11 +275,37 @@ class TestGatewayDrill(unittest.TestCase):
                     self.assertEqual(self._run(args, env=env).returncode, 2)
             self.assertFalse(log.exists())
 
+    def test_only_the_exact_org_and_sprite_pairs_are_accepted(self) -> None:
+        """CoS 5831/5834: only the pool (opendm-demo, srd-playtest-live-01..03), as exact org/sprite
+        pairs; the legacy pairs and anything near are refused (a dry run either way: nothing is called)."""
+        good = [("opendm-demo", "srd-playtest-live-01"), ("opendm-demo", "srd-playtest-live-02"),
+                ("opendm-demo", "srd-playtest-live-03")]
+        bad = [("admin-mischief-dev", "srd-playtest-live"),  # CoS 5834: the legacy pairs, refused (fail closed)
+               ("admin-mischief-dev", "srdtest-dryrun"),
+               ("opendm-demo", "srdtest-dryrun"),
+               ("admin-mischief-dev", "srd-playtest-live-01"),  # a pool Sprite in the wrong org
+               ("opendm-demo", "srd-playtest-live"),  # the old name in the pool's org
+               ("another-org", "srd-playtest-live-02"),
+               ("opendm-demo", "srd-playtest-live-04"),  # not in the pool
+               ("opendm-demo", "srd-playtest-live-0"),  # a prefix only
+               ("opendm-demo", "srd-playtest-live-"),
+               ("opendm-demo", "srd-playtest-live-01x"),
+               ("opendm-demo", "srd-playtest-live-01/x"),
+               ("opendm-demo-x", "srd-playtest-live-01"),
+               ("opendm", "srd-playtest-live-01"),
+               ("", "srd-playtest-live-01"), ("opendm-demo", "")]
+        for org, name in good + bad:
+            with self.subTest(org=org, sprite=name):
+                proc = self._run(["sprite", "--sprite", name, "--org", org, "--connection", CONN])
+                self.assertEqual(proc.returncode, 0 if (org, name) in good else 2, proc.stdout + proc.stderr)
+                if (org, name) in good:
+                    self.assertIn(f"-o {org} -s {name} --url-auth sprite", proc.stdout)
+
     def test_connection_id_forms_and_the_derived_gateway_url(self) -> None:
         good = [CONN, "conn_abc123", "A" * 16, "x" * 80]
         bad = ["gemini", "v1", "short-id", "conn_", "has space", "a/b", "x" * 81, "conn;rm"]
         for conn in good + bad:
-            args = ["sprite", "--sprite", "srdtest-dryrun", "--org", "admin-mischief-dev", "--connection", conn]
+            args = ["sprite", "--sprite", "srd-playtest-live-01", "--org", "opendm-demo", "--connection", conn]
             with self.subTest(conn=conn):
                 proc = self._run(args)
                 self.assertEqual(proc.returncode, 0 if conn in good else 2, proc.stdout + proc.stderr)

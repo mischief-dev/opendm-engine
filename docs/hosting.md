@@ -10,7 +10,7 @@ Names used below:
 |---|---|
 | Org | `opendm-demo` (this runbook first used `admin-mischief-dev`) |
 | Live Sprites (the pool) | `srd-playtest-live-01`, `-02` and `-03` in org `opendm-demo` (Infra Ops, read-only check, Dec 5 2026), each labelled exactly `srd-key=gemini-live`, URL auth `sprite` while idle. The opendm Worker claims them by the name prefix `srd-playtest-live-` and that label, and makes a URL public only for the game it runs. URL `https://<sprite>-<org-id>.sprites.app`; `sprite info` prints the exact URL. `$SPRITE` below is one of them: repeat a per-Sprite step for each. |
-| Throwaway Sprite (H1 test run) | `srdtest-dryrun`. It's outside the live name prefix, has **no** `srd-key` label, and uses its **own throwaway-scoped probe connector**, never the live one. |
+| Throwaway Sprite (H1 test run) | `srdtest-dryrun` (no longer found: not in `opendm-demo` or `patrick-shouse`, Dec 5 2026; the drill no longer accepts it). It's outside the live name prefix, has **no** `srd-key` label, and uses its **own throwaway-scoped probe connector**, never the live one. |
 | Service | `srd-gateway`, run by `sprite-env services start\|stop\|restart\|get srd-gateway`. Logs: `/.sprite/logs/services/srd-gateway.log`. |
 | Launcher | `/usr/local/sbin/srd-playtest-launch` (root-owned, hash-pinned). `--self-test` runs the checks on their own. |
 | Code and config | `/opt/srd-playtest/app` (root-owned, read-only); `/opt/srd-playtest/gateway.json` (no secrets) |
@@ -217,11 +217,11 @@ Use the mildest layer that stops the problem, then decide what's next.
 
 The drill script verifies each layer:
 
-> **Pending (Dec 5 2026):** `scripts/gateway_drill.sh` still accepts only `--sprite srd-playtest-live` or `srdtest-dryrun` and `--org admin-mischief-dev`, so it refuses the pool's names. Its allowlist is a safety gate and changes only with the CoS's OK; until then the command below is the old single-Sprite form.
+> **Targets (CoS 5831/5834):** the drill accepts exactly `--org opendm-demo` with `--sprite` `srd-playtest-live-01`, `-02` or `-03`, and refuses everything else (fail closed). A legacy Sprite needs its own PR.
 
 ```sh
 scripts/gateway_drill.sh local          # layer 1 against a throwaway local gateway; safe anywhere, runs in CI
-scripts/gateway_drill.sh sprite --sprite srd-playtest-live --org admin-mischief-dev \
+scripts/gateway_drill.sh sprite --sprite $SPRITE --org opendm-demo \
   --connection "$CONN" --other-sprite srdprobe-other
                                         # dry run: prints every command and makes no calls
 # live, scheduled, CTO and Patrick told first; layer 3 needs $SPRITES_TOKEN:
