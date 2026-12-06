@@ -27,7 +27,9 @@ STATE = Path(os.environ["FAKE_STATE"])
 LOG = Path(os.environ["FAKE_LOG"])
 KILL_PREFIX = "srd-killed-nomatch"
 # The Sprites' labels, as `sprite create --label` would have set them.
-LABELS = {"srd-playtest-live": ["srd-key=gemini-live"], "srdtest-dryrun": []}
+LABELS = {"srd-playtest-live": ["srd-key=gemini-live"], "srdtest-dryrun": [],
+          # CoS 5831: the live pool (org opendm-demo)
+          **{f"srd-playtest-live-0{i}": ["srd-key=gemini-live"] for i in (1, 2, 3)}}
 
 
 def _match(pattern: str, path: str, *, block: bool = False) -> bool:
