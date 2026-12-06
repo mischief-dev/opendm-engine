@@ -3,6 +3,8 @@ id: monsters:young-green-dragon
 type: monsters
 name: "Young Green Dragon"
 summary: "CR 8 Large dragon (lawful evil); AC 18, HP 136, XP 3900"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:con
   - conditions:poisoned
@@ -32,3 +34,6 @@ refs:
 - **Multiattack.** The dragon makes three Rend attacks.
 - **Rend.** Melee Attack Roll: +7, reach 10 ft. Hit: 11 (2d6 + 4) Slashing damage plus 7 (2d6) Poison damage.
 - **Poison Breath (Recharge 5+ (1d6)).** Constitution Saving Throw: DC 14, each creature in a 30-foot Cone. Failure: 42 (12d6) Poison damage. Success: Half damage.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

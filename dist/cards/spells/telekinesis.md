@@ -3,6 +3,8 @@ id: spells:telekinesis
 type: spells
 name: "Telekinesis"
 summary: "Level 5 Transmutation (Conc.); Action; 60 feet; up to 10 minutes; Sorcerer, Wizard"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:sorcerer
   - classes:wizard
@@ -17,3 +19,6 @@ You gain the ability to move or manipulate creatures or objects by thought. When
   Object. You can try to move a Huge or smaller object. If the object isn't being worn or carried, you automatically move it up to 30 feet in any direction within the spell's range.
   If the object is worn or carried by a creature, that creature must succeed on a Strength saving throw, or you pull the object away and move it up to 30 feet in any direction within the spell's range.
   You can exert fine control on objects with your telekinetic grip, such as manipulating a simple tool,
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

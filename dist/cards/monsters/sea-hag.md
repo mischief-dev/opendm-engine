@@ -3,6 +3,8 @@ id: monsters:sea-hag
 type: monsters
 name: "Sea Hag"
 summary: "CR 2 Medium fey (chaotic evil); AC 14, HP 52, XP 450"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:con
   - ability-scores:int
@@ -35,3 +37,6 @@ refs:
 - **Death Glare (Recharge 5+ (1d6)).** Wisdom Saving Throw: DC 11, one Frightened creature the hag can see within 30 feet. Failure: If the target has 20 Hit Points or fewer, it drops to 0 Hit Points. Otherwise, the target takes 13 (3d8) Psychic damage.
 - **Illusory Appearance.** The hag casts Disguise Self, using Constitution as the spellcasting ability (spell save DC 13). The spell’s duration is 24 hours.
   - Other: [Disguise Self](../spells/disguise-self.md) (level 1)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

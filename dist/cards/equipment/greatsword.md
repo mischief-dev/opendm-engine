@@ -3,6 +3,8 @@ id: equipment:greatsword
 type: equipment
 name: "Greatsword"
 summary: "Martial Melee Weapons; 2d6 slashing, Mastery: Graze, 50 gp, 6 lb."
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - damage-types:slashing
   - equipment-categories:martial-melee-weapons
@@ -16,3 +18,6 @@ refs:
 # Greatsword (`equipment:greatsword`)
 **Categories:** [Martial Melee Weapons](../equipment-categories/martial-melee-weapons.md), [Martial Weapons](../equipment-categories/martial-weapons.md), [Melee Weapons](../equipment-categories/melee-weapons.md), [Weapons](../equipment-categories/weapons.md) | **Cost:** 50 gp | **Weight:** 6 lb.
 **Damage:** 2d6 [Slashing](../damage-types/slashing.md) | **Range:** 5 ft. | **Mastery:** [Graze](../weapon-mastery-properties/graze.md) | **Properties:** [Heavy](../weapon-properties/heavy.md), [Two-Handed](../weapon-properties/two-handed.md)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

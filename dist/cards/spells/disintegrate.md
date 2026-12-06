@@ -3,6 +3,8 @@ id: spells:disintegrate
 type: spells
 name: "Disintegrate"
 summary: "Level 6 Transmutation; Action; 60 feet; Instantaneous; Sorcerer, Wizard"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:sorcerer
   - classes:wizard
@@ -17,3 +19,6 @@ You launch a green ray at a target you can see within range. The target can be a
   This spell automatically disintegrates a Large or smaller nonmagical object or a creation of magical force. If such a target is Huge or larger, this spell disintegrates a 10-foot-Cube portion of it.
 
 **Using a Higher-Level Spell Slot.** The damage increases by 3d6 for each spell slot level above 6.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

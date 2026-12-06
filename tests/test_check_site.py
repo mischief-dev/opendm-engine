@@ -27,12 +27,18 @@ class CheckSiteTests(unittest.TestCase):
         self.assertEqual(check(ROOT, self.site), [])
         names = {p.relative_to(self.site).as_posix() for p in self.site.rglob("*") if p.is_file()}
         self.assertIn("index.html", names)
-        self.assertIn("web/index.html", names)
+        self.assertIn("landing.css", names)
+        self.assertIn("og-engine.png", names)
+        self.assertIn("_redirects", names)
+        self.assertIn("explorer/index.html", names)
+        self.assertNotIn("web/index.html", names)
         root_html = (self.site / "index.html").read_text(encoding="utf-8")
-        self.assertIn('http-equiv="refresh"', root_html)
-        self.assertIn('href="web/"', root_html)
+        self.assertNotIn('http-equiv="refresh"', root_html)
+        self.assertIn('href="/explorer/"', root_html)
+        self.assertIn("<h1>The OpenDM Rules Engine</h1>", root_html)
+        self.assertIn("2,029", root_html)
         self.assertIn("Content-Security-Policy", root_html)
-        self.assertNotIn("<script", root_html.lower())
+        self.assertIn('application/ld+json', root_html)
         self.assertIn("dist/manifest.json", names)
         self.assertIn("dist/web/graph.json", names)
         self.assertIn("bin/srd", names)
@@ -47,7 +53,7 @@ class CheckSiteTests(unittest.TestCase):
         self.assertIn("sitemap.xml", names)
         self.assertIn("robots.txt", names)
         self.assertFalse(any(name.startswith("dist/") and name.endswith((".xml", ".txt")) for name in names))
-        self.assertFalse(any(name.startswith(("web/tabletop/", "srd-web")) or name == "bin/srd-web" for name in names))
+        self.assertFalse(any(name.startswith(("web/tabletop/", "explorer/tabletop/", "srd-web")) or name == "bin/srd-web" for name in names))
         self.assertFalse(any(name.endswith(".sqlite") for name in names))
         script = subprocess.run(
             ["bash", str(ROOT / "scripts" / "check_site.sh"), str(self.site)],
@@ -68,14 +74,14 @@ class CheckSiteTests(unittest.TestCase):
     def test_env_and_pem_files_fail(self) -> None:
         env = self.site / ".env"
         env.write_text("TOKEN=x\n", encoding="utf-8")
-        pem = self.site / "web" / "id_rsa.pem"
+        pem = self.site / "explorer" / "id_rsa.pem"
         pem.write_text("-----BEGIN-----\n", encoding="utf-8")
         errors = "\n".join(check(ROOT, self.site))
         self.assertIn("sensitive file: .env", errors)
-        self.assertIn("sensitive file: web/id_rsa.pem", errors)
+        self.assertIn("sensitive file: explorer/id_rsa.pem", errors)
 
     def test_over_5mb_fails(self) -> None:
-        blob = self.site / "web" / "huge.js"
+        blob = self.site / "explorer" / "huge.js"
         blob.write_bytes(b"x" * (5 * 1024 * 1024 + 1))
         errors = check(ROOT, self.site)
         self.assertTrue(any(item.startswith("over 5 MB:") for item in errors))
@@ -124,27 +130,32 @@ class CheckSiteTests(unittest.TestCase):
         self.assertIn("graph node count", errors)
 
     def test_missing_required_file_fails(self) -> None:
-        (self.site / "web" / "app.js").unlink()
+        (self.site / "explorer" / "app.js").unlink()
         errors = "\n".join(check(ROOT, self.site))
-        self.assertIn("missing required file: web/app.js", errors)
+        self.assertIn("missing required file: explorer/app.js", errors)
 
     def test_site_symlink_fails(self) -> None:
-        styles = self.site / "web" / "styles.css"
+        styles = self.site / "explorer" / "styles.css"
         styles.unlink()
-        styles.symlink_to(self.site / "web" / "index.html")
+        styles.symlink_to(self.site / "explorer" / "index.html")
         errors = "\n".join(check(ROOT, self.site))
-        self.assertIn("symlink: web/styles.css", errors)
+        self.assertIn("symlink: explorer/styles.css", errors)
 
     def test_allowlisted_source_symlink_fails(self) -> None:
-        link = self.site / "web" / "lib" / "zz-symlink-test.js"
-        try:
-            link.symlink_to(self.site / "web" / "lib" / "boot.js")
-            with self.assertRaises(SystemExit) as caught:
-                expand_allowlist(self.site)
-            self.assertIn("symlink", str(caught.exception))
-        finally:
-            if link.is_symlink() or link.exists():
-                link.unlink()
+        fake_repo = Path(self.tmp.name) / "fake_repo"
+        fake_repo.mkdir()
+        (fake_repo / "web" / "lib").mkdir(parents=True)
+        (fake_repo / "web" / "index.html").write_text("x", encoding="utf-8")
+        (fake_repo / "web" / "styles.css").write_text("x", encoding="utf-8")
+        (fake_repo / "web" / "app.js").write_text("x", encoding="utf-8")
+        (fake_repo / "_headers").write_text("/*\n", encoding="utf-8")
+        (fake_repo / "404.html").write_text("x", encoding="utf-8")
+        (fake_repo / "web" / "lib" / "boot.js").write_text("x", encoding="utf-8")
+        link = fake_repo / "web" / "lib" / "zz-symlink-test.js"
+        link.symlink_to(fake_repo / "web" / "lib" / "boot.js")
+        with self.assertRaises(SystemExit) as caught:
+            expand_allowlist(fake_repo)
+        self.assertIn("symlink", str(caught.exception))
 
     def test_shell_script_is_executable(self) -> None:
         mode = (ROOT / "scripts" / "check_site.sh").stat().st_mode
@@ -246,7 +257,16 @@ class HeadersFileTests(unittest.TestCase):
         path.unlink()
         self.assertIn("missing _headers", check(ROOT, self.site))
 
-    def test_the_published_count_is_the_cto_approved_tree_plus_headers(self) -> None:
+    def test_the_published_count_is_the_expected_tree(self) -> None:
         names = {p.relative_to(self.site).as_posix() for p in self.site.rglob("*") if p.is_file()}
-        self.assertEqual(len(names), 2093)  # 2,091 at 7da59cb (CoS 5960) + _headers + 404.html (CTO #317)
+        self.assertEqual(len(names), 2096)  # 2,093 at fd82dcc - old index.html + landing (index.html, landing.css, og-engine.png, _redirects)
         self.assertIn("404.html", names)
+
+    def test_redirects_and_landing_checks_catch_regressions(self) -> None:
+        redirects = self.site / "_redirects"
+        redirects.write_text("/web /other 302\n", encoding="utf-8")
+        self.assertTrue(any("_redirects must match" in e for e in check(ROOT, self.site)))
+
+        landing = self.site / "index.html"
+        landing.write_text(landing.read_text(encoding="utf-8").replace("2,029", "{N}"), encoding="utf-8")
+        self.assertTrue(any("unrendered placeholder" in e for e in check(ROOT, self.site)))

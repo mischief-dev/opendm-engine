@@ -3,6 +3,8 @@ id: magic-items:necklace-of-prayer-beads
 type: magic-items
 name: "Necklace of Prayer Beads"
 summary: "Wondrous Items, Rare (requires attunement (Cleric, Druid, or Paladin))"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - equipment-categories:wondrous-items
 ---
@@ -23,3 +25,6 @@ Six types of magic beads exist. The GM decides the type of each bead on the neck
 | 17–18 | Bead of Smiting | Shining Smite |
 | 19 | Bead of Summons | Guardian of Faith |
 | 20 | Bead of Wind Walking | Wind Walk |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -3,6 +3,8 @@ id: features:druid-spellcasting
 type: features
 name: "Spellcasting"
 summary: "Druid L1 feature: You have learned to cast spells through studying the mystical forces of nature."
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:druid
   - levels:druid-1
@@ -21,3 +23,6 @@ You have learned to cast spells through studying the mystical forces of nature. 
   Changing Your Prepared Spells. Whenever you finish a Long Rest, you can change your list of prepared spells, replacing any of the spells with other Druid spells for which you have spell slots.
   Spellcasting Ability. Wisdom is your spellcasting ability for your Druid spells.
   Spellcasting Focus. You can use a Druidic Focus as a Spellcasting Focus for your Druid spells.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

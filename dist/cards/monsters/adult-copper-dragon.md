@@ -3,6 +3,8 @@ id: monsters:adult-copper-dragon
 type: monsters
 name: "Adult Copper Dragon"
 summary: "CR 14 Huge dragon (chaotic good); AC 18, HP 184, XP 11500"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - ability-scores:con
@@ -48,3 +50,6 @@ refs:
 - **Giggling Magic.** Charisma Saving Throw: DC 17, one creature the dragon can see within 90 feet. Failure: 24 (7d6) Psychic damage. Until the end of its next turn, the target rolls 1d6 whenever it makes an ability check or attack roll and subtracts the number rolled from the D20 Test. Failure or Success: The dragon can’t take this action again until the start of its next turn.
 - **Mind Jolt.** The dragon uses Spellcasting to cast Mind Spike (level 4 version). The dragon can’t take this action again until the start of its next turn.
 - **Pounce.** The dragon moves up to half its Speed, and it makes one Rend attack.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

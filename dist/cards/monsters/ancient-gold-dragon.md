@@ -3,6 +3,8 @@ id: monsters:ancient-gold-dragon
 type: monsters
 name: "Ancient Gold Dragon"
 summary: "CR 24 Gargantuan dragon (lawful good); AC 22, HP 546, XP 62000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - ability-scores:dex
@@ -50,3 +52,6 @@ refs:
 - **Banish.** Charisma Saving Throw: DC 24, one creature the dragon can see within 120 feet. Failure: 24 (7d6) Force damage, and the target has the Incapacitated condition and is transported to a harmless demiplane until the start of the dragon’s next turn, at which point it reappears in an unoccupied space of the dragon’s choice within 120 feet of the dragon. Failure or Success: The dragon can’t take this action again until the start of its next turn.
 - **Guiding Light.** The dragon uses Spellcasting to cast Guiding Bolt (level 4 version).
 - **Pounce.** The dragon moves up to half its Speed, and it makes one Rend attack.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

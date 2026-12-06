@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; upgrade-insecure-requests">
+  <title>OpenDM Rules Engine: SRD 5.2 as JSON, Markdown and MCP</title>
+  <meta name="description" content="Open-source rules engine for OpenDM, built on the SRD 5.2: {N} entries as Markdown cards and web pages, a SQLite database, a CLI and a local MCP server.">
+  <link rel="canonical" href="https://engine.opendm.dev/">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="OpenDM Rules Engine">
+  <meta property="og:url" content="https://engine.opendm.dev/">
+  <meta property="og:title" content="OpenDM Rules Engine: SRD 5.2 as JSON, Markdown and MCP">
+  <meta property="og:description" content="Open-source rules engine for OpenDM, built on the SRD 5.2: {N} entries as Markdown cards and web pages, a SQLite database, a CLI and a local MCP server.">
+  <meta property="og:image" content="https://engine.opendm.dev/og-engine.png">
+  <meta property="og:image:alt" content="OpenDM Rules Engine: the SRD 5.2 catalog explorer">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="OpenDM Rules Engine: SRD 5.2 as JSON, Markdown and MCP">
+  <meta name="twitter:description" content="Open-source rules engine for OpenDM, built on the SRD 5.2: {N} entries as Markdown cards and web pages, a SQLite database, a CLI and a local MCP server.">
+  <meta name="twitter:image" content="https://engine.opendm.dev/og-engine.png">
+  <link rel="alternate" type="text/markdown" href="https://engine.opendm.dev/llms.txt" title="llms.txt">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/explorer/styles.css">
+  <link rel="stylesheet" href="/landing.css">
+  <script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[
+  {"@type":"WebSite","@id":"https://engine.opendm.dev/#website","url":"https://engine.opendm.dev/","name":"OpenDM Rules Engine","inLanguage":"en","publisher":{"@id":"https://www.mischief.dev/#organization"}},
+  {"@type":"SoftwareSourceCode","@id":"https://engine.opendm.dev/#code","name":"OpenDM Rules Engine","codeRepository":"https://github.com/mischief-dev/opendm-engine","programmingLanguage":"Python","runtimePlatform":"Python 3.11 or later","license":"https://opensource.org/licenses/MIT","author":{"@id":"https://www.mischief.dev/#organization"}},
+  {"@type":"Dataset","@id":"https://engine.opendm.dev/#dataset","name":"OpenDM compiled catalog of the SRD 5.2","description":"{N} SRD 5.2 entries across {T} resource types as Markdown cards, web pages and a SQLite database, with cross-references.","url":"https://engine.opendm.dev/","license":"https://creativecommons.org/licenses/by/4.0/","creator":{"@id":"https://www.mischief.dev/#organization"},"isBasedOn":{"@type":"CreativeWork","name":"System Reference Document 5.2","url":"https://www.dndbeyond.com/srd","author":{"@type":"Organization","name":"Wizards of the Coast LLC"},"license":"https://creativecommons.org/licenses/by/4.0/"},"creditText":"This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode.","isAccessibleForFree":true,"distribution":[{"@type":"DataDownload","encodingFormat":"text/markdown","contentUrl":"https://engine.opendm.dev/dist/cards/INDEX.md"},{"@type":"DataDownload","encodingFormat":"application/json","contentUrl":"https://engine.opendm.dev/dist/manifest.json"}]}
+]}
+  </script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="in">
+      <a class="brand" href="/">
+        <svg class="mark" width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+          <rect class="mark-back" x="7" y="2" width="22" height="22" rx="5"></rect>
+          <rect class="mark-front" x="2" y="8" width="22" height="22" rx="5"></rect>
+          <path class="mark-lines" d="M8 15h10M8 19h7M8 23h9"></path>
+        </svg>
+        <span class="name">OpenDM Rules Engine</span>
+        <span class="badge-srd">Built on the SRD 5.2</span>
+      </a>
+      <nav class="nav" aria-label="Main">
+        <a href="/cards/"><span class="long">Browse cards</span><span class="short">Cards</span></a>
+        <a href="/explorer/"><span class="long">Explorer</span><span class="short">Explorer</span></a>
+      </nav>
+      <a class="ext" href="https://github.com/mischief-dev/opendm-engine">Source on GitHub<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2h6v6M10 2 3 9" stroke-width="1.6"></path></svg></a>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1" class="wrap landing">
+    <section class="landing-hero">
+      <h1>The OpenDM Rules Engine</h1>
+      <p class="lede">The OpenDM Rules Engine is the open-source rules half of OpenDM, an AI game master. It is built on the SRD 5.2 and compiled into files that people, scripts and AI agents can all read: Markdown cards, a SQLite database, a command-line tool and a local MCP server. There is no server to stand up.</p>
+      <div class="landing-actions">
+        <a class="landing-btn landing-btn-primary" href="/cards/">Browse the {N} cards</a>
+        <a class="landing-btn" href="/explorer/">Open the explorer</a>
+        <a class="landing-btn" href="https://github.com/mischief-dev/opendm-engine">View the source on GitHub</a>
+      </div>
+    </section>
+
+    <section class="landing-section" aria-labelledby="h-inside">
+      <h2 id="h-inside">What is inside</h2>
+      <ul class="landing-list">
+        <li>{N} entries across {T} SRD 5.2 resource types, with {E} cross-references between them.</li>
+        <li>Every entry as a Markdown card with YAML frontmatter, and as a web page.</li>
+        <li>One read-only engine behind three surfaces: a command-line tool (<code>bin/srd</code>), a local stdio MCP server (<code>bin/srd-mcp</code>) and an agent skill (<code>skills/srd-2024/SKILL.md</code>).</li>
+        <li>A rules layer that runs combat as a state machine in code, with seeded dice.</li>
+        <li>MIT license for the code. The rules text is from the SRD 5.2 under CC BY 4.0 (see Attribution).</li>
+      </ul>
+    </section>
+
+    <section class="landing-section" aria-labelledby="h-use">
+      <h2 id="h-use">Use it</h2>
+      <p>Run it locally with Python 3.11 or later; there are no other dependencies.</p>
+      <pre class="landing-code"><code>./bin/srd list
+./bin/srd search "Dragon's" --limit 5
+./bin/srd get spells:fireball --depth 1</code></pre>
+      <p>The MCP server is local (stdio). This site does not host an MCP endpoint.</p>
+    </section>
+
+    <section class="landing-section" aria-labelledby="h-agents">
+      <h2 id="h-agents">For agents and crawlers</h2>
+      <p>Start at the <a href="/dist/cards/INDEX.md">cards index (Markdown)</a>, the <a href="/llms.txt">llms.txt</a> file, or the <a href="/sitemap.xml">sitemap</a>.</p>
+    </section>
+
+    <section class="landing-section" aria-labelledby="h-about">
+      <h2 id="h-about">About</h2>
+      <p>The OpenDM Rules Engine is an independent project of Mischief Dev LLC, a small software company registered in Wyoming. OpenDM, the AI game master it was built for, is in private alpha. More at <a href="https://www.mischief.dev/">www.mischief.dev</a>, and updates at <a href="https://x.com/opendm_dev">@opendm_dev</a> on X.</p>
+    </section>
+
+    <section class="landing-section" aria-labelledby="h-attribution">
+      <h2 id="h-attribution">Attribution</h2>
+      <blockquote class="landing-attr">This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at <a href="https://www.dndbeyond.com/srd">https://www.dndbeyond.com/srd</a>. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at <a href="https://creativecommons.org/licenses/by/4.0/legalcode">https://creativecommons.org/licenses/by/4.0/legalcode</a>.</blockquote>
+      <p>Not affiliated with or endorsed by Wizards of the Coast.</p>
+      <p>Cards and pages are reformatted and cross-linked by Mischief Dev LLC.</p>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="in">
+      <section aria-labelledby="f-more">
+        <h2 id="f-more">Credits &amp; local tools</h2>
+        <ul>
+          <li>Structured dataset from <a href="https://github.com/5e-bits/5e-srd-api">5e-bits/5e-srd-api</a> (MIT), 5e-database v7.10.0.</li>
+          <li>Run it locally: <a href="/bin/srd"><code>bin/srd</code></a>, <a href="/bin/srd-mcp"><code>bin/srd-mcp</code></a>, <a href="/skills/srd-2024/SKILL.md"><code>skills/srd-2024/SKILL.md</code></a>. <a href="https://github.com/mischief-dev/opendm-engine#readme">See the README</a>.</li>
+        </ul>
+      </section>
+      <div class="legal">
+        <span>Built on the SRD 5.2. Independent project, not an official product.</span>
+        <span>Mischief Dev LLC</span>
+        <span>Dataset srd-2024-5.2 · schema 1 · {N} entries · {E} cross-references</span>
+        <span>No accounts, cookies, analytics or third-party requests.</span>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

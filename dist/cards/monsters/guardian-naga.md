@@ -3,6 +3,8 @@ id: monsters:guardian-naga
 type: monsters
 name: "Guardian Naga"
 summary: "CR 10 Large celestial (lawful good); AC 18, HP 136, XP 5900"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:con
   - ability-scores:wis
@@ -48,3 +50,6 @@ refs:
 - **Spellcasting.** The naga casts one of the following spells, requiring no Somatic or Material components and using Wisdom as the spellcasting ability (spell save DC 16):
   - At will: [Thaumaturgy](../spells/thaumaturgy.md)
   - 1/day: [Clairvoyance](../spells/clairvoyance.md) (level 3), [Cure Wounds](../spells/cure-wounds.md) (level 6), [Flame Strike](../spells/flame-strike.md) (level 6), [Geas](../spells/geas.md) (level 5), [True Seeing](../spells/true-seeing.md) (level 6)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

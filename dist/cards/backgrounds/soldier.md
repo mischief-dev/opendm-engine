@@ -3,6 +3,8 @@ id: backgrounds:soldier
 type: backgrounds
 name: "Soldier"
 summary: "Background; Abilities: STR, DEX, CON; Feat: Savage Attacker; Proficiencies: Skill: Athletics, Skill: Intimidation"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:con
   - ability-scores:dex
@@ -30,3 +32,6 @@ refs:
 
 ## Equipment Options
 - Choose A or B: (A) Spear, Shortbow, 20 Arrows, Gaming Set (same as above), Healer's Kit, Quiver, Traveler's Clothes, 14 GP; or (B) 50 GP ([Spear](../equipment/spear.md), [Shortbow](../equipment/shortbow.md), [Arrows](../equipment/arrows.md), [Gaming Sets](../equipment-categories/gaming-sets.md), [Healer's Kit](../equipment/healers-kit.md), [Quiver](../equipment/quiver.md), [Clothes, Traveler's](../equipment/clothes-travelers.md))
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

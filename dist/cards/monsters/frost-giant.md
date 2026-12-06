@@ -3,6 +3,8 @@ id: monsters:frost-giant
 type: monsters
 name: "Frost Giant"
 summary: "CR 8 Huge giant (neutral evil); AC 15, HP 149, XP 3900"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - damage-types:cold
   - damage-types:piercing
@@ -30,3 +32,6 @@ refs:
 
 ## Bonus Actions
 - **War Cry (Recharge 5+ (1d6)).** The giant or one creature of its choice that can see or hear it gains 16 (2d10 + 5) Temporary Hit Points and has Advantage on attack rolls until the start of the giant’s next turn.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

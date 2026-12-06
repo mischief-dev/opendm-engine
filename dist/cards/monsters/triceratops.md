@@ -3,6 +3,8 @@ id: monsters:triceratops
 type: monsters
 name: "Triceratops"
 summary: "CR 5 Huge beast (unaligned); AC 14, HP 114, XP 1800"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - damage-types:piercing
 ---
@@ -16,3 +18,6 @@ refs:
 ## Actions
 - **Multiattack.** The triceratops makes two Gore attacks.
 - **Gore.** Melee Attack Roll: +9, reach 5 ft. Hit: 19 (2d12 + 6) Piercing damage. If the target is Huge or smaller and the triceratops moved 20+ feet straight toward it immediately before the hit, the target takes an extra 9 (2d8) Piercing damage and has the Prone condition.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

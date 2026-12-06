@@ -3,6 +3,8 @@ id: classes:wizard
 type: classes
 name: "Wizard"
 summary: "Class; d6 Hit Die, Saves: INT, WIS, Spellcaster, Subclass: Evoker"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:int
   - ability-scores:wis
@@ -45,3 +47,6 @@ refs:
 - **Changing Your Prepared Spells:** Whenever you finish a Long Rest, you can change your list of prepared spells, replacing any of the spells there with spells from your spellbook.
 - **Spellcasting Ability:** Intelligence is your spellcasting ability for your Wizard spells.
 - **Spellcasting Focus:** You can use an Arcane Focus as a Spellcasting Focus for your Wizard spells.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

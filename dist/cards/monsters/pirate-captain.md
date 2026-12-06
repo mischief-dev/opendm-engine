@@ -3,6 +3,8 @@ id: monsters:pirate-captain
 type: monsters
 name: "Pirate Captain"
 summary: "CR 6 Medium or small humanoid (neutral); AC 17, HP 84, XP 2300"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - damage-types:piercing
   - proficiencies:saving-throw-cha
@@ -29,3 +31,6 @@ refs:
 
 ## Reactions
 - **Riposte.** Trigger: The pirate is hit by a melee attack roll while holding a weapon. Response: The pirate adds 3 to its AC against that attack, possibly causing it to miss. On a miss, the pirate makes one Rapier attack against the triggering creature if within range.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

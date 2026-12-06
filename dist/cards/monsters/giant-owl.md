@@ -3,6 +3,8 @@ id: monsters:giant-owl
 type: monsters
 name: "Giant Owl"
 summary: "CR 1/4 Large celestial (neutral); AC 12, HP 19, XP 50"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:wis
   - damage-types:slashing
@@ -31,3 +33,6 @@ refs:
 - **Spellcasting.** The owl casts one of the following spells, requiring no spell components and using Wisdom as the spellcasting ability:
   - At will: [Detect Evil and Good](../spells/detect-evil-and-good.md) (level 1), [Detect Magic](../spells/detect-magic.md) (level 1)
   - 1/day: [Clairvoyance](../spells/clairvoyance.md) (level 3)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

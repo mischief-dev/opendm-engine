@@ -3,6 +3,8 @@ id: monsters:archmage
 type: monsters
 name: "Archmage"
 summary: "CR 12 Medium or small humanoid (neutral); AC 17, HP 170, XP 8000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:int
   - conditions:charmed
@@ -60,3 +62,6 @@ refs:
 ## Reactions
 - **Protective Magic (3/day).** The archmage casts Counterspell or Shield in response to the spell’s trigger, using the same spellcasting ability as Spellcasting.
   - Other: [Counterspell](../spells/counterspell.md) (level 3), [Shield](../spells/shield.md) (level 1)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

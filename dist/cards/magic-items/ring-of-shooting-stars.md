@@ -3,6 +3,8 @@ id: magic-items:ring-of-shooting-stars
 type: magic-items
 name: "Ring of Shooting Stars"
 summary: "Rings, Very Rare (requires attunement)"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - equipment-categories:rings
 ---
@@ -29,3 +31,6 @@ As a Bonus Action, you can move each sphere up to 30 feet, but no farther than 1
 | 2 | 5d4 | 4 | 2d4 |
 
 **_Shooting Stars._** You can expend 1 to 3 charges as a Magic action. For every charge you expend, you launch a glowing mote of light from the ring at a point you can see within 60 feet of yourself. Each creature in a 15-foot Cube originating from that point is showered in sparks and makes a DC 15 Dexterity saving throw, taking 5d4 Radiant damage on a failed save or half as much damage on a successful one.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

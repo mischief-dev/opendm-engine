@@ -3,6 +3,8 @@ id: spells:shining-smite
 type: spells
 name: "Shining Smite"
 summary: "Level 2 Transmutation (Conc.); Bonus Action, which you take immediately after hitting a creature with a Melee weapon or an Unarmed Strike; Self; up to 1 minute; Paladin"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:paladin
   - damage-types:radiant
@@ -20,3 +22,6 @@ The target hit by the strike takes an extra 2d6 Radiant damage from the attack. 
 | Slot Level | Damage |
 |---|---|
 | 2 | 2d6 |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

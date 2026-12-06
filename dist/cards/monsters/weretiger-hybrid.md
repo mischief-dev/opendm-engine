@@ -3,6 +3,8 @@ id: monsters:weretiger-hybrid
 type: monsters
 name: "Weretiger, Hybrid Form"
 summary: "CR 4 Large monstrosity (neutral); AC 12, HP 120, XP 1100"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:con
   - damage-types:piercing
@@ -32,3 +34,6 @@ refs:
 - **Shape-Shift.** The weretiger shape-shifts into a Large tiger-humanoid hybrid or a Large tiger, or it returns to its true humanoid form. Its game statistics, other than its size, are the same in each form. Any equipment it is wearing or carrying isn’t transformed.
 
 **Forms:** [Weretiger, Human Form](../monsters/weretiger-human.md), [Weretiger, Tiger Form](../monsters/weretiger-tiger.md)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -3,6 +3,8 @@ id: magic-items:staff-of-fire
 type: magic-items
 name: "Staff of Fire"
 summary: "Staffs, Very Rare (requires attunement (Druid, Sorcerer, Warlock, or Wizard))"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - equipment-categories:staffs
 ---
@@ -22,3 +24,6 @@ You have Resistance to Fire damage while you hold this staff.
 | Wall of Fire | 4 |
 
 **_Regaining Charges._** The staff regains 1d6 + 4 expended charges daily at dawn. If you expend the last charge, roll 1d20. On a 1, the staff crumbles into cinders and is destroyed.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

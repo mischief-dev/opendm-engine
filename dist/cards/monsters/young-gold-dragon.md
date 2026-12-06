@@ -3,6 +3,8 @@ id: monsters:young-gold-dragon
 type: monsters
 name: "Young Gold Dragon"
 summary: "CR 10 Large dragon (lawful good); AC 18, HP 178, XP 5900"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:dex
   - ability-scores:str
@@ -33,3 +35,6 @@ refs:
 - **Rend.** Melee Attack Roll: +10, reach 10 ft. Hit: 17 (2d10 + 6) Slashing damage.
 - **Fire Breath (Recharge 5+ (1d6)).** Dexterity Saving Throw: DC 17, each creature in a 30-foot Cone. Failure: 55 (10d10) Fire damage. Success: Half damage.
 - **Weakening Breath.** Strength Saving Throw: DC 17, each creature that isn’t currently affected by this breath in a 30-foot Cone. Failure: The target has Disadvantage on Strength-based D20 Tests and subtracts 3 (1d6) from its damage rolls. It repeats the save at the end of each of its turns, ending the effect on itself on a success. After 1 minute, it succeeds automatically.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

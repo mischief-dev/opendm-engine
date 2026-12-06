@@ -3,6 +3,8 @@ id: spells:phantasmal-force
 type: spells
 name: "Phantasmal Force"
 summary: "Level 2 Illusion (Conc.); Action; 60 feet; up to 1 minute; Bard, Sorcerer, Wizard"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:bard
   - classes:sorcerer
@@ -23,3 +25,6 @@ You attempt to craft an illusion in the mind of a creature you can see within ra
 | Slot Level | Damage |
 |---|---|
 | 2 | 2d8 |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

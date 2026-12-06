@@ -3,6 +3,8 @@ id: spells:dominate-beast
 type: spells
 name: "Dominate Beast"
 summary: "Level 4 Enchantment (Conc.); Action; 60 feet; up to 1 minute; Druid, Ranger, Sorcerer"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:druid
   - classes:ranger
@@ -18,3 +20,6 @@ One Beast you can see within range must succeed on a Wisdom saving throw or have
   You can command the target to take a Reaction but must take your own Reaction to do so.
 
 **Using a Higher-Level Spell Slot.** Your Concentration can last longer with a spell slot of level 5 (up to 10 minutes), 6 (up to 1 hour), or 7+ (up to 8 hours).
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

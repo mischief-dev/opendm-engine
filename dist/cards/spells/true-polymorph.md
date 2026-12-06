@@ -3,6 +3,8 @@ id: spells:true-polymorph
 type: spells
 name: "True Polymorph"
 summary: "Level 9 Transmutation (Conc.); Action; 30 feet; up to 1 hour; Bard, Warlock, Wizard"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:bard
   - classes:warlock
@@ -22,3 +24,6 @@ Choose one creature or nonmagical object that you can see within range. The crea
   Object into Creature. You can turn an object into any kind of creature, as long as the creature's size is no larger than the object's size and the creature has a Challenge Rating of 9 or lower. The creature is Friendly to you and your allies. In combat, it takes its turns immediately after yours, and it obeys your commands.
   If the spell lasts more than an hour, you no longer control the creature. It might remain Friendly to you, depending on how you have treated it.
   Creature into Object. If you turn a creature into an object, it transforms along with whatever it is wearing and carrying into that form, as long as the object's size is no larger than the creature's size. The creature's statistics become those of the object, and the creature has no memory of time spent in this form after the spell ends and it returns to normal.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

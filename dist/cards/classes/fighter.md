@@ -3,6 +3,8 @@ id: classes:fighter
 type: classes
 name: "Fighter"
 summary: "Class; d10 Hit Die, Saves: STR, CON, Non-spellcaster, Subclass: Champion"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:con
   - ability-scores:dex
@@ -52,3 +54,6 @@ refs:
 ## Multiclassing
 - Prerequisites: Choose 1: [STR](../ability-scores/str.md), [DEX](../ability-scores/dex.md)
 - Proficiencies: [Light Armor](../proficiencies/light-armor.md), [Medium Armor](../proficiencies/medium-armor.md), [Shields](../proficiencies/shields.md), [Martial Weapons](../proficiencies/martial-weapons.md)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -3,6 +3,8 @@ id: monsters:mummy-lord
 type: monsters
 name: "Mummy Lord"
 summary: "CR 15 Medium or small undead (lawful evil); AC 17, HP 187, XP 13000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:wis
   - conditions:charmed
@@ -59,3 +61,6 @@ refs:
   - Other: [Command](../spells/command.md) (level 2)
 - **Glare.** The mummy uses Dreadful Glare. The mummy can’t take this action again until the start of its next turn.
 - **Necrotic Strike.** The mummy makes one Rotting Fist or Channel Negative Energy attack.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -3,6 +3,8 @@ id: monsters:hobgoblin-captain
 type: monsters
 name: "Hobgoblin Captain"
 summary: "CR 3 Medium fey (lawful evil); AC 17, HP 58, XP 700"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - damage-types:piercing
   - damage-types:poison
@@ -24,3 +26,6 @@ refs:
 - **Multiattack.** The hobgoblin makes two attacks, using Greatsword or Longbow in any combination.
 - **Greatsword.** Melee Attack Roll: +4, reach 5 ft. Hit: 9 (2d6 + 2) Slashing damage plus 3 (1d6) Poison damage.
 - **Longbow.** Ranged Attack Roll: +4, range 150/600 ft. Hit: 6 (1d8 + 2) Piercing damage plus 5 (2d4) Poison damage.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

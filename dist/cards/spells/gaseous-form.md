@@ -3,6 +3,8 @@ id: spells:gaseous-form
 type: spells
 name: "Gaseous Form"
 summary: "Level 3 Transmutation (Conc.); Action; Touch; up to 1 hour; Sorcerer, Warlock, Wizard"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:sorcerer
   - classes:warlock
@@ -18,3 +20,6 @@ A willing creature you touch shape-shifts, along with everything it's wearing an
   The target can't talk or manipulate objects, and any objects it was carrying or holding can't be dropped, used, or otherwise interacted with. Finally, the target can't attack or cast spells.
 
 **Using a Higher-Level Spell Slot.** You can target one additional creature for each spell slot level above 3.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

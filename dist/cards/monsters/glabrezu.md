@@ -3,6 +3,8 @@ id: monsters:glabrezu
 type: monsters
 name: "Glabrezu"
 summary: "CR 9 Large fiend (chaotic evil); AC 17, HP 189, XP 5000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:dex
   - ability-scores:int
@@ -46,3 +48,6 @@ refs:
 - **Spellcasting.** The glabrezu casts one of the following spells, requiring no Material components and using Intelligence as the spellcasting ability (spell save DC 16):
   - At will: [Darkness](../spells/darkness.md) (level 2), [Detect Magic](../spells/detect-magic.md) (level 1), [Dispel Magic](../spells/dispel-magic.md) (level 3)
   - 1/day: [Confusion](../spells/confusion.md) (level 4), [Fly](../spells/fly.md) (level 3), [Power Word Stun](../spells/power-word-stun.md) (level 8)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

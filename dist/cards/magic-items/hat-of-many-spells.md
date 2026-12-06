@@ -3,6 +3,8 @@ id: magic-items:hat-of-many-spells
 type: magic-items
 name: "Hat of Many Spells"
 summary: "Wondrous Items, Very Rare (requires attunement (Wizard))"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - equipment-categories:wondrous-items
 ---
@@ -32,3 +34,6 @@ Any spell you cast from the hat uses your spell save DC and spell attack bonus.
 | 86–90 | A Hostile Swarm of Bats flies out of the hat, occupies your space, and attacks you. |
 | 91–95 | A vertical, 10-foot-diameter, two-way portal to another plane of existence opens in an unoccupied space within 30 feet of you and remains open until the end of your next turn. The GM determines where it leads. |
 | 96–00 | You pull a magic item out of the hat. Roll 1d6 to determine the item's rarity: on a 1–3, Common; on a 4–5, Uncommon; on a 6, Rare. The GM chooses the item, which disappears after 1 hour if it's not consumed or destroyed before then. |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

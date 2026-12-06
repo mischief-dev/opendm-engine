@@ -950,6 +950,11 @@ def render_card_body(
     return body
 
 
+CARD_LICENSE = "CC-BY-4.0"
+CARD_SOURCE = "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
+CARD_ATTRIBUTION_SUFFIX = "Reformatted and cross-linked by Mischief Dev LLC."
+
+
 def render_full_card(
     eid: str,
     rtype: str,
@@ -957,14 +962,21 @@ def render_full_card(
     summary: str,
     refs: list[str],
     card_body_md: str,
+    attribution: str | None = None,
 ) -> str:
-    """Wrap card_body_md with deterministic pure-stdlib YAML frontmatter (SPEC §7.2)."""
+    """Wrap card_body_md with deterministic pure-stdlib YAML frontmatter (SPEC §7.2) and CC-BY-4.0 credit."""
+    if attribution is None:
+        from .build import SRD_ATTRIBUTION
+
+        attribution = SRD_ATTRIBUTION
     fm_lines = [
         "---",
         f"id: {eid}",
         f"type: {rtype}",
         f"name: {yaml_quote(name)}",
         f"summary: {yaml_quote(summary)}",
+        f"license: {CARD_LICENSE}",
+        f"source: {yaml_quote(CARD_SOURCE)}",
     ]
     if refs:
         fm_lines.append("refs:")
@@ -974,7 +986,9 @@ def render_full_card(
         fm_lines.append("refs: []")
     fm_lines.append("---")
     frontmatter = "\n".join(fm_lines)
-    return f"{frontmatter}\n{card_body_md}"
+    body = card_body_md.rstrip("\n")
+    footer = f"\n\n---\n{attribution} {CARD_ATTRIBUTION_SUFFIX}\n"
+    return f"{frontmatter}\n{body}{footer}"
 
 
 def render_cards_index(

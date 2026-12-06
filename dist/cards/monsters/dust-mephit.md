@@ -3,6 +3,8 @@ id: monsters:dust-mephit
 type: monsters
 name: "Dust Mephit"
 summary: "CR 1/2 Small elemental (neutral evil); AC 12, HP 17, XP 100"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - ability-scores:dex
@@ -33,3 +35,6 @@ refs:
 - **Blinding Breath (Recharge 6+ (1d6)).** Dexterity Saving Throw: DC 10, each creature in a 15-foot Cone. Failure: The target has the Blinded condition until the end of the mephit’s next turn.
 - **Sleep (1/day).** The mephit casts the Sleep spell, requiring no spell components and using Charisma as the spellcasting ability (spell save DC 10).
   - Other: [Sleep](../spells/sleep.md) (level 1)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

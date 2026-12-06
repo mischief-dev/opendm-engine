@@ -3,6 +3,8 @@ id: monsters:green-hag
 type: monsters
 name: "Green Hag"
 summary: "CR 3 Medium fey (neutral evil); AC 17, HP 82, XP 700"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:int
   - ability-scores:wis
@@ -43,3 +45,6 @@ refs:
 - **Claw.** Melee Attack Roll: +6, reach 5 ft. Hit: 8 (1d8 + 4) Slashing damage plus 3 (1d6) Poison damage.
 - **Spellcasting.** The hag casts one of the following spells, requiring no Material components and using Wisdom as the spellcasting ability (spell save DC 12, +4 to hit with spell attacks):
   - At will: [Dancing Lights](../spells/dancing-lights.md), [Disguise Self](../spells/disguise-self.md) (level 1; 24-hour duration), [Invisibility](../spells/invisibility.md) (level 2; Self only, and the hag leaves no tracks while Invisible), [Minor Illusion](../spells/minor-illusion.md), [Ray of Sickness](../spells/ray-of-sickness.md) (level 3)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

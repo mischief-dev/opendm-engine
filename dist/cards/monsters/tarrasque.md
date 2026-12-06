@@ -3,6 +3,8 @@ id: monsters:tarrasque
 type: monsters
 name: "Tarrasque"
 summary: "CR 30 Gargantuan monstrosity (unaligned); AC 25, HP 697, XP 155000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:con
   - ability-scores:str
@@ -53,3 +55,6 @@ refs:
 ## Legendary Actions
 - **Onslaught.** The tarrasque moves up to half its Speed, and it makes one Claw or Tail attack.
 - **World-Shaking Movement.** The tarrasque moves up to its Speed. At the end of this movement, the tarrasque creates an instantaneous shock wave in a 60-foot Emanation originating from itself. Creatures in that area lose Concentration and, if Medium or smaller, have the Prone condition. The tarrasque can’t take this action again until the start of its next turn.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

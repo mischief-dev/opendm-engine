@@ -3,6 +3,8 @@ id: monsters:ancient-red-dragon
 type: monsters
 name: "Ancient Red Dragon"
 summary: "CR 24 Gargantuan dragon (chaotic evil); AC 22, HP 507, XP 62000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - ability-scores:dex
@@ -43,3 +45,6 @@ refs:
 - **Commanding Presence.** The dragon uses Spellcasting to cast Command (level 2 version). The dragon can’t take this action again until the start of its next turn.
 - **Fiery Rays.** The dragon uses Spellcasting to cast Scorching Ray (level 3 version). The dragon can’t take this action again until the start of its next turn.
 - **Pounce.** The dragon moves up to half its Speed, and it makes one Rend attack.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

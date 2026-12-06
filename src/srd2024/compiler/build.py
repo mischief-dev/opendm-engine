@@ -340,7 +340,7 @@ def build_all(raw_dir: Path, out_dir: Path) -> dict[str, Any]:
         summary = build_summary(rtype, rec)
         refs = sorted(out_refs_map.get(eid, ()))
         card_body_md = render_card_body(rtype, eid, rec, url_to_id)
-        card_md = render_full_card(eid, rtype, name, summary, refs, card_body_md)
+        card_md = render_full_card(eid, rtype, name, summary, refs, card_body_md, attribution=SRD_ATTRIBUTION)
         tokens = est_tokens(card_body_md)
 
         type_counts[rtype] = type_counts.get(rtype, 0) + 1

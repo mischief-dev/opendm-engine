@@ -3,6 +3,8 @@ id: equipment-categories:heavy-armor
 type: equipment-categories
 name: "Heavy Armor"
 summary: "Equipment category containing 4 items."
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - equipment:chain-mail
   - equipment:plate-armor
@@ -11,3 +13,6 @@ refs:
 ---
 # Heavy Armor (`equipment-categories:heavy-armor`)
 **Items (4):** [Chain Mail](../equipment/chain-mail.md), [Plate Armor](../equipment/plate-armor.md), [Ring Mail](../equipment/ring-mail.md), [Splint Armor](../equipment/splint-armor.md)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -3,6 +3,8 @@ id: features:bard-spellcasting
 type: features
 name: "Spellcasting"
 summary: "Bard L1 feature: You have learned to cast spells through your bardic arts."
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:bard
   - levels:bard-1
@@ -23,3 +25,6 @@ prepared spells can include six spells of levels 1 and 2 in any combination.
   Changing Your Prepared Spells. Whenever you gain a Bard level, you can replace one spell on your list with another Bard spell for which you have spell slots.
   Spellcasting Ability. Charisma is your spellcasting ability for your Bard spells.
   Spellcasting Focus. You can use a Musical Instrument as a Spellcasting Focus for your Bard spells.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

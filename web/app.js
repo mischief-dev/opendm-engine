@@ -15,7 +15,7 @@ import {
 import { invalidateInspector } from "./lib/inspector-token.js";
 import { cardAssetUrl, distAssetUrl } from "./lib/paths.js";
 import { buildCatalog, openTarget, resolveIdentifier } from "./lib/resolve.js";
-import { readHashState, replayStepFromHash } from "./lib/router.js";
+import { parseRoute, readHashState, replayStepFromHash } from "./lib/router.js";
 import { matchRanges, searchEntities } from "./lib/search.js";
 
 const PAGE = 10;
@@ -76,6 +76,17 @@ async function start() {
  * @param {ReturnType<typeof buildCatalog>} catalog
  */
 function mount(manifest, catalog) {
+  // Deep-link bridge (SEO item 3): old #/e/<type>:<slug> links at /explorer/ forward to the
+  // static HTML card page on initial load; bad slugs fall through to the explorer.
+  const initialRoute = parseRoute(location.hash || "#/");
+  if (
+    initialRoute.name === "card" &&
+    location.pathname.startsWith("/explorer/") &&
+    catalog.byId.has(initialRoute.id)
+  ) {
+    location.replace(`/cards/${initialRoute.type}/${initialRoute.slug}/`);
+    return;
+  }
   const types = resourceTypesFromManifest(manifest);
   const typeByName = new Map(types.map((row) => [row.type, row]));
   const allowedFacetKeys = types.flatMap((row) => row.facetKeys);

@@ -3,6 +3,8 @@ id: features:barbarian-rage
 type: features
 name: "Rage"
 summary: "Barbarian L1 feature: You can imbue yourself with a primal power called Rage, a force that grants you extraordinary might and resilience."
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:barbarian
   - levels:barbarian-1
@@ -22,3 +24,6 @@ You can imbue yourself with a primal power called Rage, a force that grants you 
 - Force an enemy to make a saving throw.
 - Take a Bonus Action to extend your Rage.
 Each time the Rage is extended, it lasts until the end of your next turn. You can maintain a Rage for up to 10 minutes.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

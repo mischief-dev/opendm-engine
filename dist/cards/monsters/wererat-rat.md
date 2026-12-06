@@ -3,6 +3,8 @@ id: monsters:wererat-rat
 type: monsters
 name: "Wererat, Rat Form"
 summary: "CR 2 Small monstrosity (lawful evil); AC 13, HP 60, XP 450"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:con
   - damage-types:piercing
@@ -30,3 +32,6 @@ refs:
 - **Shape-Shift.** The wererat shape-shifts into a Medium rat-humanoid hybrid or a Small rat, or it returns to its true humanoid form. Its game statistics, other than its size, are the same in each form. Any equipment it is wearing or carrying isn’t transformed.
 
 **Forms:** [Wererat, Human Form](../monsters/wererat-human.md), [Wererat, Hybrid Form](../monsters/wererat-hybrid.md)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -3,6 +3,8 @@ id: monsters:adult-silver-dragon
 type: monsters
 name: "Adult Silver Dragon"
 summary: "CR 16 Huge dragon (lawful good); AC 19, HP 216, XP 15000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - ability-scores:con
@@ -47,3 +49,6 @@ refs:
 - **Chill.** The dragon uses Spellcasting to cast Hold Monster. The dragon can’t take this action again until the start of its next turn.
 - **Cold Gale.** Dexterity Saving Throw: DC 19, each creature in a 60-foot-long, 10-foot-wide Line. Failure: 14 (4d6) Cold damage, and the target is pushed up to 30 feet straight away from the dragon. Success: Half damage only. Failure or Success: The dragon can’t take this action again until the start of its next turn.
 - **Pounce.** The dragon moves up to half its Speed, and it makes one Rend attack.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

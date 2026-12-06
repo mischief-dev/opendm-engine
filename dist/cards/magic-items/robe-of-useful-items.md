@@ -3,6 +3,8 @@ id: magic-items:robe-of-useful-items
 type: magic-items
 name: "Robe of Useful Items"
 summary: "Wondrous Items, Uncommon (no attunement)"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - equipment-categories:wondrous-items
 ---
@@ -44,3 +46,6 @@ In addition, the robe has 4d4 other patches. The GM chooses the patches or deter
 | 84–90 | 2 Mastiffs |
 | 91–96 | Window (2 feet by 4 feet, up to 2 feet deep), which you can place on a vertical surface you can reach |
 | 97–00 | Portable Ram |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

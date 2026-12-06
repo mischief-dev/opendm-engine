@@ -3,6 +3,8 @@ id: monsters:werewolf-hybrid
 type: monsters
 name: "Werewolf, Hybrid Form"
 summary: "CR 3 Large monstrosity (chaotic evil); AC 15, HP 71, XP 700"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:con
   - damage-types:piercing
@@ -34,3 +36,6 @@ refs:
 - **Shape-Shift.** The werewolf shape-shifts into a Large wolf-humanoid hybrid or a Medium wolf, or it returns to its true humanoid form. Its game statistics, other than its size, are the same in each form. Any equipment it is wearing or carrying isn’t transformed.
 
 **Forms:** [Werewolf, Human Form](../monsters/werewolf-human.md), [Werewolf, Wolf Form](../monsters/werewolf-wolf.md)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

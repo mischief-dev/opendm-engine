@@ -3,6 +3,8 @@ id: magic-items:horn-of-valhalla-3
 type: magic-items
 name: "Bronze Horn of Valhalla"
 summary: "Wondrous Items, Very Rare (no attunement)"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - equipment-categories:wondrous-items
 ---
@@ -25,3 +27,6 @@ If you blow the horn without meeting its requirement, the summoned spirits attac
 | 41-75 | Brass | 3 | Proficiency with all Simple weapons |
 | 76-90 | Bronze | 4 | Training with all Medium armor |
 | 91-00 | Iron | 5 | Proficiency with all Martial weapons |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -3,6 +3,8 @@ id: monsters:gargoyle
 type: monsters
 name: "Gargoyle"
 summary: "CR 2 Medium elemental (chaotic evil); AC 15, HP 67, XP 450"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - conditions:exhaustion
   - conditions:petrified
@@ -26,3 +28,6 @@ refs:
 ## Actions
 - **Multiattack.** The gargoyle makes two Claw attacks.
 - **Claw.** Melee Attack Roll: +4, reach 5 ft. Hit: 7 (2d4 + 2) Slashing damage.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

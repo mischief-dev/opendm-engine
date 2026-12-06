@@ -3,6 +3,8 @@ id: magic-items:carpet-of-flying
 type: magic-items
 name: "Carpet of Flying"
 summary: "Wondrous Items, Very Rare (no attunement)"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - equipment-categories:wondrous-items
 ---
@@ -21,3 +23,6 @@ Four sizes of *Carpet of Flying* exist. The GM chooses the size of a given carpe
 | 21–55 | 4 ft. × 6 ft. | 400 lb. | 60 feet |
 | 56–80 | 5 ft. × 7 ft. | 600 lb. | 40 feet |
 | 81–00 | 6 ft. × 9 ft. | 800 lb. | 30 feet |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -3,6 +3,8 @@ id: spells:earthquake
 type: spells
 name: "Earthquake"
 summary: "Level 8 Transmutation (Conc.); Action; 500 feet; up to 1 minute; Cleric, Druid, Sorcerer"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:cleric
   - classes:druid
@@ -24,3 +26,6 @@ Choose a point on the ground that you can see within range. For the duration, an
 | Slot Level | Damage |
 |---|---|
 | 8 | 12d6 |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

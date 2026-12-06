@@ -3,6 +3,8 @@ id: equipment:musket
 type: equipment
 name: "Musket"
 summary: "Martial Ranged Weapons; 1d12 piercing, Mastery: Slow, 500 gp, 10 lb."
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - damage-types:piercing
   - equipment-categories:martial-ranged-weapons
@@ -18,3 +20,6 @@ refs:
 # Musket (`equipment:musket`)
 **Categories:** [Martial Ranged Weapons](../equipment-categories/martial-ranged-weapons.md), [Martial Weapons](../equipment-categories/martial-weapons.md), [Ranged Weapons](../equipment-categories/ranged-weapons.md), [Weapons](../equipment-categories/weapons.md) | **Cost:** 500 gp | **Weight:** 10 lb.
 **Damage:** 1d12 [Piercing](../damage-types/piercing.md) | **Range:** 40/120 ft. | **Mastery:** [Slow](../weapon-mastery-properties/slow.md) | **Properties:** [Ammunition](../weapon-properties/ammunition.md), [Loading](../weapon-properties/loading.md), [Two-Handed](../weapon-properties/two-handed.md) | **Ammunition:** [Bullets, Firearm](../equipment/bullets-firearm.md)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -3,6 +3,8 @@ id: monsters:djinni
 type: monsters
 name: "Djinni"
 summary: "CR 11 Large elemental (neutral); AC 17, HP 218, XP 7200"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - ability-scores:str
@@ -45,3 +47,6 @@ refs:
   - At will: [Detect Evil and Good](../spells/detect-evil-and-good.md) (level 1), [Detect Magic](../spells/detect-magic.md) (level 1)
   - 2/day: [Create Food and Water](../spells/create-food-and-water.md) (level 3; Can create wine instead of water), [Tongues](../spells/tongues.md) (level 3), [Wind Walk](../spells/wind-walk.md) (level 6)
   - 1/day: [Creation](../spells/creation.md) (level 5), [Gaseous Form](../spells/gaseous-form.md) (level 3), [Invisibility](../spells/invisibility.md) (level 2), [Major Image](../spells/major-image.md) (level 3), [Plane Shift](../spells/plane-shift.md) (level 7)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -3,6 +3,8 @@ id: monsters:ancient-bronze-dragon
 type: monsters
 name: "Ancient Bronze Dragon"
 summary: "CR 22 Gargantuan dragon (lawful good); AC 22, HP 444, XP 41000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - ability-scores:con
@@ -53,3 +55,6 @@ refs:
 - **Guiding Light.** The dragon uses Spellcasting to cast Guiding Bolt (level 2 version).
 - **Pounce.** The dragon moves up to half its Speed, and it makes one Rend attack.
 - **Thunderclap.** Constitution Saving Throw: DC 22, each creature in a 20-foot-radius Sphere centered on a point the dragon can see within 120 feet. Failure: 13 (3d8) Thunder damage, and the target has the Deafened condition until the end of its next turn.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.
