@@ -12,6 +12,15 @@ on:
     workflows: [ci]
     types: [completed]
     branches: [main]
+  # CTO spec 6a acceptance test (CoS 6028): a manual run on main that fails on purpose, deploys
+  # nothing and touches no Cloudflare secret, so Infra Ops can see one page arrive end to end.
+  workflow_dispatch:
+    inputs:
+      page_test:
+        description: "Fail on purpose to test paging (deploys nothing)"
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -24,12 +33,29 @@ env:
   PAGES_PROJECT: opendm-engine
   SITE_URL: https://engine.opendm.dev
   PAGES_DEV_URL: https://opendm-engine.pages.dev
-  HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+  HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
+  page-test:
+    # Only by hand, only on main, only with page_test ticked. It fails, so `page` runs; gate, build
+    # and deploy never run on a dispatch (gate's if is workflow_run only).
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.page_test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Fail on purpose (paging acceptance test; nothing is deployed)
+        run: |
+          echo "forced failure: paging acceptance test (spec 6a)"
+          exit 1
+
   gate:
     # Only a push to main whose CI concluded success; never a pull request.
     if: >-
+      github.event_name == 'workflow_run' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
@@ -213,7 +239,7 @@ jobs:
   page:
     # CTO spec 6a (CoS 6018/6020): the issue is written first and stays the record; then one
     # signed webhook POST pages Infra Ops. A non-2xx (or missing config) fails this job.
-    needs: [gate, build-site, deploy]
+    needs: [page-test, gate, build-site, deploy]
     if: failure() || cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -225,6 +251,7 @@ jobs:
     env:
       REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      PAGE_TEST: ${{ needs.page-test.result }}
       GATE: ${{ needs.gate.result }}
       BUILD: ${{ needs.build-site.result }}
       DEPLOY_STEP: ${{ needs.deploy.outputs.failed_step }}
@@ -232,7 +259,7 @@ jobs:
       - name: Checkout (the page script only)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ env.HEAD_SHA }}
           persist-credentials: false
           sparse-checkout: scripts/deploy
 
@@ -240,7 +267,8 @@ jobs:
         name: Which step failed
         run: |
           set +x -euo pipefail
-          if [ "$GATE" != success ]; then step=gate
+          if [ "$PAGE_TEST" = failure ]; then step=page-test
+          elif [ "$GATE" != success ]; then step=gate
           elif [ "$BUILD" != success ]; then step=build-site
           else step="${DEPLOY_STEP:-deploy}"; fi
           echo "name=$step" >> "$GITHUB_OUTPUT"

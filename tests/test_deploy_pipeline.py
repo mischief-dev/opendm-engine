@@ -245,7 +245,7 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("\npermissions:\n  contents: read\n\nconcurrency:\n  group: deploy-engine-pages\n"
                       "  cancel-in-progress: false\n", self.text)
         jobs = self.jobs()
-        self.assertEqual(set(jobs), {"gate", "build-site", "deploy", "page", "recovered"})
+        self.assertEqual(set(jobs), {"page-test", "gate", "build-site", "deploy", "page", "recovered"})
         for name, body in jobs.items():
             self.assertIn("runs-on: ubuntu-24.04", body, name)
             self.assertIn("timeout-minutes:", body, name)
@@ -272,7 +272,7 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_failure_rolls_back_then_pages_and_success_closes_the_issue(self) -> None:
         jobs = self.jobs()
         self.assertIn("/rollback", jobs["deploy"])
-        self.assertIn("needs: [gate, build-site, deploy]", jobs["page"])
+        self.assertIn("needs: [page-test, gate, build-site, deploy]", jobs["page"])
         self.assertIn("if: failure() || cancelled()", jobs["page"])
         self.assertIn("issues: write", jobs["page"])
         self.assertIn("deploy-failure: engine-pages", jobs["page"])
@@ -289,6 +289,27 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertNotIn("echo \"$PAGING", self.text)
         self.assertIn("if: success()", jobs["recovered"])
         self.assertIn("gh issue close", jobs["recovered"])
+
+    def test_a_forced_page_test_deploys_nothing_and_pages(self) -> None:
+        """CTO spec 6a acceptance test (CoS 6028): a dispatch on main with page_test fails on purpose."""
+        on = self.text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn("workflow_dispatch:", on)
+        self.assertIn("page_test:", on)
+        self.assertIn("default: false", on)
+        jobs = self.jobs()
+        test = jobs["page-test"]
+        for cond in ("github.event_name == 'workflow_dispatch'", "github.ref == 'refs/heads/main'", "inputs.page_test"):
+            self.assertIn(cond, test)
+        self.assertIn("permissions: {}", test)
+        self.assertIn("exit 1", test)
+        self.assertNotIn("secrets.", test)
+        self.assertNotIn("environment", test)
+        # a dispatch never reaches the deploy: gate (and so build-site and deploy) is workflow_run only
+        self.assertIn("github.event_name == 'workflow_run' &&", jobs["gate"])
+        self.assertIn("needs: gate", jobs["build-site"])
+        self.assertIn("needs: build-site", jobs["deploy"])
+        self.assertIn("needs: deploy", jobs["recovered"])
+        self.assertIn('if [ "$PAGE_TEST" = failure ]; then step=page-test', jobs["page"])
 
     def test_the_failed_step_reaches_the_page(self) -> None:
         deploy = self.jobs()["deploy"]
