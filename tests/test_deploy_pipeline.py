@@ -44,7 +44,7 @@ class ArtifactCheckTests(unittest.TestCase):
         self.s.close()
 
     def test_the_pinned_count_is_the_assembled_count(self) -> None:
-        self.assertEqual(sac.pinned_count(), 2096)
+        self.assertEqual(sac.pinned_count(), 4153)
         self.assertEqual(sac.problems(self.site), [])
 
     def test_an_extra_file_or_a_missing_one_fails(self) -> None:
