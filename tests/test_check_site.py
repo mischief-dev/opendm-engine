@@ -218,3 +218,34 @@ class PublicHostTests(unittest.TestCase):
             path = ROOT / rel
             if path.is_file():
                 self.assertNotIn("mischief-dev.github.io", path.read_text(encoding="utf-8"), rel)
+
+
+class HeadersFileTests(unittest.TestCase):
+    """CoS 5976: _headers ships at the site root with three security headers on /*."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.site = Path(self.tmp.name) / "_site"
+        assemble(ROOT, self.site)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_headers_ships_at_the_root_with_the_three_headers_on_every_path(self) -> None:
+        self.assertEqual(check(ROOT, self.site), [])
+        text = (self.site / "_headers").read_text(encoding="utf-8")
+        self.assertEqual(text.splitlines()[0], "/*")
+        self.assertIn("  X-Content-Type-Options: nosniff", text)
+        self.assertIn("  Content-Security-Policy: frame-ancestors 'none'", text)
+        self.assertIn("  Referrer-Policy: strict-origin-when-cross-origin", text)
+
+    def test_a_changed_or_missing_header_fails_the_check(self) -> None:
+        path = self.site / "_headers"
+        path.write_text(path.read_text(encoding="utf-8").replace("nosniff", "sniff"), encoding="utf-8")
+        self.assertTrue(any("_headers must set" in e for e in check(ROOT, self.site)))
+        path.unlink()
+        self.assertIn("missing _headers", check(ROOT, self.site))
+
+    def test_the_published_count_is_the_cto_approved_tree_plus_headers(self) -> None:
+        names = {p.relative_to(self.site).as_posix() for p in self.site.rglob("*") if p.is_file()}
+        self.assertEqual(len(names), 2092)  # 2,091 at 7da59cb (CoS 5960) + _headers

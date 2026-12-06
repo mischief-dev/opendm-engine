@@ -5,7 +5,8 @@ runtime set the browser fetches or that the footer links to: the static
 app, the generated catalog and cards (with the cards index), the two
 local tools the footer names, the skill page, and the generated
 sitemap.xml and robots.txt that the build writes for Cloudflare Search for
-Agents and publishes at the site root. The SQLite database, sources, tests, and
+Agents and publishes at the site root, and the Cloudflare Pages `_headers`
+file (security headers on every path). The SQLite database, sources, tests, and
 design mocks are not on it.
 """
 
@@ -20,6 +21,7 @@ from pathlib import Path
 
 # Explicit publish set. Globs only name runtime files; they are not a denylist.
 ALLOWLIST = (
+    "_headers",
     "index.html",
     "web/index.html",
     "web/styles.css",
@@ -155,7 +157,37 @@ def check(repo: Path, site: Path) -> list[str]:
     errors.extend(_check_manifest(site))
     errors.extend(_check_replays(site))
     errors.extend(_check_sitemap(site))
+    errors.extend(_check_headers(site))
     return errors
+
+
+# CoS 5976 (CTO-approved): the Cloudflare Pages _headers file sets exactly these on every path.
+HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+}
+
+
+def _check_headers(site: Path) -> list[str]:
+    path = site / "_headers"
+    if not path.is_file():
+        return ["missing _headers"]
+    rules: dict[str, dict[str, str]] = {}
+    current = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line[0].isspace():
+            current = rules.setdefault(line.strip(), {})
+        elif current is not None:
+            name, _, value = line.strip().partition(":")
+            current[name.strip()] = value.strip()
+        else:
+            return ["_headers sets a header before any path"]
+    if rules != {"/*": HEADERS}:
+        return [f"_headers must set exactly {HEADERS} on /*, got {rules}"]
+    return []
 
 
 def _check_sitemap(site: Path) -> list[str]:
