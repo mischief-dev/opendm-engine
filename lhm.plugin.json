@@ -1,0 +1,379 @@
+{
+  "identifier": "mischief-dev-opendm-engine",
+  "name": "OpenDM Rules Engine",
+  "version": "0.4.0",
+  "author": "Mischief Dev LLC",
+  "authorUrl": "https://github.com/mischief-dev",
+  "category": "gaming-entertainment",
+  "description": "OpenDM Rules Engine: a local stdio MCP server, CLI, and knowledge pack built on the SRD 5.2. Clone the repo, run ./bin/srd-build, then start ./bin/srd-engine-mcp. Code is MIT (Copyright 2026 Mischief Dev LLC). SRD 5.2 content is CC-BY-4.0. This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode.",
+  "homepage": "https://github.com/mischief-dev/opendm-engine",
+  "tags": [
+    "opendm",
+    "srd",
+    "srd-5.2",
+    "rules-engine",
+    "tabletop",
+    "rpg",
+    "mcp",
+    "python",
+    "sqlite"
+  ],
+  "tools": [
+    {
+      "name": "srd_search",
+      "description": "Search the SRD 5.2 dataset using ranked full-text search with typographic normalization. Returns compact entity stubs (id, type, name, summary) — never full cards.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Search query (handles punctuation and curly/straight apostrophes safely)."
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional list of resource types to restrict search (e.g. ['spells', 'monsters'])."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 10,
+            "description": "Maximum number of results to return (1..50, default 10)."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "markdown",
+              "json"
+            ],
+            "default": "markdown",
+            "description": "Response rendering format."
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "srd_get",
+      "description": "Fetch an SRD 5.2 entity plus its depth-N referenced rules (weapon masteries, properties, conditions, damage types, magic schools, etc.) in a single token-budgeted resolved bundle.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Canonical ID ('type:slug'), API URL ('/api/2024/...'), bare slug, or exact name."
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2,
+            "default": 1,
+            "description": "Outgoing BFS dependency depth (0..2, default 1)."
+          },
+          "max_tokens": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 16000,
+            "default": 2000,
+            "description": "Target token budget for the resolved bundle (200..16000, default 2000)."
+          },
+          "include_inbound": {
+            "type": "boolean",
+            "default": false,
+            "description": "Optionally append up to 10 compact inbound references."
+          },
+          "rels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional whitelist of outgoing relation names to follow."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "markdown",
+              "json"
+            ],
+            "default": "markdown",
+            "description": "Response rendering format."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "srd_list",
+      "description": "Discover all 25 SRD resource types and their filterable facet keys (when type is omitted), or list entities of a specific type filtered by facets (AND across keys, OR within a key).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Optional resource type (e.g. 'spells', 'equipment', 'monsters'). Omit for full catalog."
+          },
+          "filters": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            },
+            "description": "Facet key -> value (or array of OR values), e.g. {'level': '3', 'class': 'wizard'}."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50,
+            "description": "Maximum entities to return (1..200, default 50)."
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "Pagination offset (>=0, default 0)."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "markdown",
+              "json"
+            ],
+            "default": "markdown",
+            "description": "Response rendering format."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "srd_graph",
+      "description": "Inspect outgoing and/or inbound cross-reference edges around an entity (e.g. direction='in' on 'weapon-mastery-properties:sap' to find all Sap weapons).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Canonical ID ('type:slug'), API URL, bare slug, or exact name."
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "out",
+              "in",
+              "both"
+            ],
+            "default": "both",
+            "description": "Traversal direction: 'out', 'in', or 'both'."
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2,
+            "default": 1,
+            "description": "Graph traversal depth (1..2, default 1)."
+          },
+          "rel": {
+            "type": "string",
+            "description": "Optional exact relation name filter."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 50,
+            "description": "Maximum edges to return (1..100, default 50)."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "markdown",
+              "json"
+            ],
+            "default": "markdown",
+            "description": "Response rendering format."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "srd_validate",
+      "description": "Batch-resolve 1..50 SRD entity identifiers into valid/ambiguous/invalid buckets, report inter-entity graph links, surface structural and feat-prerequisite advisories, and attach CC-BY-4.0 dataset provenance.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 50,
+            "description": "List of 1..50 entity identifiers to validate."
+          },
+          "check_links": {
+            "type": "boolean",
+            "default": true,
+            "description": "Whether to inspect inter-entity links and structural/feat advisories."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "markdown",
+              "json"
+            ],
+            "default": "markdown",
+            "description": "Response rendering format."
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "srd_rule",
+      "description": "Fetch compiled deterministic SRD 5.2 Rules IR (with explicit full/partial/narrative coverage and provenance) for a single entity, or inspect the global rules coverage summary.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Canonical ID (e.g. 'spells:fireball', 'monsters:goblin-warrior'), bare slug, or 'coverage'."
+          },
+          "coverage": {
+            "type": "boolean",
+            "default": false,
+            "description": "Return the global compiled rules coverage summary."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "markdown",
+              "json"
+            ],
+            "default": "markdown",
+            "description": "Response rendering format."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "srd_compile_character",
+      "description": "Deterministically validate and compile an SRD 5.2 CharacterBuildSpec JSON into a derived statblock (abilities, AC, HP, saves, skills, weapon mastery profiles, spellcasting) plus structured validation errors and warnings.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "spec": {
+            "type": "object",
+            "description": "CharacterBuildSpec JSON object (species, background, background_asi, class, level, base_abilities, equipment, etc.)."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "markdown",
+              "json"
+            ],
+            "default": "markdown",
+            "description": "Response rendering format."
+          }
+        },
+        "required": [
+          "spec"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "srd_encounter",
+      "description": "Advance the deterministic SRD 5.2 combat state machine with a structured intent (start_encounter, move, attack, cast_spell, dodge, dash, disengage, help, end_turn). Supports both stateless 'state' round-tripping and stateful server-side 'session_id' caching.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "intent": {
+            "type": "object",
+            "description": "Structured combat intent object with 'type' and intent-specific parameters."
+          },
+          "state": {
+            "type": "object",
+            "description": "Current EncounterState JSON (omit for 'start_encounter' or when using 'session_id')."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Optional server-side session key to cache EncounterState across turns."
+          },
+          "roll_overrides": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "Optional deterministic die override queue for exact testing or replay."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "markdown",
+              "json"
+            ],
+            "default": "markdown",
+            "description": "Response rendering format."
+          }
+        },
+        "required": [
+          "intent"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "resources": [
+    {
+      "uri": "srd://meta",
+      "name": "SRD 5.2 Metadata & Catalog",
+      "description": "Dataset provenance, CC-BY-4.0 attribution, and all 25 resource types with facet keys.",
+      "mimeType": "application/json"
+    },
+    {
+      "uri": "srd://rules/coverage",
+      "name": "SRD 5.2 Rules IR Coverage",
+      "description": "Compiled rules coverage summary across weapon masteries, conditions, equipment, spells, monsters, and character creation.",
+      "mimeType": "application/json"
+    },
+    {
+      "uriTemplate": "srd://card/{type}/{slug}",
+      "name": "SRD 5.2 Entity Card",
+      "description": "Full compiled Markdown card (with YAML frontmatter) for a single SRD entity.",
+      "mimeType": "text/markdown"
+    },
+    {
+      "uriTemplate": "srd://rule/{type}/{slug}",
+      "name": "SRD 5.2 Compiled Rule IR",
+      "description": "Single compiled deterministic Rules IR JSON object for an SRD entity.",
+      "mimeType": "application/json"
+    }
+  ]
+}

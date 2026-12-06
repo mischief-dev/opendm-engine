@@ -985,7 +985,7 @@ def render_cards_index(
 ) -> str:
     """Render dist/cards/INDEX.md catalog + progressive-disclosure guide + CC-BY-4.0 attribution."""
     lines = [
-        "# 5e 2024 (SRD 5.2) Compiled Cards Index",
+        "# SRD 5.2 Compiled Cards Index",
         "",
         f"Compiled offline catalog of **{total_entities:,}** entities across **{len(resource_types)}** resource types.",
         "",

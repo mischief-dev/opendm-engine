@@ -94,9 +94,9 @@ function mount(manifest, catalog) {
   const hero = el("div", { class: "wrap hero" });
   hero.append(
     el("p", { class: "eyebrow", text: "Built on the SRD 5.2 · runs in your browser" }),
-    el("h1", { text: "The 5e 2024 SRD, resolved for agents." }),
+    el("h1", { text: "The SRD 5.2, resolved for agents." }),
     el("p", {
-      text: "Search the 5e 2024 SRD, follow cross-references from card to card, then copy a token-budgeted bundle for your agent.",
+      text: "Search the SRD 5.2, follow cross-references from card to card, then copy a token-budgeted bundle for your agent.",
     }),
     statRow(manifest),
   );

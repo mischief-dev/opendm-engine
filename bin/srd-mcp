@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-install executable wrapper for the 5e 2024 SRD stdio MCP server."""
+"""Zero-install executable wrapper for the SRD 5.2 stdio MCP server."""
 
 from pathlib import Path
 import sys

@@ -1,4 +1,4 @@
-"""Offline deterministic compiler for 5e 2024 (SRD 5.2) pack (SPEC §4-§7, §10-§11)."""
+"""Offline deterministic compiler for the SRD 5.2 pack (SPEC §4-§7, §10-§11)."""
 
 from __future__ import annotations
 

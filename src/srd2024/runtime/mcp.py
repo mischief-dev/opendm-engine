@@ -51,7 +51,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "srd_search",
         "description": (
-            "Search the 5e 2024 (SRD 5.2) dataset using ranked full-text search with "
+            "Search the SRD 5.2 dataset using ranked full-text search with "
             "typographic normalization. Returns compact entity stubs (id, type, name, summary) "
             "— never full cards."
         ),
@@ -88,7 +88,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "srd_get",
         "description": (
-            "Fetch a 5e 2024 SRD entity plus its depth-N referenced rules (weapon masteries, "
+            "Fetch an SRD 5.2 entity plus its depth-N referenced rules (weapon masteries, "
             "properties, conditions, damage types, magic schools, etc.) in a single "
             "token-budgeted resolved bundle."
         ),
@@ -267,7 +267,7 @@ STAGE2_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "srd_rule",
         "description": (
-            "Fetch compiled deterministic 5e 2024 Rules IR (with explicit full/partial/narrative "
+            "Fetch compiled deterministic SRD 5.2 Rules IR (with explicit full/partial/narrative "
             "coverage and provenance) for a single entity, or inspect the global rules coverage summary."
         ),
         "inputSchema": {
@@ -295,7 +295,7 @@ STAGE2_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "srd_compile_character",
         "description": (
-            "Deterministically validate and compile a 5e 2024 CharacterBuildSpec JSON into an "
+            "Deterministically validate and compile an SRD 5.2 CharacterBuildSpec JSON into an "
             "authoritative derived statblock (abilities, AC, HP, saves, skills, weapon mastery "
             "profiles, spellcasting) plus structured validation errors and warnings."
         ),
@@ -320,7 +320,7 @@ STAGE2_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "srd_encounter",
         "description": (
-            "Advance the deterministic 5e 2024 combat state machine with a structured intent "
+            "Advance the deterministic SRD 5.2 combat state machine with a structured intent "
             "(start_encounter, move, attack, cast_spell, dodge, dash, disengage, help, end_turn). "
             "Supports both stateless 'state' round-tripping and stateful server-side 'session_id' caching."
         ),
@@ -363,7 +363,7 @@ STAGE3_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "srd_arena_scenarios",
         "description": (
-            "List built-in 5e 2024 (SRD 5.2) multi-agent tabletop arena scenarios with tier, "
+            "List built-in SRD 5.2 multi-agent tabletop arena scenarios with tier, "
             "party level, roster summaries, and tactical evaluation themes."
         ),
         "inputSchema": {
@@ -382,7 +382,7 @@ STAGE3_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "srd_arena_run",
         "description": (
-            "Run a deterministic multi-agent 5e 2024 (SRD 5.2) arena match adjudicated strictly "
+            "Run a deterministic multi-agent SRD 5.2 arena match adjudicated strictly "
             "by the rules engine, returning a Tabletop Session Transcript (Markdown) or full "
             "MatchTranscript JSON with quantitative 0-100 evaluation scorecard and replay digest."
         ),
@@ -433,7 +433,7 @@ STAGE3_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "srd_arena_bench",
         "description": (
-            "Run a multi-seed, multi-scenario 5e 2024 (SRD 5.2) agent evaluation benchmark "
+            "Run a multi-seed, multi-scenario SRD 5.2 agent evaluation benchmark "
             "and produce a ranked leaderboard across outcome, rules legality, tactical execution, "
             "and party coordination."
         ),
@@ -504,7 +504,7 @@ STAGE3_STATIC_RESOURCES: list[dict[str, Any]] = [
     {
         "uri": "srd://arena/scenarios",
         "name": "SRD 2024 Arena Scenarios",
-        "description": "Metadata list of built-in 5e 2024 (SRD 5.2) multi-agent tabletop arena scenarios.",
+        "description": "Metadata list of built-in SRD 5.2 multi-agent tabletop arena scenarios.",
         "mimeType": "application/json",
     }
 ]
@@ -1209,7 +1209,7 @@ def main(argv: Sequence[str] | None = None, *, default_engine: bool = False) -> 
     prog = "srd-engine-mcp" if default_engine else "srd-mcp"
     parser = argparse.ArgumentParser(
         prog=prog,
-        description="Stdio JSON-RPC 2.0 MCP server for the 5e 2024 (SRD 5.2) SQLite pack and Stage 2 rules engine.",
+        description="Stdio JSON-RPC 2.0 MCP server for the SRD 5.2 SQLite pack and Stage 2 rules engine.",
     )
     parser.add_argument(
         "--db",

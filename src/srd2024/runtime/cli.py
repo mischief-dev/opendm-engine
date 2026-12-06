@@ -113,7 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="srd",
-        description="Zero-server CLI for querying the 5e 2024 (SRD 5.2) SQLite pack and Stage 2 rules engine.",
+        description="Zero-server CLI for querying the SRD 5.2 SQLite pack and Stage 2 rules engine.",
     )
     parser.add_argument(
         "--db",
@@ -303,7 +303,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_enc = subparsers.add_parser(
         "encounter",
         parents=[sub_common],
-        help="Advance a deterministic 5e-2024 encounter state machine with a structured intent.",
+        help="Advance a deterministic SRD 5.2 encounter state machine with a structured intent.",
     )
     p_enc.add_argument(
         "payload_file",
@@ -339,7 +339,7 @@ def build_parser() -> argparse.ArgumentParser:
     # 9. srd arena (Stage 3)
     p_arena = subparsers.add_parser(
         "arena",
-        help="Run the Stage 3 multi-agent 5e 2024 (SRD 5.2) tabletop & model eval arena.",
+        help="Run the Stage 3 multi-agent SRD 5.2 tabletop & model eval arena.",
     )
     p_arena.add_argument(
         "--rules",

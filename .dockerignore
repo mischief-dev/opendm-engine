@@ -1,0 +1,17 @@
+.git
+.github
+.env
+.env.*
+_site
+tests
+web
+site
+docs
+examples
+scripts
+data
+bin/srd-with-gemini-key
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
