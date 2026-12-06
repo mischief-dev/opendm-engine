@@ -75,3 +75,26 @@ jobs:
           fi
           echo "gitleaks log-opts: $log_opts"
           "$RUNNER_TEMP/gitleaks" git . --verbose --redact --log-opts="$log_opts"
+
+  workflow-lint:
+    # Spec quality gate for workflow PRs: actionlint, which runs shellcheck (preinstalled on the
+    # GitHub runner image) over every run: block. Release tarball pinned by SHA-256.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install actionlint 1.7.12
+        run: |
+          set -euo pipefail
+          file=actionlint_1.7.12_linux_amd64.tar.gz
+          curl -fsSL -o "$file" "https://github.com/rhysd/actionlint/releases/download/v1.7.12/$file"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $file" | sha256sum -c -
+          tar -xzf "$file" actionlint
+          install -m 0755 actionlint "$RUNNER_TEMP/actionlint"
+
+      - name: Lint the workflows
+        run: '"$RUNNER_TEMP/actionlint" -color'
