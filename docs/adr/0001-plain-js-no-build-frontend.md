@@ -22,7 +22,7 @@ This is a choice over Vite + TypeScript and over Astro, for these reasons:
 ## Consequences
 
 - Routes are hashes (`#/` and `#/e/<type>:<slug>`), so the same files work under the Pages base path `/opendm-engine/` and from the repo root without a server rewrite.
-- GitHub Pages is not enabled. ADR 0002 adds a `workflow_dispatch`-only Pages workflow and leaves Pages off until the CTO and Patrick sign off.
+- The site is published on Cloudflare Pages at https://engine.opendm.dev/; GitHub Pages is retired (ADR 0002, update of 2026-12-06).
 - The page loads `../dist/` and links to `../bin/` and `../skills/` relative to `web/`. M3 has to publish that repository layout.
 
 ## Tests

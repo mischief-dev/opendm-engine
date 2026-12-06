@@ -574,7 +574,7 @@ class TestWebTabletopPlay(unittest.TestCase):
             finally:
                 live.close()
 
-        # Verify default traces/ path is gitignored and excluded from GitHub Pages allowlist.
+        # Verify default traces/ path is gitignored and excluded from the public site allowlist.
         gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
         self.assertIn("traces/", gitignore)
         site_files = (REPO_ROOT / "scripts" / "site_files.py").read_text(encoding="utf-8")

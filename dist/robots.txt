@@ -1,0 +1,7 @@
+User-agent: Cloudflare-AI-Search
+Allow: /
+
+User-agent: *
+Allow: /
+
+Sitemap: https://engine.opendm.dev/sitemap.xml

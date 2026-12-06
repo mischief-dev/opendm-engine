@@ -981,6 +981,7 @@ def render_cards_index(
     resource_types: list[dict[str, Any]],
     total_entities: int,
     attribution: str,
+    cards: list[tuple[str, str, str]] | None = None,
 ) -> str:
     """Render dist/cards/INDEX.md catalog + progressive-disclosure guide + CC-BY-4.0 attribution."""
     lines = [
@@ -1003,6 +1004,17 @@ def render_cards_index(
         count = rt["count"]
         fkeys = ", ".join(f"`{k}`" for k in rt["facet_keys"]) if rt["facet_keys"] else "*(none)*"
         lines.append(f"| `{rtype}` | {count} | `{rtype}/<slug>.md` | {fkeys} |")
+    if cards:
+        # Every card, linked, so a crawler or agent reaching this page can walk the whole catalog.
+        by_type: dict[str, list[tuple[str, str]]] = {}
+        for ctype, slug, name in cards:
+            by_type.setdefault(ctype, []).append((slug, name))
+        lines.extend(["", "## All Cards"])
+        for ctype in sorted(by_type):
+            lines.extend(["", f"### `{ctype}`", ""])
+            for slug, name in sorted(by_type[ctype]):
+                label = (name or slug).replace("[", "\\[").replace("]", "\\]")
+                lines.append(f"- [{label}]({ctype}/{slug}.md)")
     lines.extend(
         [
             "",
@@ -1013,3 +1025,35 @@ def render_cards_index(
         ]
     )
     return "\n".join(lines)
+
+
+# The public host. The sitemap and robots.txt name it; scripts/site_files.py publishes both at
+# the site root, so every card is served at SITE_URL + "dist/cards/<type>/<slug>.md".
+SITE_URL = "https://engine.opendm.dev/"
+
+
+def render_sitemap(card_ids: list[str]) -> str:
+    """sitemap.xml: the site root, the cards index and every card, by URL, in a stable order."""
+    from xml.sax.saxutils import escape
+
+    urls = [SITE_URL, f"{SITE_URL}dist/cards/INDEX.md"]
+    urls += [f"{SITE_URL}dist/cards/{cid}.md" for cid in sorted(card_ids)]
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>',
+             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
+    lines += [f"  <url><loc>{escape(u)}</loc></url>" for u in urls]
+    lines += ["</urlset>", ""]
+    return "\n".join(lines)
+
+
+def render_robots() -> str:
+    """robots.txt: Cloudflare's AI Search crawler is allowed, and pointed at the sitemap."""
+    return "\n".join([
+        "User-agent: Cloudflare-AI-Search",
+        "Allow: /",
+        "",
+        "User-agent: *",
+        "Allow: /",
+        "",
+        f"Sitemap: {SITE_URL}sitemap.xml",
+        "",
+    ])
