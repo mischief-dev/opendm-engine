@@ -677,6 +677,8 @@ class TestConditionsAnd2024Rules(unittest.TestCase):
         atk_evt = next(e for e in r_crit["events"] if e["type"] == "attack_roll")
         self.assertEqual(atk_evt["mode"], "advantage")
         self.assertTrue(atk_evt["crit"])
+        # CoS 5483: the event says why it crit, so the HUD can (not a natural 20)
+        self.assertEqual((atk_evt.get("crit_reason"), atk_evt.get("crit_condition")), ("auto_crit_within_5ft", "paralyzed"))
         self.assertEqual(r_crit["state"]["combatants"]["gob-1"]["hp"], 50 - 15)
 
         # Paralyzed target auto-fails DEX save (Fireball) even if override roll were 20
@@ -708,6 +710,36 @@ class TestConditionsAnd2024Rules(unittest.TestCase):
             roll_overrides=[12, 10, 4, 4],  # 4+4+4 = 12
         )
         self.assertEqual(r_unc["state"]["combatants"]["gob-1"]["hp"], 50 - 12)
+        unc_evt = next(e for e in r_unc["events"] if e["type"] == "attack_roll")
+        self.assertEqual((unc_evt.get("crit_reason"), unc_evt.get("crit_condition")), ("auto_crit_within_5ft", "unconscious"))
+
+        # a natural 20 is its own crit: no reason field; a plain hit has none either
+        for rolls, crit in (([20, 3, 4, 4, 4, 4], True), ([12, 3, 4], False)):
+            r = step(st, {"type": "attack", "actor_id": "pc-1", "target_id": "gob-1", "weapon": "longsword",
+                          "use_mastery": False}, self.rules, roll_overrides=rolls)
+            evt = next(e for e in r["events"] if e["type"] == "attack_roll")
+            self.assertEqual(bool(evt["crit"]), crit, rolls)
+            self.assertNotIn("crit_reason", evt)
+            self.assertNotIn("crit_condition", evt)
+
+    def test_a_monsters_auto_crit_on_an_unconscious_pc_names_why(self) -> None:
+        """CoS 5483: Kaelen took "Critical Hit" on an 11 with no reason shown."""
+        st = _start(
+            self.rules,
+            [
+                {"id": "gob-1", "side": "enemy", "monster": "goblin-warrior", "position": {"x": 5, "y": 0}},
+                {"id": "wiz-1", "side": "party", "statblock": self.wizard, "position": {"x": 0, "y": 0}},
+            ],
+        )
+        st["combatants"]["wiz-1"]["hp"] = 30
+        st["combatants"]["wiz-1"]["hp_max"] = 30
+        st_unc = _add_cond(st, "wiz-1", "unconscious")
+        r = step(st_unc, {"type": "attack", "actor_id": "gob-1", "target_id": "wiz-1", "action": "Scimitar"},
+                 self.rules, roll_overrides=[11, 3, 2, 2, 2, 2])
+        self.assertEqual(r["status"], "ok", r)
+        evt = next(e for e in r["events"] if e["type"] == "attack_roll")
+        self.assertTrue(evt["hit"] and evt["crit"], evt)
+        self.assertEqual((evt.get("crit_reason"), evt.get("crit_condition")), ("auto_crit_within_5ft", "unconscious"))
 
     def test_prone_melee_adv_ranged_disadv_and_stand_up(self) -> None:
         st = _start(
