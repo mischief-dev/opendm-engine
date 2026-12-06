@@ -187,34 +187,71 @@ class PublicHostTests(unittest.TestCase):
         self.assertEqual(linked, self.cards)
         self.assertIn("Creative Commons Attribution 4.0", index)
 
-    def test_the_sitemap_lists_the_root_the_index_and_every_card_on_the_new_host(self) -> None:
+    def test_the_sitemap_lists_2056_html_urls_on_the_new_host(self) -> None:
         import xml.etree.ElementTree as ET
 
         ns = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
         locs = [el.text for el in ET.parse(self.site / "sitemap.xml").getroot().iter(f"{ns}loc")]
-        self.assertEqual(locs[:2], [self.HOST, self.HOST + "dist/cards/INDEX.md"])
-        self.assertEqual(sorted(locs[2:]), [self.HOST + c for c in self.cards])
+        self.assertEqual(len(locs), 2056)
+        self.assertEqual(locs[:2], [self.HOST, self.HOST + "cards/"])
         self.assertTrue(all(u.startswith(self.HOST) for u in locs))
+        self.assertFalse(any("/dist/" in u or u.endswith(".md") or u.rstrip("/") == self.HOST + "explorer" for u in locs))
+        expected_cards = [self.HOST + "cards/" + c[len("dist/cards/"):-len(".md")] + "/" for c in self.cards]
+        self.assertEqual(sorted(locs[27:]), sorted(expected_cards))
 
-    def test_robots_allows_cloudflare_ai_search_and_names_the_sitemap(self) -> None:
+    def test_robots_allows_search_and_ai_training_and_names_the_sitemap(self) -> None:
         robots = (self.site / "robots.txt").read_text(encoding="utf-8")
-        self.assertIn("User-agent: Cloudflare-AI-Search\nAllow: /", robots)
+        self.assertIn("Content-Signal: search=yes, ai-input=yes, ai-train=yes", robots)
+        for bot in ("GPTBot", "ClaudeBot", "Google-Extended", "Applebot-Extended", "CCBot", "Cloudflare-AI-Search"):
+            self.assertIn(f"User-agent: {bot}\nAllow: /", robots)
         self.assertIn(f"Sitemap: {self.HOST}sitemap.xml", robots)
         self.assertNotIn("Disallow: /", robots)
 
     def test_a_sitemap_missing_a_card_fails_the_check(self) -> None:
         path = self.site / "sitemap.xml"
-        lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if self.cards[0] not in ln]
+        card_slug = self.cards[0][len("dist/cards/"):-len(".md")]
+        card_url = f"{self.HOST}cards/{card_slug}/"
+        lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if card_url not in ln]
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         errors = check(ROOT, self.site)
-        self.assertTrue(any("sitemap.xml is missing" in e and self.cards[0] in e for e in errors), errors)
+        self.assertTrue(any("sitemap.xml is missing" in e and card_url in e for e in errors), errors)
 
-    def test_the_committed_sitemap_and_robots_match_the_build(self) -> None:
-        from srd2024.compiler.cards import render_robots, render_sitemap
+    def test_the_committed_sitemap_robots_and_llms_match_the_build(self) -> None:
+        from srd2024.compiler.build import SRD_ATTRIBUTION
+        from srd2024.compiler.cards import render_llms_txt, render_robots, render_sitemap
 
+        manifest = json.loads((ROOT / "dist" / "manifest.json").read_text(encoding="utf-8"))
         ids = [c[len("dist/cards/"):-len(".md")] for c in self.cards]
-        self.assertEqual((ROOT / "dist" / "sitemap.xml").read_text(encoding="utf-8"), render_sitemap(ids))
+        types = [rt["type"] for rt in manifest["resource_types"]]
+        self.assertEqual((ROOT / "dist" / "sitemap.xml").read_text(encoding="utf-8"), render_sitemap(ids, types))
         self.assertEqual((ROOT / "dist" / "robots.txt").read_text(encoding="utf-8"), render_robots())
+        self.assertEqual(
+            (ROOT / "dist" / "llms.txt").read_text(encoding="utf-8"),
+            render_llms_txt(manifest["resource_types"], manifest["counts"]["entities"], SRD_ATTRIBUTION),
+        )
+
+    def test_worked_example_card_pages_match_spec_4(self) -> None:
+        import re
+
+        fireball = (self.site / "cards" / "spells" / "fireball" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("<title>Fireball: SRD 5.2 Spell | OpenDM Rules Engine</title>", fireball)
+        self.assertIn(
+            'content="Fireball: Level 3 Evocation; Action; 150 feet; Instantaneous; Sorcerer, Wizard. Spell from the SRD 5.2, with cross-references and a Markdown version."',
+            fireball,
+        )
+        self.assertIn('<link rel="canonical" href="https://engine.opendm.dev/cards/spells/fireball/">', fireball)
+        self.assertIn('<link rel="alternate" type="text/markdown" href="https://engine.opendm.dev/dist/cards/spells/fireball.md">', fireball)
+
+        goblin = (self.site / "cards" / "monsters" / "goblin-warrior" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("<title>Goblin Warrior: SRD 5.2 Monster | OpenDM Rules Engine</title>", goblin)
+        self.assertIn(
+            'content="Goblin Warrior: CR 1/4 Small fey (chaotic neutral); AC 15, HP 10, XP 50. Monster stat block from the SRD 5.2, with cross-references and a Markdown version."',
+            goblin,
+        )
+
+        wizard = (self.site / "cards" / "classes" / "wizard" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("<title>Wizard: SRD 5.2 Class | OpenDM Rules Engine</title>", wizard)
+        self.assertIsNotNone(re.search(r"<h1>Wizard</h1>", wizard))
 
     def test_no_workflow_can_publish_to_github_pages(self) -> None:
         workflows = ROOT / ".github" / "workflows"
@@ -259,7 +296,7 @@ class HeadersFileTests(unittest.TestCase):
 
     def test_the_published_count_is_the_expected_tree(self) -> None:
         names = {p.relative_to(self.site).as_posix() for p in self.site.rglob("*") if p.is_file()}
-        self.assertEqual(len(names), 2096)  # 2,093 at fd82dcc - old index.html + landing (index.html, landing.css, og-engine.png, _redirects)
+        self.assertEqual(len(names), 4153)  # 2,096 (SEO item 3 incl. 404.html) + llms.txt + cards/cards.css + 2,055 static HTML pages (1 hub + 25 types + 2,029 cards)
         self.assertIn("404.html", names)
 
     def test_redirects_and_landing_checks_catch_regressions(self) -> None:
@@ -270,3 +307,16 @@ class HeadersFileTests(unittest.TestCase):
         landing = self.site / "index.html"
         landing.write_text(landing.read_text(encoding="utf-8").replace("2,029", "{N}"), encoding="utf-8")
         self.assertTrue(any("unrendered placeholder" in e for e in check(ROOT, self.site)))
+
+    def test_headers_includes_noindex_rules_for_duplicates(self) -> None:
+        text = (self.site / "_headers").read_text(encoding="utf-8")
+        for block in (
+            "https://:project.pages.dev/*",
+            "/dist/cards/*",
+            "Content-Type: text/markdown; charset=utf-8",
+            "/dist/web/*",
+            "/dist/replays/*",
+            "/bin/*",
+            "X-Robots-Tag: noindex",
+        ):
+            self.assertIn(block, text)

@@ -16,6 +16,7 @@ from .cards import (
     render_card_body,
     render_cards_index,
     render_full_card,
+    render_llms_txt,
     render_robots,
     render_sitemap,
 )
@@ -424,10 +425,14 @@ def build_all(raw_dir: Path, out_dir: Path) -> dict[str, Any]:
     for e in entities:
         _write_text_lf(cards_dir / e.type / f"{e.slug}.md", e.card_md)
 
-    # 2b. The public host's sitemap.xml and robots.txt (published at the site root by
-    # scripts/site_files.py), listing every card under SITE_URL.
-    _write_text_lf(out_dir / "sitemap.xml", render_sitemap([f"{e.type}/{e.slug}" for e in entities]))
+    # 2b. The public host's sitemap.xml, robots.txt, and llms.txt (published at the site root by
+    # scripts/site_files.py).
+    _write_text_lf(
+        out_dir / "sitemap.xml",
+        render_sitemap([f"{e.type}/{e.slug}" for e in entities], [rt["type"] for rt in resource_types]),
+    )
     _write_text_lf(out_dir / "robots.txt", render_robots())
+    _write_text_lf(out_dir / "llms.txt", render_llms_txt(resource_types, len(entities), attribution))
 
     # 3. Frontend static JSON bundle (§10)
     web_index = {
