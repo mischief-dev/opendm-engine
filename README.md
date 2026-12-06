@@ -297,7 +297,7 @@ On a party seat, Party cards, the status panel and token tooltips show each PC's
 ./bin/srd-arena replay /tmp/web-trace.json
 ```
 
-It is local-only: it binds `127.0.0.1` (any other `--host` is refused), every API call needs the per-launch token from the URL fragment, the Host and Origin must be `127.0.0.1:<port>` or `localhost:<port>`, POSTs are small JSON bodies validated against the legal menu, and the `--save` / `--out-trace` paths are fixed at launch with the CLI's `--force` overwrite rule. The page lives in `web/tabletop/` and is not on the GitHub Pages allowlist.
+It is local-only: it binds `127.0.0.1` (any other `--host` is refused), every API call needs the per-launch token from the URL fragment, the Host and Origin must be `127.0.0.1:<port>` or `localhost:<port>`, POSTs are small JSON bodies validated against the legal menu, and the `--save` / `--out-trace` paths are fixed at launch with the CLI's `--force` overwrite rule. The page lives in `web/tabletop/` and is not on the public site's allowlist.
 
 ### 2. Deterministic Simulation Testing (`bin/srd-dst`) & AST Mutation Testing (`bin/srd-mutate`)
 
@@ -420,13 +420,13 @@ See [`docs/SPEC.md`](docs/SPEC.md) for the complete schema and contract specific
 
 ---
 
-## GitHub Pages
+## Public site
 
-The static explorer is live at **https://mischief-dev.github.io/opendm-engine/** (Pages source: GitHub Actions).
+The static explorer is live at **https://engine.opendm.dev/** (Cloudflare Pages). The old GitHub Pages site is retired.
 
-`.github/workflows/pages.yml` deploys only when someone dispatches it by hand, never on push, so the site can be behind `main`. Its last run is under the workflow's Actions tab. The job publishes a sibling layout (`web/`, `dist/`, `bin/`, and `skills/srd-2024/SKILL.md`) built from an allowlist, after the Node tests, the Python tests, and `scripts/check_site.sh`. CI (`.github/workflows/ci.yml`) runs those tests on pull requests and on pushes to `main`; it does not deploy.
+The published tree is a sibling layout (`web/`, `dist/`, `bin/`, and `skills/srd-2024/SKILL.md`, plus the generated `sitemap.xml` and `robots.txt` at the root) built from an allowlist by `scripts/site_files.py` and checked by `scripts/check_site.sh`. Every card is listed in `dist/cards/INDEX.md` and in the sitemap. CI (`.github/workflows/ci.yml`) runs the tests on pull requests and on pushes to `main`; it does not deploy.
 
-The kill switch, the 404 check, and rollback are in [`docs/SECURITY-PAGES.md`](docs/SECURITY-PAGES.md). The deployment decision is [ADR 0002](docs/adr/0002-pages-deploy-gates.md).
+The publish check and who owns the kill switch are in [`docs/SECURITY-PAGES.md`](docs/SECURITY-PAGES.md). The deployment decision is [ADR 0002](docs/adr/0002-pages-deploy-gates.md).
 
 ---
 

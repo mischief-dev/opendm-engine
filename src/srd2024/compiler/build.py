@@ -11,7 +11,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .cards import build_summary, render_card_body, render_cards_index, render_full_card
+from .cards import (
+    build_summary,
+    render_card_body,
+    render_cards_index,
+    render_full_card,
+    render_robots,
+    render_sitemap,
+)
 from .edges import DanglingRefRow, EdgeRow, extract_graph
 from .facets import TYPE_TIERS, extract_facets
 from .text import est_tokens, normalize_search_text, strip_markdown
@@ -410,10 +417,17 @@ def build_all(raw_dir: Path, out_dir: Path) -> dict[str, Any]:
     _write_sqlite(db_path, meta_rows, entities, facet_rows, edges, dangling)
 
     # 2. Markdown cards & INDEX.md (§7)
-    index_md = render_cards_index(resource_types, len(entities), attribution)
+    index_md = render_cards_index(
+        resource_types, len(entities), attribution, [(e.type, e.slug, e.name) for e in entities]
+    )
     _write_text_lf(cards_dir / "INDEX.md", index_md)
     for e in entities:
         _write_text_lf(cards_dir / e.type / f"{e.slug}.md", e.card_md)
+
+    # 2b. The public host's sitemap.xml and robots.txt (published at the site root by
+    # scripts/site_files.py), listing every card under SITE_URL.
+    _write_text_lf(out_dir / "sitemap.xml", render_sitemap([f"{e.type}/{e.slug}" for e in entities]))
+    _write_text_lf(out_dir / "robots.txt", render_robots())
 
     # 3. Frontend static JSON bundle (§10)
     web_index = {
