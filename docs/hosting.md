@@ -8,8 +8,8 @@ Names used below:
 
 | | Value |
 |---|---|
-| Org | `admin-mischief-dev` |
-| Live Sprite | `srd-playtest-live`, labelled `srd-key=gemini-live`. URL `https://srd-playtest-live-<org-id>.sprites.app`; `sprite info` prints the exact URL. |
+| Org | `opendm-demo` (this runbook first used `admin-mischief-dev`) |
+| Live Sprites (the pool) | `srd-playtest-live-01`, `-02` and `-03` in org `opendm-demo` (Infra Ops, read-only check, Dec 5 2026), each labelled exactly `srd-key=gemini-live`, URL auth `sprite` while idle. The opendm Worker claims them by the name prefix `srd-playtest-live-` and that label, and makes a URL public only for the game it runs. URL `https://<sprite>-<org-id>.sprites.app`; `sprite info` prints the exact URL. `$SPRITE` below is one of them: repeat a per-Sprite step for each. |
 | Throwaway Sprite (H1 test run) | `srdtest-dryrun`. It's outside the live name prefix, has **no** `srd-key` label, and uses its **own throwaway-scoped probe connector**, never the live one. |
 | Service | `srd-gateway`, run by `sprite-env services start\|stop\|restart\|get srd-gateway`. Logs: `/.sprite/logs/services/srd-gateway.log`. |
 | Launcher | `/usr/local/sbin/srd-playtest-launch` (root-owned, hash-pinned). `--self-test` runs the checks on their own. |
@@ -20,7 +20,7 @@ Names used below:
 | Kill policy | [`connector-policy-kill.json`](hosting/connector-policy-kill.json) |
 | Block-wins policy (drill only) | [`connector-policy-blockwins.json`](hosting/connector-policy-blockwins.json): the live policy plus `generateContent` blocked and `/v1beta/models` allowed. Applied for seconds during the drill to prove block-beats-allow, then the live file is restored. |
 
-`SX` below stands for `sprite exec -o admin-mischief-dev -s srd-playtest-live --no-stdin --`.
+`SX` below stands for `sprite exec -o opendm-demo -s $SPRITE --no-stdin --`.
 
 The platform work (claude-code-neo, H1–H2) provides the launcher, the service definition, the `srdgw` wrapper, `provider.auth = "none"` and the install step. This runbook uses their names.
 
@@ -28,7 +28,7 @@ The platform work (claude-code-neo, H1–H2) provides the launcher, the service 
 
 ## 0. Before you start
 
-- [ ] You can run `sprite` locally and have run `sprite login`. Check with `sprite org list` that `admin-mischief-dev` is configured.
+- [ ] You can run `sprite` locally and have run `sprite login`. Check with `sprite org list` that `opendm-demo` is configured.
 - [ ] A Sprites org token for the connector API is in 1Password. Load it only into the operator shell you use for connector writes (`export SPRITES_TOKEN=…`), never into a Sprite.
 - [ ] You have read the ADR 0003 hosting addendum, including accepted risks R1–R4. In particular, under R1 a root attacker in the Sprite bypasses the gateway caps.
 
@@ -95,15 +95,17 @@ The H1 probe (`deploy/sprite/probe_policy.py`, #189) ran this against `srdtest-d
 
 To repeat it, for example after a Sprites change, use the same probe the same way. Patrick OKs the spend, the probe connector is scoped to the throwaway and deleted at teardown, and the throwaway is destroyed afterwards. Record the results in the hosting issue.
 
-## 4. Provision the live Sprite
+## 4. Provision the live Sprites
 
-1. `sprite create -o admin-mischief-dev --skip-console --label srd-key=gemini-live srd-playtest-live`
-2. Keep the URL org-only: `sprite config update -o admin-mischief-dev -s srd-playtest-live --url-auth sprite --private-access admins`. Check with `sprite info -o admin-mischief-dev -s srd-playtest-live`, which also prints the exact URL, including the org id.
+Do each step for each Sprite of the pool (`$SPRITE` = `srd-playtest-live-01`, `-02`, `-03`).
+
+1. `sprite create -o opendm-demo --skip-console --label srd-key=gemini-live $SPRITE`
+2. Keep the URL org-only: `sprite config update -o opendm-demo -s $SPRITE --url-auth sprite --private-access admins`. Check with `sprite info -o opendm-demo -s $SPRITE`, which also prints the exact URL, including the org id.
 3. **Egress, from outside.** Set the Sprite's network policy to allow only `api.sprites.dev`; the Sprite can't change it from inside. Then read it back through the API and record the read-back in the run log **before setup**. This read-back is the proof of exactness ("only `api.sprites.dev`"). It's required: Sprites 0.0.5 doesn't expose `/.sprite/policy/network.json` inside the Sprite, and a behavioural probe can't prove "only" (#207).
    ```sh
-   sprite api -o admin-mischief-dev /v1/sprites/srd-playtest-live/policy/network -- -X POST \
+   sprite api -o opendm-demo /v1/sprites/$SPRITE/policy/network -- -X POST \
      -H 'Content-Type: application/json' --data-binary @deploy/sprite/network-policy.json
-   sprite api -o admin-mischief-dev /v1/sprites/srd-playtest-live/policy/network | tee -a run.log
+   sprite api -o opendm-demo /v1/sprites/$SPRITE/policy/network | tee -a run.log
    ```
    The read-back must show exactly `{"rules": [{"action": "allow", "domain": "api.sprites.dev"}]}`: one rule, no `include: defaults`, no wildcard. Anything else stops the deploy here.
 4. **Gate 1: create the live connector.** Go to Dashboard > Sprites > Connectors > **Google Gemini** and paste section 1's key; it's validated at create. Note its id (`$CONN`). Then PUT [`connector-policy-live.json`](hosting/connector-policy-live.json) with section 2's write and diff it. `gateway.json` names `$CONN`, so this comes before step 5.
@@ -151,7 +153,7 @@ To repeat it, for example after a Sprites change, use the same probe the same wa
 
 Run both before any invites go out. The gate is that every check passes.
 
-1. **Kill drill, live** (section 9) on `srd-playtest-live`. For the prefix-denial check, first create a throwaway `srdprobe-other` (`sprite create -o admin-mischief-dev --skip-console srdprobe-other`: no label, outside the prefix), and destroy it after the drill. Pass it as `--other-sprite srdprobe-other`. Before any kill, the drill re-verifies the live connector policy:
+1. **Kill drill, live** (section 9) on each `$SPRITE`. For the prefix-denial check, first create a throwaway `srdprobe-other` (`sprite create -o opendm-demo --skip-console srdprobe-other`: no label, outside the prefix), and destroy it after the drill. Pass it as `--other-sprite srdprobe-other`. Before any kill, the drill re-verifies the live connector policy:
    - the allowed calls pass;
    - the exact `/v1beta/models` block and the other blocks hold;
    - block beats allow;
@@ -175,10 +177,10 @@ Run both before any invites go out. The gate is that every check passes.
 Checklist (#72):
 - [ ] Every #72 gate is closed (rate limit, calibration, unprivileged user, read timeouts, #180 LLM seats).
 - [ ] The key proof (section 5.1) passed.
-- [ ] The exposure drill passed on `srd-playtest-live` (section 6): the live policy verification, block-wins, every kill layer with its restore, and the spoofed-`X-Forwarded-For` check.
+- [ ] The exposure drill passed on each `$SPRITE` (section 6): the live policy verification, block-wins, every kill layer with its restore, and the spoofed-`X-Forwarded-For` check.
 - [ ] The CTO signed off in writing, and Patrick approved exposure in writing.
 
-Then: `sprite config update -o admin-mischief-dev -s srd-playtest-live --url-auth public`. Check the URL from a logged-out browser: `/i/<code>` works, and everything else without a session shows "Invite needed".
+Then: `sprite config update -o opendm-demo -s $SPRITE --url-auth public`. Check the URL from a logged-out browser: `/i/<code>` works, and everything else without a session shows "Invite needed".
 
 ## 8. Invite and revoke
 
@@ -207,13 +209,15 @@ Use the mildest layer that stops the problem, then decide what's next.
 | Layer | Command | What it stops | Undo |
 |---|---|---|---|
 | 1. App | `SX srdgw kill on` | Every route, `/healthz` included, returns 503, and all srd-web children stop. No new spend through the gateway. | `SX srdgw kill off` resumes within about 2 s (#192). The kill file (`/srv/srd-playtest/data/KILL`) survives a restart. |
-| 2. URL | `sprite config update -o admin-mischief-dev -s srd-playtest-live --url-auth sprite` | Anyone outside the org | `--url-auth public` (needs approval again) |
+| 2. URL | `sprite config update -o opendm-demo -s $SPRITE --url-auth sprite` | Anyone outside the org | `--url-auth public` (needs approval again) |
 | 3. Connector | A full PUT of [`connector-policy-kill.json`](hosting/connector-policy-kill.json) (section 2's write and diff). Its selectors match no Sprite (prefix `srd-killed-nomatch`, no live label, `allow_all: false`), and `blocked_endpoints: ["/*"]` blocks every path too. **Not** `{}`: an empty allowlist may mean unrestricted. | Every model call from the Sprite returns 403 at the connector, **even from root in a compromised Sprite** (R1) | A full PUT of [`connector-policy-live.json`](hosting/connector-policy-live.json), then the diff |
-| 4. Destroy | `sprite destroy -o admin-mischief-dev srd-playtest-live` | Everything. It's **irreversible**: the filesystem, the checkpoints and the URL are gone. | None |
+| 4. Destroy | `sprite destroy -o opendm-demo $SPRITE` | Everything. It's **irreversible**: the filesystem, the checkpoints and the URL are gone. | None |
 
 **Stopping the service is not a kill.** `sprite-env services stop srd-gateway` doesn't hold: any request to the URL wakes the Sprite.
 
 The drill script verifies each layer:
+
+> **Pending (Dec 5 2026):** `scripts/gateway_drill.sh` still accepts only `--sprite srd-playtest-live` or `srdtest-dryrun` and `--org admin-mischief-dev`, so it refuses the pool's names. Its allowlist is a safety gate and changes only with the CoS's OK; until then the command below is the old single-Sprite form.
 
 ```sh
 scripts/gateway_drill.sh local          # layer 1 against a throwaway local gateway; safe anywhere, runs in CI
@@ -265,5 +269,5 @@ If the key may have leaked: kill layer 3 first, then rotate, then restore the li
 1. `SX srdgw kill on`, then kill layer 3 (PUT the kill policy).
 2. Export what Patrick wants to keep, for example aggregated feedback for issues, **without** raw traces or handles unless he asks.
 3. Only now delete the connector (`DELETE /v1/oauth/connections/<id>` destroys the stored key), then delete the key in Google Cloud.
-4. `sprite destroy -o admin-mischief-dev srd-playtest-live`.
+4. `sprite destroy -o opendm-demo $SPRITE`.
 5. After the retention windows, delete the Google project.
