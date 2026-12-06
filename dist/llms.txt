@@ -1,0 +1,46 @@
+# OpenDM Rules Engine
+
+> Open-source rules engine for OpenDM, an AI game master, built on the SRD 5.2. 2,029 entries across 25 resource types as Markdown cards and web pages, a SQLite database, a CLI and a local stdio MCP server. Code: MIT. Rules text: SRD 5.2, CC BY 4.0.
+
+The cards are plain Markdown with YAML frontmatter (id, type, name, summary, refs) and relative cross-reference links. The MCP server is local; this site does not host one.
+
+## Start here
+- [Cards index (Markdown)](https://engine.opendm.dev/dist/cards/INDEX.md): every card, linked.
+- [SRD 5.2 cards (web)](https://engine.opendm.dev/cards/): the same entries as web pages.
+- [Agent skill](https://engine.opendm.dev/skills/srd-2024/SKILL.md): how to query the engine.
+- [Manifest](https://engine.opendm.dev/dist/manifest.json): counts, dataset id and license.
+- [Source code](https://github.com/mischief-dev/opendm-engine): README and MIT license.
+
+## Types
+- [Ability scores](https://engine.opendm.dev/cards/ability-scores/)
+- [Alignments](https://engine.opendm.dev/cards/alignments/)
+- [Backgrounds](https://engine.opendm.dev/cards/backgrounds/)
+- [Classes](https://engine.opendm.dev/cards/classes/)
+- [Conditions](https://engine.opendm.dev/cards/conditions/)
+- [Damage types](https://engine.opendm.dev/cards/damage-types/)
+- [Equipment](https://engine.opendm.dev/cards/equipment/)
+- [Equipment categories](https://engine.opendm.dev/cards/equipment-categories/)
+- [Feats](https://engine.opendm.dev/cards/feats/)
+- [Class features](https://engine.opendm.dev/cards/features/)
+- [Languages](https://engine.opendm.dev/cards/languages/)
+- [Class levels](https://engine.opendm.dev/cards/levels/)
+- [Magic items](https://engine.opendm.dev/cards/magic-items/)
+- [Magic schools](https://engine.opendm.dev/cards/magic-schools/)
+- [Monsters](https://engine.opendm.dev/cards/monsters/)
+- [Poisons](https://engine.opendm.dev/cards/poisons/)
+- [Proficiencies](https://engine.opendm.dev/cards/proficiencies/)
+- [Skills](https://engine.opendm.dev/cards/skills/)
+- [Species](https://engine.opendm.dev/cards/species/)
+- [Spells](https://engine.opendm.dev/cards/spells/)
+- [Subclasses](https://engine.opendm.dev/cards/subclasses/)
+- [Subspecies](https://engine.opendm.dev/cards/subspecies/)
+- [Species traits](https://engine.opendm.dev/cards/traits/)
+- [Weapon masteries](https://engine.opendm.dev/cards/weapon-mastery-properties/)
+- [Weapon properties](https://engine.opendm.dev/cards/weapon-properties/)
+
+## Optional
+- [Explorer](https://engine.opendm.dev/explorer/): search and graph (needs JavaScript).
+- [Sitemap](https://engine.opendm.dev/sitemap.xml)
+
+## Attribution
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Not affiliated with or endorsed by Wizards of the Coast.

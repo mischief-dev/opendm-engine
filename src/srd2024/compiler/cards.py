@@ -1041,33 +1041,172 @@ def render_cards_index(
     return "\n".join(lines)
 
 
-# The public host. The sitemap and robots.txt name it; scripts/site_files.py publishes both at
-# the site root, so every card is served at SITE_URL + "dist/cards/<type>/<slug>.md".
+# The public host. The sitemap, robots.txt, and llms.txt name it; scripts/site_files.py
+# publishes them at the site root.
 SITE_URL = "https://engine.opendm.dev/"
+DEFAULT_SITEMAP_LASTMOD = "2026-12-06"
+
+TYPE_PLURALS: dict[str, str] = {
+    "ability-scores": "Ability scores",
+    "alignments": "Alignments",
+    "backgrounds": "Backgrounds",
+    "classes": "Classes",
+    "conditions": "Conditions",
+    "damage-types": "Damage types",
+    "equipment": "Equipment",
+    "equipment-categories": "Equipment categories",
+    "feats": "Feats",
+    "features": "Class features",
+    "languages": "Languages",
+    "levels": "Class levels",
+    "magic-items": "Magic items",
+    "magic-schools": "Magic schools",
+    "monsters": "Monsters",
+    "poisons": "Poisons",
+    "proficiencies": "Proficiencies",
+    "skills": "Skills",
+    "species": "Species",
+    "spells": "Spells",
+    "subclasses": "Subclasses",
+    "subspecies": "Subspecies",
+    "traits": "Species traits",
+    "weapon-mastery-properties": "Weapon masteries",
+    "weapon-properties": "Weapon properties",
+}
 
 
-def render_sitemap(card_ids: list[str]) -> str:
-    """sitemap.xml: the site root, the cards index and every card, by URL, in a stable order."""
+def render_sitemap(
+    card_ids: list[str],
+    type_slugs: list[str] | None = None,
+    lastmod: str | None = None,
+) -> str:
+    """sitemap.xml: 2,056 HTML URLs (landing, hub, 25 type pages, 2,029 card pages)."""
+    import os
     from xml.sax.saxutils import escape
 
-    urls = [SITE_URL, f"{SITE_URL}dist/cards/INDEX.md"]
-    urls += [f"{SITE_URL}dist/cards/{cid}.md" for cid in sorted(card_ids)]
-    lines = ['<?xml version="1.0" encoding="UTF-8"?>',
-             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
-    lines += [f"  <url><loc>{escape(u)}</loc></url>" for u in urls]
-    lines += ["</urlset>", ""]
+    date = lastmod or os.environ.get("SITEMAP_LASTMOD") or DEFAULT_SITEMAP_LASTMOD
+    sorted_cards = sorted(card_ids)
+    if type_slugs is None:
+        type_slugs = sorted({cid.split("/", 1)[0] for cid in sorted_cards})
+    else:
+        type_slugs = sorted(type_slugs)
+
+    entries: list[tuple[str, str]] = [
+        (SITE_URL, "1.0"),
+        (f"{SITE_URL}cards/", "0.9"),
+    ]
+    entries.extend((f"{SITE_URL}cards/{tslug}/", "0.8") for tslug in type_slugs)
+    entries.extend((f"{SITE_URL}cards/{cid}/", "0.6") for cid in sorted_cards)
+
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ]
+    for url, priority in entries:
+        lines.append(
+            f"  <url><loc>{escape(url)}</loc><lastmod>{escape(date)}</lastmod><priority>{priority}</priority></url>"
+        )
+    lines.extend(["</urlset>", ""])
     return "\n".join(lines)
 
 
 def render_robots() -> str:
-    """robots.txt: Cloudflare's AI Search crawler is allowed, and pointed at the sitemap."""
+    """robots.txt: allows search, AI input, and AI training bots on engine.opendm.dev."""
     return "\n".join([
-        "User-agent: Cloudflare-AI-Search",
+        "# Rules text is the SRD 5.2 under CC BY 4.0; code is MIT. Crawling, search, AI input and AI training are welcome.",
+        "User-agent: *",
+        "Allow: /",
+        "Content-Signal: search=yes, ai-input=yes, ai-train=yes",
+        "",
+        "User-agent: Googlebot",
         "Allow: /",
         "",
-        "User-agent: *",
+        "User-agent: Bingbot",
+        "Allow: /",
+        "",
+        "User-agent: Applebot",
+        "Allow: /",
+        "",
+        "User-agent: OAI-SearchBot",
+        "Allow: /",
+        "",
+        "User-agent: ChatGPT-User",
+        "Allow: /",
+        "",
+        "User-agent: GPTBot",
+        "Allow: /",
+        "",
+        "User-agent: PerplexityBot",
+        "Allow: /",
+        "",
+        "User-agent: Perplexity-User",
+        "Allow: /",
+        "",
+        "User-agent: Claude-SearchBot",
+        "Allow: /",
+        "",
+        "User-agent: Claude-User",
+        "Allow: /",
+        "",
+        "User-agent: ClaudeBot",
+        "Allow: /",
+        "",
+        "User-agent: Google-Extended",
+        "Allow: /",
+        "",
+        "User-agent: Applebot-Extended",
+        "Allow: /",
+        "",
+        "User-agent: CCBot",
+        "Allow: /",
+        "",
+        "User-agent: Cloudflare-AI-Search",
         "Allow: /",
         "",
         f"Sitemap: {SITE_URL}sitemap.xml",
         "",
     ])
+
+
+def render_llms_txt(
+    resource_types: list[dict[str, Any]],
+    total_entities: int,
+    attribution: str,
+) -> str:
+    """Render llms.txt at the site root per https://llmstxt.org/."""
+    lines = [
+        "# OpenDM Rules Engine",
+        "",
+        (
+            f"> Open-source rules engine for OpenDM, an AI game master, built on the SRD 5.2. "
+            f"{total_entities:,} entries across {len(resource_types)} resource types as Markdown cards "
+            f"and web pages, a SQLite database, a CLI and a local stdio MCP server. "
+            f"Code: MIT. Rules text: SRD 5.2, CC BY 4.0."
+        ),
+        "",
+        "The cards are plain Markdown with YAML frontmatter (id, type, name, summary, refs) and relative cross-reference links. The MCP server is local; this site does not host one.",
+        "",
+        "## Start here",
+        f"- [Cards index (Markdown)]({SITE_URL}dist/cards/INDEX.md): every card, linked.",
+        f"- [SRD 5.2 cards (web)]({SITE_URL}cards/): the same entries as web pages.",
+        f"- [Agent skill]({SITE_URL}skills/srd-2024/SKILL.md): how to query the engine.",
+        f"- [Manifest]({SITE_URL}dist/manifest.json): counts, dataset id and license.",
+        "- [Source code](https://github.com/mischief-dev/opendm-engine): README and MIT license.",
+        "",
+        "## Types",
+    ]
+    for rt in resource_types:
+        rtype = rt["type"]
+        plural = TYPE_PLURALS.get(rtype, rtype)
+        lines.append(f"- [{plural}]({SITE_URL}cards/{rtype}/)")
+    lines.extend([
+        "",
+        "## Optional",
+        f"- [Explorer]({SITE_URL}explorer/): search and graph (needs JavaScript).",
+        f"- [Sitemap]({SITE_URL}sitemap.xml)",
+        "",
+        "## Attribution",
+        f"{attribution} Not affiliated with or endorsed by Wizards of the Coast.",
+        "",
+    ])
+    return "\n".join(lines)

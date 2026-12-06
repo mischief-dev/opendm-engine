@@ -2,3 +2,19 @@
   X-Content-Type-Options: nosniff
   Content-Security-Policy: frame-ancestors 'none'
   Referrer-Policy: strict-origin-when-cross-origin
+
+https://:project.pages.dev/*
+  X-Robots-Tag: noindex
+
+/dist/cards/*
+  X-Robots-Tag: noindex
+  Content-Type: text/markdown; charset=utf-8
+
+/dist/web/*
+  X-Robots-Tag: noindex
+
+/dist/replays/*
+  X-Robots-Tag: noindex
+
+/bin/*
+  X-Robots-Tag: noindex
