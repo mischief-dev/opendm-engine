@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# H1 (#189): one-time setup INSIDE the live Sprite `srd-playtest-live`, run as root by Infra Ops, only after the
+# H1 (#189): one-time setup INSIDE a playtest Sprite (srd-playtest-live-01/-02/-03 or the canary srd-canary-01),
+# run as root by Infra Ops, only after the
 # CTO's sign-off and Patrick's approval. Create the connector (Gate 1) and apply the egress policy
 # (deploy/sprite/network-policy.json) from outside FIRST, and record the policy's API read-back in the run log:
 # setup proves egress closed before installing anything, and the final self-test needs it.
@@ -44,11 +45,13 @@ TAR="$1"; CFG="$2"; SHA="$3"; BUNDLE="${4:-}"; ODM_SHA="${5:-}"
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || die "commit sha must be the full 40-hex reviewed commit"
 [ -f "$TAR" ] || die "no app tarball at $TAR"
 [ -f "$CFG" ] || die "no config at $CFG"
-if [ "$DRY_RUN" != 1 ] && [ "$(id -u)" != 0 ]; then die "run as root (sudo bash setup.sh ...)"; fi
+# CoS 5846: only these exact Sprites (the live pool and the canary), fail closed; a prefix match let
+# any srd-playtest-live* name through. A new Sprite needs its own PR. Checked before the root check.
 case "$(hostname)" in
-  srd-playtest-live*) ;;
-  *) [ "$DRY_RUN" = 1 ] || die "this isn't the live Sprite (hostname $(hostname))" ;;
+  srd-playtest-live-01 | srd-playtest-live-02 | srd-playtest-live-03 | srd-canary-01) ;;
+  *) [ "$DRY_RUN" = 1 ] || die "this isn't a playtest Sprite (hostname $(hostname)); allowed: srd-playtest-live-01/-02/-03, srd-canary-01" ;;
 esac
+if [ "$DRY_RUN" != 1 ] && [ "$(id -u)" != 0 ]; then die "run as root (sudo bash setup.sh ...)"; fi
 
 # 1. The launcher must be byte-for-byte the reviewed one (hash pin).
 want="$(awk '{print $1}' "$HERE/LAUNCHER.sha256")"
