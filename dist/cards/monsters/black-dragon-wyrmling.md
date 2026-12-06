@@ -3,6 +3,8 @@ id: monsters:black-dragon-wyrmling
 type: monsters
 name: "Black Dragon Wyrmling"
 summary: "CR 2 Medium dragon (chaotic evil); AC 17, HP 33, XP 450"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:dex
   - damage-types:acid
@@ -29,3 +31,6 @@ refs:
 - **Multiattack.** The dragon makes two Rend attacks.
 - **Rend.** Melee Attack Roll: +4, reach 5 ft. Hit: 5 (1d6 + 2) Slashing damage plus 2 (1d4) Acid damage.
 - **Acid Breath (Recharge 5+ (1d6)).** Dexterity Saving Throw: DC 11, each creature in a 15-foot-long, 5-footwide Line. Failure: 22 (5d8) Acid damage. Success: Half damage.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

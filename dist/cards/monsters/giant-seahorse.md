@@ -3,6 +3,8 @@ id: monsters:giant-seahorse
 type: monsters
 name: "Giant Seahorse"
 summary: "CR 1/2 Large beast (unaligned); AC 14, HP 16, XP 100"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - damage-types:bludgeoning
 ---
@@ -21,3 +23,6 @@ refs:
 
 ## Bonus Actions
 - **Bubble Dash.** While underwater, the seahorse moves up to half its Swim Speed without provoking Opportunity Attacks.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

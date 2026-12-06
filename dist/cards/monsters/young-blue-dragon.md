@@ -3,6 +3,8 @@ id: monsters:young-blue-dragon
 type: monsters
 name: "Young Blue Dragon"
 summary: "CR 9 Large dragon (lawful evil); AC 18, HP 152, XP 5000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:dex
   - damage-types:lightning
@@ -26,3 +28,6 @@ refs:
 - **Multiattack.** The dragon makes three Rend attacks.
 - **Rend.** Melee Attack Roll: +9, reach 10 ft. Hit: 12 (2d6 + 5) Slashing damage plus 5 (1d10) Lightning damage.
 - **Lightning Breath (Recharge 5+ (1d6)).** Dexterity Saving Throw: DC 16, each creature in a 60-foot-long, 5-footwide Line. Failure: 55 (10d10) Lightning damage. Success: Half damage.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

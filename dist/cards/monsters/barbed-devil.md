@@ -3,6 +3,8 @@ id: monsters:barbed-devil
 type: monsters
 name: "Barbed Devil"
 summary: "CR 5 Medium fiend (lawful evil); AC 15, HP 110, XP 1800"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:str
   - conditions:poisoned
@@ -39,3 +41,6 @@ refs:
 - **Claws.** Melee Attack Roll: +6, reach 5 ft. Hit: 10 (2d6 + 3) Piercing damage. If the target is a Large or smaller creature, it has the Grappled condition (escape DC 13) from both claws.
 - **Tail.** Melee Attack Roll: +6, reach 10 ft. Hit: 14 (2d10 + 3) Slashing damage.
 - **Hurl Flame.** Ranged Attack Roll: +5, range 150 ft. Hit: 17 (5d6) Fire damage. If the target is a flammable object that isn’t being worn or carried, it starts burning.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

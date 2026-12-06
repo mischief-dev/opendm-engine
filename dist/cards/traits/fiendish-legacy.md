@@ -3,6 +3,8 @@ id: traits:fiendish-legacy
 type: traits
 name: "Fiendish Legacy"
 summary: "Tiefling trait: You are the recipient of a legacy that grants you supernatural abilities."
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - species:tiefling
 ---
@@ -26,3 +28,6 @@ Infernal.
 Level 1. You have Resistance to Fire damage. You also know the Fire Bolt cantrip.
 Level 3. Hellish Rebuke
 Level 5. Darkness
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

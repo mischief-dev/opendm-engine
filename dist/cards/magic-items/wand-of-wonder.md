@@ -3,6 +3,8 @@ id: magic-items:wand-of-wonder
 type: magic-items
 name: "Wand of Wonder"
 summary: "Wands, Rare (requires attunement)"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - equipment-categories:wands
 ---
@@ -37,3 +39,6 @@ Table: Wand of Wonder Effects
 | 88–92 | Nothing happens at the chosen point of origin. Instead, a stream of 1d4 × 10 gems, each worth 1 GP, shoots from the wand's tip in a Line 30 feet long and 5 feet wide toward the chosen point of origin. Each gem deals 1 Bludgeoning damage, and the total damage of the gems is divided equally among all creatures in the Line. |
 | 93–97 | You cast *Polymorph*, targeting the creature closest to the chosen point of origin. Roll 1d4 to determine the target's new form. On a **1,** the new form is a **Black Bear;** on a **2,** the new form is a **Giant Wasp;** on a **3–4,** the new form is a **Frog.** |
 | 98–00 | The creature closest to the chosen point of origin makes a DC 15 Constitution saving throw. On a failed save, the creature has the Restrained condition and begins to turn to stone. While Restrained in this way, the creature repeats the save at the end of its next turn. On a successful save, the effect ends. On a failed save, the creature has the Petrified condition instead of the Restrained condition. The petrification lasts until the creature is freed by the *Greater Restoration* spell or similar magic. |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

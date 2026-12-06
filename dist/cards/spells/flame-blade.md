@@ -3,6 +3,8 @@ id: spells:flame-blade
 type: spells
 name: "Flame Blade"
 summary: "Level 2 Evocation (Conc.); Bonus Action; Self; up to 10 minutes; Druid, Sorcerer"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:druid
   - classes:sorcerer
@@ -18,3 +20,6 @@ You evoke a fiery blade in your free hand. The blade is similar in size and shap
   The flaming blade sheds Bright Light in a 10-foot radius and Dim Light for an additional 10 feet.
 
 **Using a Higher-Level Spell Slot.** The damage increases by 1d6 for each spell slot level above 2.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

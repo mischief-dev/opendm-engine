@@ -3,6 +3,8 @@ id: spells:faithful-hound
 type: spells
 name: "Faithful Hound"
 summary: "Level 4 Conjuration; Action; 30 feet; 8 hours; Wizard"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:wizard
   - damage-types:force
@@ -21,3 +23,6 @@ You conjure a phantom watchdog in an unoccupied space that you can see within ra
 | Slot Level | Damage |
 |---|---|
 | 4 | 4d8 |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

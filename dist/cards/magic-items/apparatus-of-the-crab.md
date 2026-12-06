@@ -3,6 +3,8 @@ id: magic-items:apparatus-of-the-crab
 type: magic-items
 name: "Apparatus of the Crab"
 summary: "Wondrous Items, Legendary (no attunement)"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - equipment-categories:wondrous-items
 ---
@@ -35,3 +37,6 @@ Table: Apparatus of the Crab Levers
 | 8 | Eyelike fixtures emit Bright Light in a 30-foot radius and Dim Light for an additional 30 feet. | The light turns off. |
 | 9 | The apparatus sinks up to 20 feet if it's in liquid. | The apparatus rises up to 20 feet if it's in liquid. |
 | 10 | The rear hatch unseals and opens. | The rear hatch closes and seals. |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

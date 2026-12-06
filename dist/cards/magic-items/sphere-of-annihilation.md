@@ -3,6 +3,8 @@ id: magic-items:sphere-of-annihilation
 type: magic-items
 name: "Sphere of Annihilation"
 summary: "Wondrous Items, Legendary (no attunement)"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - equipment-categories:wondrous-items
 ---
@@ -26,3 +28,6 @@ While in control of the sphere, you can take a Bonus Action to cause it to move 
 | 01–50 | The sphere is destroyed. |
 | 51–85 | The sphere moves through the portal or into the extradimensional space. |
 | 86–00 | A spatial rift sends the sphere and each creature and object within 180 feet of the sphere to a random plane of existence. |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

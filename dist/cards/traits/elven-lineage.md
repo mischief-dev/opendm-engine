@@ -3,6 +3,8 @@ id: traits:elven-lineage
 type: traits
 name: "Elven Lineage"
 summary: "Elf trait: You are part of a lineage that grants you supernatural abilities."
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - species:elf
 ---
@@ -26,3 +28,6 @@ Level 1. Your Speed increases to 35 feet. You also know the Druidcraft cantrip.
 Level 3. Longstrider
 Level 5. Pass without Trace
 Intelligence, Wisdom, or Charisma is your spellcasting ability for the spells you cast with this trait (choose the ability when you select the lineage).
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

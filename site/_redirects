@@ -1,0 +1,4 @@
+/web           /explorer/        301
+/web/          /explorer/        301
+/web/index.html /explorer/       301
+/web/*         /explorer/:splat  301

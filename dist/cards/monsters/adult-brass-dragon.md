@@ -3,6 +3,8 @@ id: monsters:adult-brass-dragon
 type: monsters
 name: "Adult Brass Dragon"
 summary: "CR 13 Huge dragon (chaotic good); AC 18, HP 172, XP 10000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - ability-scores:con
@@ -49,3 +51,6 @@ refs:
 - **Blazing Light.** The dragon uses Spellcasting to cast Scorching Ray.
 - **Pounce.** The dragon moves up to half its Speed, and it makes one Rend attack.
 - **Scorching Sands.** Dexterity Saving Throw: DC 16, one creature the dragon can see within 120 feet. Failure: 27 (6d8) Fire damage, and the target’s Speed is halved until the end of its next turn. Failure or Success: The dragon can’t take this action again until the start of its next turn.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

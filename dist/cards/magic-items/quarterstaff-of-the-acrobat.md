@@ -3,6 +3,8 @@ id: magic-items:quarterstaff-of-the-acrobat
 type: magic-items
 name: "Quarterstaff of the Acrobat"
 summary: "Weapons, Very Rare (requires attunement)"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - equipment-categories:weapons
 ---
@@ -24,3 +26,6 @@ In certain forms, the weapon has the following additional properties.
 **_Attack Deflection (Quarterstaff Form Only)._** When you are hit by an attack while holding the weapon, you can take a Reaction to twirl the weapon around you, gaining a +5 bonus to your Armor Class against the triggering attack, potentially causing the attack to miss you. You can't use this property again until you finish a Short or Long Rest.
 
 **_Ranged Weapon (Quarterstaff Form Only)._** This weapon has the Thrown property with a normal range of 30 feet and a long range of 120 feet. Immediately after you make a ranged attack with the weapon, it flies back to your hand.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

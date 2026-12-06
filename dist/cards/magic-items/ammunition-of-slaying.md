@@ -3,6 +3,8 @@ id: magic-items:ammunition-of-slaying
 type: magic-items
 name: "Ammunition of Slaying"
 summary: "Weapons, Very Rare (no attunement)"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - equipment-categories:weapons
 ---
@@ -31,3 +33,6 @@ After dealing its extra damage to a creature, the ammunition becomes nonmagical.
 | 81-85 | Oozes |
 | 86-90 | Plants |
 | 91-00 | Undead |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

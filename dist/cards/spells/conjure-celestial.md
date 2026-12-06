@@ -3,6 +3,8 @@ id: spells:conjure-celestial
 type: spells
 name: "Conjure Celestial"
 summary: "Level 7 Conjuration (Conc.); Action; 90 feet; up to 10 minutes; Cleric"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:cleric
   - damage-types:radiant
@@ -21,3 +23,6 @@ You conjure a spirit from the Upper Planes, which manifests as a pillar of light
 | Slot Level | Damage |
 |---|---|
 | 7 | 6d12 |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

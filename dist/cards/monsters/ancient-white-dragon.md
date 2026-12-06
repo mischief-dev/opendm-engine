@@ -3,6 +3,8 @@ id: monsters:ancient-white-dragon
 type: monsters
 name: "Ancient White Dragon"
 summary: "CR 20 Gargantuan dragon (chaotic evil); AC 20, HP 333, XP 25000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - ability-scores:con
@@ -38,3 +40,6 @@ refs:
 - **Frightful Presence.** The dragon casts Fear, requiring no Material components and using Charisma as the spellcasting ability (spell save DC 18). The dragon can’t take this action again until the start of its next turn.
   - Other: [Fear](../spells/fear.md) (level 3)
 - **Pounce.** The dragon moves up to half its Speed, and it makes one Rend attack.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

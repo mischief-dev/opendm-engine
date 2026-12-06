@@ -3,6 +3,8 @@ id: monsters:air-elemental
 type: monsters
 name: "Air Elemental"
 summary: "CR 5 Large elemental (neutral); AC 15, HP 90, XP 1800"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:str
   - conditions:exhaustion
@@ -32,3 +34,6 @@ refs:
 - **Multiattack.** The elemental makes two Thunderous Slam attacks.
 - **Thunderous Slam.** Melee Attack Roll: +8, reach 10 ft. Hit: 14 (2d8 + 5) Thunder damage.
 - **Whirlwind (Recharge 4+ (1d6)).** Strength Saving Throw: DC 13, one Medium or smaller creature in the elemental’s space. Failure: 24 (4d10 + 2) Thunder damage, and the target is pushed up to 20 feet straight away from the elemental and has the Prone condition. Success: Half damage only.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

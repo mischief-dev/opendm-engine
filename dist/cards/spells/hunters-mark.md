@@ -3,6 +3,8 @@ id: spells:hunters-mark
 type: spells
 name: "Hunter's Mark"
 summary: "Level 1 Divination (Conc.); Bonus Action; 90 feet; up to 1 hour; Ranger"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:ranger
   - damage-types:force
@@ -21,3 +23,6 @@ You magically mark one creature you can see within range as your quarry. Until t
 | Slot Level | Damage |
 |---|---|
 | 1 | 1d6 |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -82,13 +82,20 @@ class TestCardQuality(unittest.TestCase):
             if fm.get("summary") != ent["summary"]:
                 yaml_errors.append(f"{eid}: frontmatter summary mismatch")
 
+            if fm.get("license") != "CC-BY-4.0":
+                yaml_errors.append(f"{eid}: frontmatter license mismatch ({fm.get('license')!r})")
+            if "System Reference Document 5.2" not in str(fm.get("source", "")):
+                yaml_errors.append(f"{eid}: frontmatter source missing SRD 5.2")
+
             expected_refs = sorted(edges_by_src.get(eid, set()))
             actual_refs = fm.get("refs", [])
             if actual_refs != expected_refs:
                 refs_mismatches.append(f"{eid}: expected {len(expected_refs)} refs, got {len(actual_refs)}")
 
-            if body != ent["card_body_md"]:
-                yaml_errors.append(f"{eid}: parsed body != entities.card_body_md")
+            from srd2024.compiler.build import SRD_ATTRIBUTION
+            expected_body = ent["card_body_md"].rstrip() + "\n\n---\n" + SRD_ATTRIBUTION + " Reformatted and cross-linked by Mischief Dev LLC."
+            if body.rstrip() != expected_body:
+                yaml_errors.append(f"{eid}: parsed body != entities.card_body_md + CC-BY footer")
 
             if RAW_API_URL_RE.search(body):
                 leaked_urls.append(eid)

@@ -3,6 +3,8 @@ id: spells:heat-metal
 type: spells
 name: "Heat Metal"
 summary: "Level 2 Transmutation (Conc.); Action; 60 feet; up to 1 minute; Bard, Druid"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:bard
   - classes:druid
@@ -22,3 +24,6 @@ Choose a manufactured metal object, such as a metal weapon or a suit of Heavy or
 | Slot Level | Damage |
 |---|---|
 | 2 | 2d8 |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

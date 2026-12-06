@@ -3,6 +3,8 @@ id: monsters:couatl
 type: monsters
 name: "Couatl"
 summary: "CR 4 Medium celestial (lawful good); AC 19, HP 60, XP 1100"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:str
   - ability-scores:wis
@@ -46,3 +48,6 @@ refs:
 ## Bonus Actions
 - **Divine Aid (2/day).** The couatl casts Bless, Lesser Restoration, or Sanctuary, requiring no spell components and using the same spellcasting ability as Spellcasting.
   - Other: [Bless](../spells/bless.md) (level 1), [Lesser Restoration](../spells/lesser-restoration.md) (level 2), [Sanctuary](../spells/sanctuary.md) (level 1)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -20,7 +20,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-MUST_200 = ("/", "/web/", "/dist/cards/INDEX.md", "/sitemap.xml", "/robots.txt", "/dist/manifest.json")
+MUST_200 = ("/", "/explorer/", "/dist/cards/INDEX.md", "/sitemap.xml", "/robots.txt", "/dist/manifest.json")
 MUST_404 = ("/src/", "/dist/srd2024.sqlite", "/bin/srd-with-gemini-key", "/dist/rules.json", "/tests/")
 CARD = "dist/cards/conditions/blinded.md"
 

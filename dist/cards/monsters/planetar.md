@@ -3,6 +3,8 @@ id: monsters:planetar
 type: monsters
 name: "Planetar"
 summary: "CR 16 Large celestial (lawful good); AC 19, HP 262, XP 15000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - ability-scores:dex
@@ -53,3 +55,6 @@ refs:
 ## Bonus Actions
 - **Divine Aid (2/day).** The planetar casts Cure Wounds, Invisibility, Lesser Restoration, or Remove Curse, using the same spellcasting ability as Spellcasting.
   - Other: [Cure Wounds](../spells/cure-wounds.md) (level 1), [Invisibility](../spells/invisibility.md) (level 2), [Lesser Restoration](../spells/lesser-restoration.md) (level 2), [Remove Curse](../spells/remove-curse.md) (level 3)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

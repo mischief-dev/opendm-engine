@@ -68,7 +68,7 @@ def problems(site: Path) -> list[str]:
         text = (site / rel).read_bytes().decode("utf-8", errors="replace")
         if INTERNAL.search(text):
             errors.append(f"internal detail in: {rel}")
-        if not rel.startswith("web/vendor/"):
+        if not rel.startswith(("web/vendor/", "explorer/vendor/")):
             if any(not EMAIL_OK.search(m) for m in EMAIL.findall(text)):
                 errors.append(f"e-mail address in: {rel}")
     return errors

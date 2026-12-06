@@ -3,6 +3,8 @@ id: monsters:shadow
 type: monsters
 name: "Shadow"
 summary: "CR 1/2 Medium undead (chaotic evil); AC 12, HP 27, XP 100"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - conditions:exhaustion
   - conditions:frightened
@@ -37,3 +39,6 @@ refs:
 
 ## Bonus Actions
 - **Shadow Stealth.** While in Dim Light or Darkness, the shadow takes the Hide action.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

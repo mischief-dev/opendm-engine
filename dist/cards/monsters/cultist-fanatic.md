@@ -3,6 +3,8 @@ id: monsters:cultist-fanatic
 type: monsters
 name: "Cultist Fanatic"
 summary: "CR 2 Medium or small humanoid (neutral); AC 13, HP 44, XP 450"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:wis
   - damage-types:necrotic
@@ -38,3 +40,6 @@ refs:
 ## Bonus Actions
 - **Spiritual Weapon (2/day).** The cultist casts the Spiritual Weapon spell, using the same spellcasting ability as Spellcasting.
   - Other: [Spiritual Weapon](../spells/spiritual-weapon.md) (level 2)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

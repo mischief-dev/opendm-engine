@@ -3,6 +3,8 @@ id: monsters:rakshasa
 type: monsters
 name: "Rakshasa"
 summary: "CR 13 Medium fiend (lawful evil); AC 17, HP 221, XP 10000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - ability-scores:wis
@@ -45,3 +47,6 @@ refs:
 - **Spellcasting.** The rakshasa casts one of the following spells, requiring no Material components and using Charisma as the spellcasting ability (spell save DC 18):
   - At will: [Detect Magic](../spells/detect-magic.md) (level 1), [Detect Thoughts](../spells/detect-thoughts.md) (level 2), [Disguise Self](../spells/disguise-self.md) (level 1), [Mage Hand](../spells/mage-hand.md), [Minor Illusion](../spells/minor-illusion.md)
   - 1/day: [Fly](../spells/fly.md) (level 3), [Invisibility](../spells/invisibility.md) (level 2), [Major Image](../spells/major-image.md) (level 3), [Plane Shift](../spells/plane-shift.md) (level 7)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -3,6 +3,8 @@ id: monsters:nalfeshnee
 type: monsters
 name: "Nalfeshnee"
 summary: "CR 13 Large fiend (chaotic evil); AC 18, HP 184, XP 10000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:wis
   - conditions:frightened
@@ -40,3 +42,6 @@ refs:
 
 ## Reactions
 - **Pursuit.** Trigger: Another creature the nalfeshnee can see ends its move within 120 feet of the nalfeshnee. Response: The nalfeshnee uses Teleport, but its destination space must be within 10 feet of the triggering creature.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

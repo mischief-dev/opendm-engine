@@ -3,6 +3,8 @@ id: monsters:spirit-naga
 type: monsters
 name: "Spirit Naga"
 summary: "CR 8 Large fiend (chaotic evil); AC 17, HP 135, XP 3900"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:int
   - conditions:charmed
@@ -43,3 +45,6 @@ refs:
 - **Spellcasting.** The naga casts one of the following spells, requiring no Somatic or Material components and using Intelligence as the spellcasting ability (spell save DC 14):
   - At will: [Detect Magic](../spells/detect-magic.md) (level 1), [Mage Hand](../spells/mage-hand.md), [Minor Illusion](../spells/minor-illusion.md), [Water Breathing](../spells/water-breathing.md) (level 3)
   - 2/day: [Detect Thoughts](../spells/detect-thoughts.md) (level 2), [Dimension Door](../spells/dimension-door.md) (level 4), [Hold Person](../spells/hold-person.md) (level 3), [Lightning Bolt](../spells/lightning-bolt.md) (level 4)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -3,6 +3,8 @@ id: monsters:oni
 type: monsters
 name: "Oni"
 summary: "CR 7 Large fiend (lawful evil); AC 17, HP 119, XP 2900"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - damage-types:necrotic
@@ -45,3 +47,6 @@ refs:
 ## Bonus Actions
 - **Invisibility.** The oni casts Invisibility on itself, requiring no spell components and using the same spellcasting ability as Spellcasting.
   - Other: [Invisibility](../spells/invisibility.md) (level 2; Self only)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

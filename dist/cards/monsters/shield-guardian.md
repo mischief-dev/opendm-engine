@@ -3,6 +3,8 @@ id: monsters:shield-guardian
 type: monsters
 name: "Shield Guardian"
 summary: "CR 7 Large construct (unaligned); AC 17, HP 142, XP 2900"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - conditions:charmed
   - conditions:exhaustion
@@ -33,3 +35,6 @@ refs:
 
 ## Reactions
 - **Protection.** Trigger: An attack roll hits the wearer of the guardian’s amulet while the wearer is within 5 feet of the guardian. Response: The wearer gains a +5 bonus to AC, including against the triggering attack and possibly causing it to miss, until the start of the guardian’s next turn.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

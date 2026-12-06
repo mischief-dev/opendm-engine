@@ -3,6 +3,8 @@ id: spells:private-sanctum
 type: spells
 name: "Private Sanctum"
 summary: "Level 4 Abjuration; 10 minutes; 120 feet; 24 hours; Wizard"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:wizard
   - magic-schools:abjuration
@@ -16,3 +18,6 @@ You make an area within range magically secure. The area is a Cube that can be a
   Casting this spell on the same spot every day for 365 days makes the spell last until dispelled.
 
 **Using a Higher-Level Spell Slot.** You can increase the size of the Cube by 100 feet for each spell slot level above 4.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

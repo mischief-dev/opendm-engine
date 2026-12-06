@@ -3,6 +3,8 @@ id: features:rogue-cunning-strike
 type: features
 name: "Cunning Strike"
 summary: "Rogue L5 feature: You've developed cunning ways to use your Sneak Attack."
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:rogue
   - levels:rogue-5
@@ -17,3 +19,6 @@ You've developed cunning ways to use your Sneak Attack. When you deal Sneak Atta
  To use this effect, you must have a Poisoner's Kit on your person.
  Trip (Cost: 1d6). If the target is Large or smaller, it must succeed on a Dexterity saving throw or have the Prone condition.
  Withdraw (Cost: 1d6). Immediately after the attack, you move up to half your Speed without provoking Opportunity Attacks.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

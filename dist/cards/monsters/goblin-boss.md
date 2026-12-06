@@ -3,6 +3,8 @@ id: monsters:goblin-boss
 type: monsters
 name: "Goblin Boss"
 summary: "CR 1 Small fey (chaotic neutral); AC 17, HP 21, XP 200"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - damage-types:piercing
   - damage-types:slashing
@@ -29,3 +31,6 @@ refs:
 
 ## Reactions
 - **Redirect Attack.** Trigger: A creature the goblin can see makes an attack roll against it. Response: The goblin chooses a Small or Medium ally within 5 feet of itself. The goblin and that ally swap places, and the ally becomes the target of the attack instead.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

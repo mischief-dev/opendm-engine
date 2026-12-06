@@ -3,6 +3,8 @@ id: monsters:hezrou
 type: monsters
 name: "Hezrou"
 summary: "CR 8 Large fiend (chaotic evil); AC 18, HP 157, XP 3900"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:con
   - conditions:poisoned
@@ -34,3 +36,6 @@ refs:
 
 ## Bonus Actions
 - **Leap.** The hezrou jumps up to 30 feet by spending 10 feet of movement.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

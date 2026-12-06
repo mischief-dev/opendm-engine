@@ -3,6 +3,8 @@ id: spells:spiritual-weapon
 type: spells
 name: "Spiritual Weapon"
 summary: "Level 2 Evocation (Conc.); Bonus Action; 60 feet; up to 1 minute; Cleric"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:cleric
   - magic-schools:evocation
@@ -16,3 +18,6 @@ You create a floating, spectral force that resembles a weapon of your choice and
   As a Bonus Action on your later turns, you can move the force up to 20 feet and repeat the attack against a creature within 5 feet of it.
 
 **Using a Higher-Level Spell Slot.** The damage increases by 1d8 for every slot level above 2.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

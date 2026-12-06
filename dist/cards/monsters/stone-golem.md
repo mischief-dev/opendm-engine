@@ -3,6 +3,8 @@ id: monsters:stone-golem
 type: monsters
 name: "Stone Golem"
 summary: "CR 10 Large construct (unaligned); AC 18, HP 220, XP 5900"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:con
   - conditions:charmed
@@ -36,3 +38,6 @@ refs:
 ## Bonus Actions
 - **Slow (Recharge 5+ (1d6)).** The golem casts the Slow spell, requiring no spell components and using Constitution as the spellcasting ability (spell save DC 17).
   - Other: [Slow](../spells/slow.md) (level 3)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

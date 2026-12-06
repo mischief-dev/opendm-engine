@@ -3,6 +3,8 @@ id: monsters:white-dragon-wyrmling
 type: monsters
 name: "White Dragon Wyrmling"
 summary: "CR 2 Medium dragon (chaotic evil); AC 16, HP 32, XP 450"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:con
   - damage-types:cold
@@ -29,3 +31,6 @@ refs:
 - **Multiattack.** The dragon makes two Rend attacks.
 - **Rend.** Melee Attack Roll: +4, reach 5 ft. Hit: 6 (1d8 + 2) Slashing damage plus 2 (1d4) Cold damage.
 - **Cold Breath (Recharge 5+ (1d6)).** Constitution Saving Throw: DC 12, each creature in a 15-foot Cone. Failure: 22 (5d8) Cold damage. Success: Half damage.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

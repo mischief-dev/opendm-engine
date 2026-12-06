@@ -3,6 +3,8 @@ id: magic-items:dragon-orb
 type: magic-items
 name: "Dragon Orb"
 summary: "Wondrous Items, Artifact (requires attunement)"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - equipment-categories:wondrous-items
 ---
@@ -30,3 +32,6 @@ While you are Charmed by the orb, you can't voluntarily end your Attunement to i
 **_Call Dragons._** While you control the orb, you can take a Magic action to cause the orb to issue a telepathic call that extends in all directions for 40 miles. Chromatic dragons in range feel compelled to come to the orb as soon as possible by the most direct route. Dragon deities such as Tiamat are unaffected by this call. Chromatic dragons drawn to the orb might be Hostile toward you for compelling them against their will. Once you have used this property, it can't be used again for 1 hour.
 
 **_Destroying an Orb._** A *Dragon Orb* has AC 20 and is destroyed if it takes damage from a *+3 Weapon* or a *Disintegrate* spell. Nothing else can harm it.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

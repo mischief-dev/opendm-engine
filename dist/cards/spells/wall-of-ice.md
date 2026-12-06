@@ -3,6 +3,8 @@ id: spells:wall-of-ice
 type: spells
 name: "Wall of Ice"
 summary: "Level 6 Evocation (Conc.); Action; 120 feet; up to 10 minutes; Wizard"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:wizard
   - damage-types:cold
@@ -23,3 +25,6 @@ You create a wall of ice on a solid surface within range. You can form it into a
 | Slot Level | Damage |
 |---|---|
 | 6 | 10d6 |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

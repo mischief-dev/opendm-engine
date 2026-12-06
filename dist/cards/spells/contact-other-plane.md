@@ -3,6 +3,8 @@ id: spells:contact-other-plane
 type: spells
 name: "Contact Other Plane"
 summary: "Level 5 Divination (Ritual); 1 minute; Self; 1 minute; Warlock, Wizard"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:warlock
   - classes:wizard
@@ -20,3 +22,6 @@ You mentally contact a demigod, the spirit of a longdead sage, or some other kno
 | Slot Level | Damage |
 |---|---|
 | 5 | 6d6 |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

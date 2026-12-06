@@ -3,6 +3,8 @@ id: monsters:deva
 type: monsters
 name: "Deva"
 summary: "CR 10 Medium celestial (lawful good); AC 17, HP 229, XP 5900"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - conditions:charmed
@@ -47,3 +49,6 @@ refs:
 ## Bonus Actions
 - **Divine Aid (2/day).** The deva casts Cure Wounds, Lesser Restoration, or Remove Curse, using the same spellcasting ability as Spellcasting.
   - Other: [Cure Wounds](../spells/cure-wounds.md) (level 1), [Lesser Restoration](../spells/lesser-restoration.md) (level 2), [Remove Curse](../spells/remove-curse.md) (level 3)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

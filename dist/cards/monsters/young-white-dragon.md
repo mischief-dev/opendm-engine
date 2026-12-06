@@ -3,6 +3,8 @@ id: monsters:young-white-dragon
 type: monsters
 name: "Young White Dragon"
 summary: "CR 6 Large dragon (chaotic evil); AC 17, HP 123, XP 2300"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:con
   - damage-types:cold
@@ -30,3 +32,6 @@ refs:
 - **Multiattack.** The dragon makes three Rend attacks.
 - **Rend.** Melee Attack Roll: +7, reach 10 ft. Hit: 9 (2d4 + 4) Slashing damage plus 2 (1d4) Cold damage.
 - **Cold Breath (Recharge 5+ (1d6)).** Constitution Saving Throw: DC 15, each creature in a 30-foot Cone. Failure: 40 (9d8) Cold damage. Success: Half damage.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

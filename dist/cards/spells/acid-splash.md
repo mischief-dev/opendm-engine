@@ -3,6 +3,8 @@ id: spells:acid-splash
 type: spells
 name: "Acid Splash"
 summary: "Evocation cantrip; Action; 60 feet; Instantaneous; Sorcerer, Wizard"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:sorcerer
   - classes:wizard
@@ -20,3 +22,6 @@ You create an acidic bubble at a point within range, where it explodes in a 5-fo
 | Slot Level | Damage |
 |---|---|
 | 0 | 1d6 |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

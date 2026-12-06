@@ -3,6 +3,8 @@ id: spells:modify-memory
 type: spells
 name: "Modify Memory"
 summary: "Level 5 Enchantment (Conc.); Action; 30 feet; up to 1 minute; Bard, Wizard"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:bard
   - classes:wizard
@@ -19,3 +21,6 @@ You attempt to reshape another creature's memories. One creature that you can se
   A Remove Curse or Greater Restoration spell cast on the target restores the creature's true memory.
 
 **Using a Higher-Level Spell Slot.** You can alter the target's memories of an event that took place up to 7 days ago (level 6 spell slot), 30 days ago (level 7 spell slot), 365 days ago (level 8 spell slot), or any time in the creature's past (level 9 spell slot).
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

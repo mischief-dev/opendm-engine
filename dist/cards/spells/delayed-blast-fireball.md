@@ -3,6 +3,8 @@ id: spells:delayed-blast-fireball
 type: spells
 name: "Delayed Blast Fireball"
 summary: "Level 7 Evocation (Conc.); Action; 150 feet; up to 1 minute; Sorcerer, Wizard"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:sorcerer
   - classes:wizard
@@ -18,3 +20,6 @@ A beam of yellow light flashes from you, then condenses at a chosen point within
   When the bead explodes, flammable objects in the explosion that aren't being worn or carried start burning.
 
 **Using a Higher-Level Spell Slot.** The base damage increases by 1d6 for each spell slot level above 7.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -3,6 +3,8 @@ id: spells:move-earth
 type: spells
 name: "Move Earth"
 summary: "Level 6 Transmutation (Conc.); Action; 120 feet; up to 2 hours; Druid, Sorcerer, Wizard"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:druid
   - classes:sorcerer
@@ -17,3 +19,6 @@ Choose an area of terrain no larger than 40 feet on a side within range. You can
   At the end of every 10 minutes you spend concentrating on the spell, you can choose a new area of terrain to affect within range.
   This spell can't manipulate natural stone or stone construction. Rocks and structures shift to accommodate the new terrain. If the way you shape the terrain would make a structure unstable, it might collapse.
   Similarly, this spell doesn't directly affect plant growth. The moved earth carries any plants along with it.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -3,6 +3,8 @@ id: monsters:vampire-vampire
 type: monsters
 name: "Vampire, Vampire Form"
 summary: "CR 13 Medium undead (lawful evil); AC 16, HP 195, XP 10000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - ability-scores:con
@@ -57,3 +59,6 @@ refs:
 - **Deathless Strike.** The vampire moves up to half its Speed, and it makes one Grave Strike attack.
 
 **Forms:** [Vampire, Bat Form](../monsters/vampire-bat.md), [Vampire, Mist Form](../monsters/vampire-mist.md)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

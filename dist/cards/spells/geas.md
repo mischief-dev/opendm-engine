@@ -3,6 +3,8 @@ id: spells:geas
 type: spells
 name: "Geas"
 summary: "Level 5 Enchantment; 1 minute; 60 feet; 30 days; Bard, Cleric, Druid, Paladin, Wizard"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:bard
   - classes:cleric
@@ -27,3 +29,6 @@ You give a verbal command to a creature that you can see within range, ordering 
 | Slot Level | Damage |
 |---|---|
 | 5 | 5d10 |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

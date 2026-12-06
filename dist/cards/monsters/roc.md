@@ -3,6 +3,8 @@ id: monsters:roc
 type: monsters
 name: "Roc"
 summary: "CR 11 Gargantuan monstrosity (unaligned); AC 15, HP 248, XP 7200"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:str
   - damage-types:piercing
@@ -27,3 +29,6 @@ refs:
 
 ## Bonus Actions
 - **Swoop (Recharge 5+ (1d6)).** If the roc has a creature Grappled, the roc flies up to half its Fly Speed without provoking Opportunity Attacks and drops that creature.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

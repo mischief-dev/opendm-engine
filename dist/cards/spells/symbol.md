@@ -3,6 +3,8 @@ id: spells:symbol
 type: spells
 name: "Symbol"
 summary: "Level 7 Abjuration; 1 minute; Touch; Until dispelled or triggered; Bard, Cleric, Druid, Wizard"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:bard
   - classes:cleric
@@ -32,3 +34,6 @@ You inscribe a harmful glyph either on a surface (such as a section of floor or 
 | Slot Level | Damage |
 |---|---|
 | 7 | 10d10 |
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

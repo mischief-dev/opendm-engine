@@ -3,6 +3,8 @@ id: monsters:wereboar-hybrid
 type: monsters
 name: "Wereboar, Hybrid Form"
 summary: "CR 4 Medium monstrosity (neutral evil); AC 15, HP 97, XP 1100"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:con
   - damage-types:piercing
@@ -29,3 +31,6 @@ refs:
 - **Shape-Shift.** The wereboar shape-shifts into a Medium boar-humanoid hybrid or a Small boar, or it returns to its true humanoid form. Its game statistics, other than its size, are the same in each form. Any equipment it is wearing or carrying isn’t transformed.
 
 **Forms:** [Wereboar, Human Form](../monsters/wereboar-human.md), [Wereboar, Boar Form](../monsters/wereboar-boar.md)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

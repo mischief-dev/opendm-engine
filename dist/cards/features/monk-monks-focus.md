@@ -3,6 +3,8 @@ id: features:monk-monks-focus
 type: features
 name: "Monk's Focus"
 summary: "Monk L2 feature: Your focus and martial training allow you to harness a well of extraordinary energy within yourself."
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - classes:monk
   - levels:monk-2
@@ -18,3 +20,6 @@ Your focus and martial training allow you to harness a well of extraordinary ene
   Patient Defense. You can take the Disengage action as a Bonus Action. Alternatively, you can expend 1 Focus Point to take both the Disengage and the Dodge actions as a Bonus Action.
   Step of the Wind. You can take the Dash action as a Bonus Action. Alternatively, you can expend 1 Focus Point to take both the Disengage and Dash
 actions as a Bonus Action, and your jump distance is doubled for the turn.
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

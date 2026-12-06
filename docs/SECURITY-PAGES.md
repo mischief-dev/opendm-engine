@@ -24,11 +24,11 @@ scripts/check_site.sh _site                   # must exit 0 before any deploy
 
 ## Check that it is on, then that it is off
 
-The site root is `index.html`, which redirects to `web/`. While the site is published, each final status below is **200**. If Infra Ops takes the Cloudflare Pages project down, each is **404** (or the project's error page).
+The site root is `index.html` (the static landing page), and the interactive explorer lives at `/explorer/` (`/web/` redirects to `/explorer/` with 301 via `_redirects`). While the site is published, each final status below is **200**. If Infra Ops takes the Cloudflare Pages project down, each is **404** (or the project's error page).
 
 ```bash
 base=https://engine.opendm.dev
-for path in / /web/ /dist/manifest.json /dist/cards/INDEX.md /sitemap.xml /robots.txt; do
+for path in / /explorer/ /web/ /dist/manifest.json /dist/cards/INDEX.md /sitemap.xml /robots.txt; do
   code=$(curl -sL -o /dev/null -w '%{http_code}' "$base$path")
   echo "$code $path"
 done

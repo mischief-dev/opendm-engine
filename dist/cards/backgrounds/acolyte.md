@@ -3,6 +3,8 @@ id: backgrounds:acolyte
 type: backgrounds
 name: "Acolyte"
 summary: "Background; Abilities: INT, WIS, CHA; Feat: Magic Initiate; Proficiencies: Skill: Insight, Skill: Religion, Tool: Calligrapher's Supplies"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - ability-scores:int
@@ -24,3 +26,6 @@ refs:
 
 ## Equipment Options
 - Choose A or B: (A) Calligrapher's Supplies, Book (prayers), Holy Symbol, Parchment (10 sheets), Robe, 8 GP; or (B) 50 GP ([Calligrapher's Supplies](../equipment/calligraphers-supplies.md), [Book](../equipment/book.md), [Holy Symbols](../equipment-categories/holy-symbols.md), [Parchment](../equipment/parchment.md), [Robe](../equipment/robe.md))
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

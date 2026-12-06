@@ -3,6 +3,8 @@ id: monsters:ice-devil
 type: monsters
 name: "Ice Devil"
 summary: "CR 14 Large fiend (lawful evil); AC 18, HP 228, XP 11500"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:int
   - conditions:poisoned
@@ -39,3 +41,6 @@ refs:
 - **Tail.** Melee Attack Roll: +10, reach 10 ft. Hit: 15 (3d6 + 5) Bludgeoning damage plus 18 (4d8) Cold damage.
 - **Ice Wall (Recharge 6+ (1d6)).** The devil casts Wall of Ice (level 8 version), requiring no spell components and using Intelligence as the spellcasting ability (spell save DC 17).
   - Other: [Wall of Ice](../spells/wall-of-ice.md) (level 8)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

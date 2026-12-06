@@ -3,6 +3,8 @@ id: monsters:priest
 type: monsters
 name: "Priest"
 summary: "CR 2 Medium or small humanoid (neutral); AC 13, HP 38, XP 450"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:wis
   - damage-types:bludgeoning
@@ -39,3 +41,6 @@ refs:
 ## Bonus Actions
 - **Divine Aid (3/day).** The priest casts Bless, Dispel Magic, Healing Word, or Lesser Restoration, using the same spellcasting ability as Spellcasting.
   - Other: [Bless](../spells/bless.md) (level 1), [Dispel Magic](../spells/dispel-magic.md) (level 3), [Healing Word](../spells/healing-word.md) (level 1), [Lesser Restoration](../spells/lesser-restoration.md) (level 2)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

@@ -3,6 +3,8 @@ id: monsters:drider
 type: monsters
 name: "Drider"
 summary: "CR 6 Large monstrosity (chaotic evil); AC 19, HP 123, XP 2300"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:wis
   - damage-types:piercing
@@ -34,3 +36,6 @@ refs:
 ## Bonus Actions
 - **Magic of the Spider Queen (Recharge 5+ (1d6)).** The drider casts Darkness, Faerie Fire, or Web, requiring no Material components and using Wisdom as the spellcasting ability (spell save DC 14).
   - Other: [Darkness](../spells/darkness.md) (level 2), [Faerie Fire](../spells/faerie-fire.md) (level 1), [Web](../spells/web.md) (level 2)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.

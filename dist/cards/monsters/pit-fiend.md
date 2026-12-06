@@ -3,6 +3,8 @@ id: monsters:pit-fiend
 type: monsters
 name: "Pit Fiend"
 summary: "CR 20 Large fiend (lawful evil); AC 21, HP 337, XP 25000"
+license: CC-BY-4.0
+source: "System Reference Document 5.2 (SRD 5.2) by Wizards of the Coast LLC, https://www.dndbeyond.com/srd"
 refs:
   - ability-scores:cha
   - ability-scores:con
@@ -46,3 +48,6 @@ refs:
 - **Fiery Mace.** Melee Attack Roll: +14, reach 10 ft. Hit: 22 (4d6 + 8) Force damage plus 21 (6d6) Fire damage.
 - **Hellfire Spellcasting (Recharge 4+ (1d6)).** The pit fiend casts Fireball (level 5 version) twice, requiring no Material components and using Charisma as the spellcasting ability (spell save DC 21). It can replace one Fireball with Hold Monster (level 7 version) or Wall of Fire.
   - Other: [Fireball](../spells/fireball.md) (level 5; Cast twice), [Hold Monster](../spells/hold-monster.md) (level 7; Can replace one Fireball), [Wall of Fire](../spells/wall-of-fire.md) (level 4; Can replace one Fireball)
+
+---
+This work includes material from the System Reference Document 5.2 (“SRD 5.2”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode. Reformatted and cross-linked by Mischief Dev LLC.
