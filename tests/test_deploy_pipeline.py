@@ -44,7 +44,7 @@ class ArtifactCheckTests(unittest.TestCase):
         self.s.close()
 
     def test_the_pinned_count_is_the_assembled_count(self) -> None:
-        self.assertEqual(sac.pinned_count(), 2092)
+        self.assertEqual(sac.pinned_count(), 2093)
         self.assertEqual(sac.problems(self.site), [])
 
     def test_an_extra_file_or_a_missing_one_fails(self) -> None:
@@ -138,6 +138,78 @@ class SmokeTests(unittest.TestCase):
         self.assertIn("after 1 retries", errs[0])
 
 
+class PageWebhookTests(unittest.TestCase):
+    """CTO spec 6a: X-Hub-Signature-256 over the exact raw body; fail closed on non-2xx or no config."""
+
+    SCRIPT = ROOT / "scripts" / "deploy" / "page_webhook.sh"
+
+    def serve(self, status: int):
+        got: list[tuple[dict[str, str], bytes]] = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a) -> None:
+                pass
+
+            def do_POST(self) -> None:
+                raw = self.rfile.read(int(self.headers["Content-Length"]))
+                got.append(({k.lower(): v for k, v in self.headers.items()}, raw))
+                self.send_response(status)
+                self.end_headers()
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return f"http://127.0.0.1:{srv.server_address[1]}/hook", got
+
+    def run_page(self, url: str, key: str, step: str = "pages-smoke") -> subprocess.CompletedProcess:
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "PAGING_WEBHOOK_URL": url, "PAGING_WEBHOOK_HMAC": key}
+        return subprocess.run(["bash", str(self.SCRIPT), "engine-pages",
+                               "https://github.com/mischief-dev/opendm-engine/actions/runs/1", step,
+                               "mischief-dev/opendm-engine", "a" * 40], env=env, capture_output=True, text=True)
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("curl"), "needs jq and curl")
+    def test_the_body_and_signature(self) -> None:
+        import hashlib
+        import hmac
+        import json
+
+        url, got = self.serve(204)
+        out = self.run_page(url, "k3y", step='x"}, "evil": 1')  # a hostile value stays a string
+        self.assertEqual(out.returncode, 0, out.stderr)
+        headers, raw = got[0]
+        self.assertEqual(headers["content-type"], "application/json")
+        self.assertEqual(headers["x-hub-signature-256"], "sha256=" + hmac.new(b"k3y", raw, hashlib.sha256).hexdigest())
+        self.assertEqual(json.loads(raw), {"target": "engine-pages",
+                                           "run_url": "https://github.com/mischief-dev/opendm-engine/actions/runs/1",
+                                           "failed_step": 'x"}, "evil": 1', "repo": "mischief-dev/opendm-engine",
+                                           "sha": "a" * 40})
+        self.assertNotIn("k3y", out.stdout + out.stderr)
+        self.assertNotIn(url, out.stdout + out.stderr)
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("curl"), "needs jq and curl")
+    def test_fails_closed(self) -> None:
+        for status in (500, 404, 302):
+            url, _ = self.serve(status)
+            self.assertEqual(self.run_page(url, "k").returncode, 1, status)
+        url, got = self.serve(200)
+        self.assertEqual(self.run_page("", "k").returncode, 1)
+        self.assertEqual(self.run_page(url, "").returncode, 1)
+        self.assertEqual(got, [], "nothing is sent without both secrets")
+        self.assertEqual(self.run_page("http://127.0.0.1:9/hook", "k").returncode, 1)
+
+    def test_signs_the_file_it_sends(self) -> None:
+        text = self.SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("jq -cnj", text)
+        for key in ("target", "run_url", "failed_step", "repo", "sha"):
+            self.assertIn(f"--arg {key} ", text)
+        self.assertLess(text.index('> "$dir/body.json"'), text.index('open(sys.argv[1], "rb")'))
+        self.assertIn('--data-binary "@$dir/body.json"', text)
+        self.assertIn('-H "Content-Type: application/json"', text)
+        self.assertIn('-H "X-Hub-Signature-256: sha256=$sig"', text)
+        self.assertNotIn("PAGING_WEBHOOK_HMAC\" ", text)  # the key never goes in argv
+
+
 class RedactTests(unittest.TestCase):
     def test_tokens_emails_and_internal_hosts_are_hidden(self) -> None:
         line = ("Authorization: Bearer abc123 token=zzz " + "a" * 48
@@ -165,7 +237,8 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("branches: [main]", on)
         self.assertNotIn("pull_request", self.text)
         gate = self.jobs()["gate"]
-        for cond in ("workflow_run.event == 'push'", "head_branch == 'main'", "conclusion == 'success'"):
+        for cond in ("workflow_run.event == 'push'", "head_branch == 'main'", "conclusion == 'success'",
+                     "head_repository.full_name == github.repository"):
             self.assertIn(cond, gate)
 
     def test_permissions_concurrency_runner_and_timeouts(self) -> None:
@@ -187,7 +260,9 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_secrets_live_only_in_the_deploy_job_behind_its_environment(self) -> None:
         jobs = self.jobs()
         for name, body in jobs.items():
-            if name != "deploy":
+            if name == "page":
+                self.assertEqual(set(re.findall(r"secrets\.(\w+)", body)), {"PAGING_WEBHOOK_URL", "PAGING_WEBHOOK_HMAC"})
+            elif name != "deploy":
                 self.assertNotIn("secrets.", body, name)
         self.assertIn("environment:\n      name: engine-pages", jobs["deploy"])
         self.assertIn("secrets.CF_API_TOKEN_ENGINE_PAGES", jobs["deploy"])
@@ -201,8 +276,30 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("if: failure() || cancelled()", jobs["page"])
         self.assertIn("issues: write", jobs["page"])
         self.assertIn("deploy-failure: engine-pages", jobs["page"])
+        page = jobs["page"]  # CTO spec 6a: the issue first (the record), then the signed webhook POST
+        self.assertIn("environment: engine-pages", page)
+        self.assertIn("PAGING_WEBHOOK_URL: ${{ secrets.PAGING_WEBHOOK_URL }}", page)
+        self.assertIn("PAGING_WEBHOOK_HMAC: ${{ secrets.PAGING_WEBHOOK_HMAC }}", page)
+        self.assertIn('::add-mask::$PAGING_WEBHOOK_URL', page)
+        self.assertIn('::add-mask::$PAGING_WEBHOOK_HMAC', page)
+        self.assertNotIn("CF_API_TOKEN", page)
+        self.assertLess(page.index("gh issue create"), page.index("page_webhook.sh"))
+        self.assertIn("if: always()", page[page.index("Page Infra Ops"):])
+        self.assertNotIn("PAGING", jobs["recovered"])
+        self.assertNotIn("echo \"$PAGING", self.text)
         self.assertIn("if: success()", jobs["recovered"])
         self.assertIn("gh issue close", jobs["recovered"])
+
+    def test_the_failed_step_reaches_the_page(self) -> None:
+        deploy = self.jobs()["deploy"]
+        self.assertIn("failed_step: ${{ steps.failed.outputs.name }}", deploy)
+        for name in ("verify", "prev", "deploy", "pages-smoke"):
+            self.assertIn(f'echo "FAILED_STEP={name}" >> "$GITHUB_ENV"', deploy)
+        self.assertNotIn("failed_step=", deploy)
+        last = deploy[deploy.index("- id: failed"):]
+        self.assertIn("if: always()", last)
+        self.assertIn('echo "name=${FAILED_STEP:-verify}" >> "$GITHUB_OUTPUT"', last)
+        self.assertNotIn("- id:", last[5:])  # it is the job's last step
 
     def test_wrangler_deploys_the_checked_build_with_the_spec_flags(self) -> None:
         deploy = self.jobs()["deploy"]

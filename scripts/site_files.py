@@ -22,6 +22,7 @@ from pathlib import Path
 # Explicit publish set. Globs only name runtime files; they are not a denylist.
 ALLOWLIST = (
     "_headers",
+    "404.html",  # CTO ruling (1): Pages serves this for excluded paths, never index.html
     "index.html",
     "web/index.html",
     "web/styles.css",

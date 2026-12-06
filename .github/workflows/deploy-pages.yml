@@ -1,8 +1,9 @@
 # Deploy engine.opendm.dev (Cloudflare Pages project opendm-engine) after CI is green on main.
 # CTO CI deploy pipeline spec, section 2.2. Zero AI on the normal path: GitHub Actions and shell
 # only. A failure rolls back to the previous Pages deployment, then opens or comments on the
-# "deploy-failure: engine-pages" issue, which is the only thing that wakes Infra Ops. Success is
-# silent apart from the job summary. This workflow never publishes to GitHub Pages.
+# "deploy-failure: engine-pages" issue (the record), then pages Infra Ops with one signed webhook
+# POST (spec 6a). Success is silent apart from the job summary. This workflow never publishes to
+# GitHub Pages.
 
 name: deploy-engine-site
 
@@ -31,6 +32,7 @@ jobs:
     if: >-
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -105,7 +107,7 @@ jobs:
       name: engine-pages
       url: https://engine.opendm.dev/
     outputs:
-      failed_step: ${{ steps.track.outputs.failed_step }}
+      failed_step: ${{ steps.failed.outputs.name }}
       rollback: ${{ steps.rollback.outputs.result }}
       prev_id: ${{ steps.prev.outputs.prev_id }}
     steps:
@@ -135,9 +137,9 @@ jobs:
         name: Re-verify the build (manifest, exact allowlist, count, scan)
         run: |
           set +x -euo pipefail
-          echo "failed_step=verify" >> "$GITHUB_OUTPUT"
+          echo "FAILED_STEP=verify" >> "$GITHUB_ENV"
           python3 scripts/deploy/site_artifact_check.py _build/_site --verify-manifest
-          echo "failed_step=prev" >> "$GITHUB_OUTPUT"
+          echo "FAILED_STEP=prev" >> "$GITHUB_ENV"
 
       - id: prev
         name: Record the live deployment (the rollback target)
@@ -161,7 +163,7 @@ jobs:
           PREV_ID: ${{ steps.prev.outputs.prev_id }}
         run: |
           set +x -euo pipefail
-          echo "failed_step=deploy" >> "$GITHUB_OUTPUT"
+          echo "FAILED_STEP=deploy" >> "$GITHUB_ENV"
           npx --yes wrangler@4.171.0 pages deploy _build/_site --project-name "$PAGES_PROJECT" --branch main \
             --commit-hash "$HEAD_SHA" --commit-message "opendm-engine $HEAD_SHA (site_files allowlist)" \
             --commit-dirty=false 2>&1 | python3 scripts/deploy/redact.py
@@ -174,7 +176,7 @@ jobs:
         name: Smoke engine.opendm.dev and the pages.dev host
         run: |
           set +x -euo pipefail
-          echo "failed_step=pages-smoke" >> "$GITHUB_OUTPUT"
+          echo "FAILED_STEP=pages-smoke" >> "$GITHUB_ENV"
           python3 scripts/deploy/pages_smoke.py "$SITE_URL" _build/_site
           python3 scripts/deploy/pages_smoke.py "$PAGES_DEV_URL" _build/_site
           echo "ok=1" >> "$GITHUB_OUTPUT"
@@ -201,49 +203,85 @@ jobs:
             echo "result=rollback to $PREV_ID FAILED" >> "$GITHUB_OUTPUT"
           fi
 
+      - id: failed
+        name: Publish which step failed (the last one that started)
+        if: always()
+        run: |
+          set +x -euo pipefail
+          echo "name=${FAILED_STEP:-verify}" >> "$GITHUB_OUTPUT"
+
   page:
-    # The only agent wake-up: one open issue per target, created or commented on.
+    # CTO spec 6a (CoS 6018/6020): the issue is written first and stays the record; then one
+    # signed webhook POST pages Infra Ops. A non-2xx (or missing config) fails this job.
     needs: [gate, build-site, deploy]
     if: failure() || cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    environment: engine-pages
     permissions:
+      contents: read
       issues: write
       actions: read
+    env:
+      REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      GATE: ${{ needs.gate.result }}
+      BUILD: ${{ needs.build-site.result }}
+      DEPLOY_STEP: ${{ needs.deploy.outputs.failed_step }}
     steps:
-      - name: Open or comment on the engine-pages deploy-failure issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          GATE: ${{ needs.gate.result }}
-          BUILD: ${{ needs.build-site.result }}
-          DEPLOY: ${{ needs.deploy.result }}
-          FAILED_STEP: ${{ needs.deploy.outputs.failed_step }}
-          ROLLBACK: ${{ needs.deploy.outputs.rollback }}
-          PREV_ID: ${{ needs.deploy.outputs.prev_id }}
+      - name: Checkout (the page script only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/deploy
+
+      - id: step
+        name: Which step failed
         run: |
           set +x -euo pipefail
           if [ "$GATE" != success ]; then step=gate
           elif [ "$BUILD" != success ]; then step=build-site
-          else step="${FAILED_STEP:-deploy}"; fi
+          else step="${DEPLOY_STEP:-deploy}"; fi
+          echo "name=$step" >> "$GITHUB_OUTPUT"
+
+      - name: Record it on the engine-pages deploy-failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP: ${{ steps.step.outputs.name }}
+          ROLLBACK: ${{ needs.deploy.outputs.rollback }}
+          PREV_ID: ${{ needs.deploy.outputs.prev_id }}
+        run: |
+          set +x -euo pipefail
           body=$(printf '%s\n' \
             "target: engine-pages (https://engine.opendm.dev/)" \
             "sha: $HEAD_SHA" \
             "run: $RUN_URL" \
-            "failed step: $step" \
+            "failed step: ${STEP:-unknown}" \
             "auto-rollback: ${ROLLBACK:-not run (nothing was deployed)}" \
             "previous deployment: ${PREV_ID:-unknown}" \
             "" \
             "Logs are in the run. Infra Ops: fix or revert, then close this issue with the root cause.")
           gh label create deploy-failure -R "$REPO" --color B60205 --description "A CI deploy failed" 2>/dev/null || true
-          num=$(gh issue list -R "$REPO" --state open --label deploy-failure --search "in:title \"deploy-failure: engine-pages\"" \
+          num=$(gh issue list -R "$REPO" --state open --label deploy-failure \
             --json number,title --jq '[.[] | select(.title == "deploy-failure: engine-pages")][0].number // empty')
           if [ -n "$num" ]; then
             gh issue comment "$num" -R "$REPO" --body "$body"
           else
             gh issue create -R "$REPO" --title "deploy-failure: engine-pages" --label deploy-failure --body "$body"
           fi
+
+      - name: Page Infra Ops (signed webhook POST, fails closed on non-2xx)
+        if: always()
+        env:
+          PAGING_WEBHOOK_URL: ${{ secrets.PAGING_WEBHOOK_URL }}
+          PAGING_WEBHOOK_HMAC: ${{ secrets.PAGING_WEBHOOK_HMAC }}
+          STEP: ${{ steps.step.outputs.name }}
+        run: |
+          set +x -euo pipefail
+          [ -z "$PAGING_WEBHOOK_URL" ] || echo "::add-mask::$PAGING_WEBHOOK_URL"
+          [ -z "$PAGING_WEBHOOK_HMAC" ] || echo "::add-mask::$PAGING_WEBHOOK_HMAC"
+          scripts/deploy/page_webhook.sh engine-pages "$RUN_URL" "${STEP:-unknown}" "$REPO" "$HEAD_SHA"
 
   recovered:
     # A green deploy closes the open failure issue, if there is one. Otherwise silent.
