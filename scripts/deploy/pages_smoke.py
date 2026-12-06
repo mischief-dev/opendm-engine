@@ -1,6 +1,6 @@
 """Smoke-test a deployed engine site against the build that was deployed (CTO spec 2.2 deploy step 4).
 
-    python3 scripts/deploy/pages_smoke.py BASE_URL SITE_DIR [--retries 6 --wait 10] [--reachable-only]
+    python3 scripts/deploy/pages_smoke.py BASE_URL SITE_DIR [--retries 6 --wait 10] [--rounds 3] [--reachable-only]
 
 Public requests only, no secrets. Fails (exit 1) unless:
 - /, /web/, /dist/cards/INDEX.md, /sitemap.xml, /robots.txt and /dist/manifest.json answer 200;
@@ -13,6 +13,7 @@ The first request is retried (a fresh custom domain can answer 522 for a while).
 from __future__ import annotations
 
 import hashlib
+import re
 import sys
 import time
 import urllib.error
@@ -82,6 +83,29 @@ def problems(base: str, site: Path, retries: int = 6, wait: float = 10.0) -> lis
     return errors
 
 
+_EDGE = re.compile(r": 5\d\d(,|$)")
+
+
+def only_edge_errors(errors: list[str]) -> bool:
+    """True when every problem is a 5xx answer (an edge or origin hiccup), never a wrong body,
+    a missing header or a published path: those are real and fail at once."""
+    return bool(errors) and all(_EDGE.search(e) for e in errors)
+
+
+def checked(base: str, site: Path, retries: int, wait: float, rounds: int) -> list[str]:
+    """The whole smoke, re-run up to ROUNDS times (bounded) while it fails only on 5xx answers.
+    CoS 6118: one 522 on a card path during the first edge propagation failed a good deploy."""
+    rounds = max(1, min(rounds, 5))
+    for attempt in range(rounds):
+        errors = problems(base, site, retries, wait)
+        if not only_edge_errors(errors) or attempt == rounds - 1:
+            return errors
+        print(f"{base}: 5xx on {len(errors)} path(s), round {attempt + 1}/{rounds}; checking again in {wait:g}s",
+              file=sys.stderr)
+        time.sleep(wait)
+    return errors
+
+
 def reachable(base: str, retries: int, wait: float) -> bool:
     """After a rollback: the root answers 200 again (the old build is not on disk to compare)."""
     for attempt in range(retries + 1):
@@ -97,7 +121,7 @@ def reachable(base: str, retries: int, wait: float) -> bool:
 
 def main(argv: list[str]) -> int:
     if len(argv) < 3:
-        print("usage: pages_smoke.py BASE_URL SITE_DIR [--retries N --wait S]", file=sys.stderr)
+        print("usage: pages_smoke.py BASE_URL SITE_DIR [--retries N --wait S --rounds R]", file=sys.stderr)
         return 2
     retries = int(argv[argv.index("--retries") + 1]) if "--retries" in argv else 6
     wait = float(argv[argv.index("--wait") + 1]) if "--wait" in argv else 10.0
@@ -105,7 +129,8 @@ def main(argv: list[str]) -> int:
         ok = reachable(argv[1], retries, wait)
         print(f"{argv[1]}: {'answers' if ok else 'does not answer'}")
         return 0 if ok else 1
-    errors = problems(argv[1], Path(argv[2]), retries, wait)
+    rounds = int(argv[argv.index("--rounds") + 1]) if "--rounds" in argv else 1
+    errors = checked(argv[1], Path(argv[2]), retries, wait, rounds)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1

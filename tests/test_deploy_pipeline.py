@@ -132,6 +132,51 @@ class SmokeTests(unittest.TestCase):
         self.assertTrue(any(pages_smoke.CARD in e for e in errs), errs)
         self.assertIn("/tests/: 200, want 404", errs)
 
+    def flaky(self, path: str, times: int) -> list[int]:
+        """Answer 522 on PATH for its first TIMES requests, like an edge still propagating."""
+        seen = [0]
+        orig = self.handler.do_GET
+
+        def do_get(h) -> None:
+            if h.path == path and seen[0] < times:
+                seen[0] += 1
+                h.send_response(522)
+                h.end_headers()
+                return
+            orig(h)
+
+        self.handler.do_GET = do_get
+        return seen
+
+    def test_a_passing_5xx_on_a_path_is_checked_again_and_passes(self) -> None:
+        """CoS 6118: run 47682690786 failed a good first deploy on one 522 for the cards index."""
+        seen = self.flaky("/dist/cards/INDEX.md", 1)
+        self.assertEqual(pages_smoke.problems(self.base, self.s.site, retries=0), ["/dist/cards/INDEX.md: 522, want 200"])
+        seen[0] = 0
+        self.assertEqual(pages_smoke.checked(self.base, self.s.site, retries=0, wait=0, rounds=3), [])
+        self.assertEqual(seen[0], 1)
+
+    def test_a_lasting_5xx_still_fails_and_rounds_are_bounded(self) -> None:
+        seen = self.flaky("/dist/cards/INDEX.md", 99)
+        errs = pages_smoke.checked(self.base, self.s.site, retries=0, wait=0, rounds=50)
+        self.assertEqual(errs, ["/dist/cards/INDEX.md: 522, want 200"])
+        self.assertEqual(seen[0], 5, "never more than 5 rounds")
+
+    def test_a_real_failure_is_not_retried(self) -> None:
+        (self.s.site / "tests").mkdir()
+        (self.s.site / "tests" / "index.html").write_text("leak\n", encoding="utf-8")
+        seen = self.flaky("/dist/cards/INDEX.md", 99)
+        errs = pages_smoke.checked(self.base, self.s.site, retries=0, wait=0, rounds=3)
+        self.assertIn("/tests/: 200, want 404", errs)
+        self.assertEqual(seen[0], 1, "a published path fails at once, with no second round")
+        self.assertFalse(pages_smoke.only_edge_errors(["/x: 200, or it differs from the deployed build"]))
+        self.assertTrue(pages_smoke.only_edge_errors(["/x: 503, want 200", "/y: 522, or it differs from the deployed build"]))
+
+    def test_the_deploy_smoke_uses_bounded_rounds(self) -> None:
+        wf = (ROOT / ".github" / "workflows" / "deploy-pages.yml").read_text(encoding="utf-8")
+        for host in ("$SITE_URL", "$PAGES_DEV_URL"):
+            self.assertIn(f'pages_smoke.py "{host}" _build/_site --retries 6 --wait 10 --rounds 3', wf)
+
     def test_an_unreachable_host_fails_after_its_retries(self) -> None:
         errs = pages_smoke.problems("http://127.0.0.1:9", self.s.site, retries=1, wait=0)
         self.assertEqual(len(errs), 1)
