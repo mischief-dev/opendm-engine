@@ -1098,6 +1098,15 @@ def _has_modifier_flag(combatant: dict[str, Any], flag: str, rules: RulesStore) 
     return False
 
 
+def _modifier_flag_source(combatant: dict[str, Any], flag: str, rules: RulesStore) -> str | None:
+    """The first effective condition that sets ``flag`` (its bare slug, e.g. ``unconscious``), or None."""
+    for sl in _effective_conditions(combatant, rules):
+        mods = _get_condition_ir(sl, rules).get("modifiers") or {}
+        if bool(mods.get(flag)):
+            return strip_prefix(sl)
+    return None
+
+
 def _auto_fail_saves(combatant: dict[str, Any], rules: RulesStore) -> set[str]:
     out: set[str] = set()
     for sl in _effective_conditions(combatant, rules):
@@ -2436,10 +2445,12 @@ def _resolve_single_weapon_attack(
             hit = total_to_hit >= target_ac
 
     # Paralyzed / Unconscious auto-crit within 5ft.
-    if hit and not crit and dist <= 5 and _has_modifier_flag(target, "auto_crit_within_5ft", rules):
+    # CoS 5483: the event names why (the HUD showed "Critical Hit" on an 11 with no reason)
+    auto = _modifier_flag_source(target, "auto_crit_within_5ft", rules) if hit and not crit and dist <= 5 else None
+    if auto:
         crit = True
 
-    cover_fields: dict[str, Any] = {}
+    cover_fields: dict[str, Any] = {"crit_reason": "auto_crit_within_5ft", "crit_condition": auto} if auto else {}
     if cover_bonus > 0 and cover_kind:
         cover_fields["cover"] = cover_kind
         cover_fields["cover_ac_bonus"] = cover_bonus
@@ -3067,10 +3078,12 @@ def _resolve_monster_action(
             target_ac = shielded_ac
             hit = total_to_hit >= target_ac
 
-    if hit and not crit and dist <= 5 and _has_modifier_flag(target, "auto_crit_within_5ft", rules):
+    # CoS 5483: the event names why (the HUD showed "Critical Hit" on an 11 with no reason)
+    auto = _modifier_flag_source(target, "auto_crit_within_5ft", rules) if hit and not crit and dist <= 5 else None
+    if auto:
         crit = True
 
-    cover_fields: dict[str, Any] = {}
+    cover_fields: dict[str, Any] = {"crit_reason": "auto_crit_within_5ft", "crit_condition": auto} if auto else {}
     if cover_bonus > 0 and cover_kind:
         cover_fields["cover"] = cover_kind
         cover_fields["cover_ac_bonus"] = cover_bonus
@@ -5242,10 +5255,12 @@ def step(
                         t_ac = shielded_ac
                         hit = total_to_hit >= t_ac
 
-                if hit and not crit and dist <= 5 and _has_modifier_flag(t, "auto_crit_within_5ft", rules):
+                # CoS 5483: the event names why (the HUD showed "Critical Hit" on an 11 with no reason)
+                auto = _modifier_flag_source(t, "auto_crit_within_5ft", rules) if hit and not crit and dist <= 5 else None
+                if auto:
                     crit = True
 
-                cover_fields: dict[str, Any] = {}
+                cover_fields: dict[str, Any] = {"crit_reason": "auto_crit_within_5ft", "crit_condition": auto} if auto else {}
                 if cover_bonus > 0 and cover_kind:
                     cover_fields["cover"] = cover_kind
                     cover_fields["cover_ac_bonus"] = cover_bonus

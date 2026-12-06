@@ -35,8 +35,11 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures" / "tie_115_fireball_vs_li
 # win, and the same on every Python version. Re-pinned for route-aware movement: moves now route around hostile
 # squares and Opportunity Attacks follow the route, which changes this fight's moves. Still an enemy win, and the
 # same with 3.11 summation. Re-pinned for species traits (CoS 5272): Lyra (elf) now carries
-# species_traits ["fey-ancestry"]; no roll or move changed (no Charmed save in this fight).
-PINNED_DIGEST = "4da6de6705a68b6f9b3f5b2e3580c228a418c799864b0c6c736e614408244d03"
+# species_traits ["fey-ancestry"]; no roll or move changed (no Charmed save in this fight). Re-pinned for the
+# auto-crit reason (CoS 5483): the fight's two auto-crits (ghoul-4 on a Paralyzed Dorian, mummy-1 on an Unconscious
+# Aldric) now carry crit_reason/crit_condition; with those two fields removed the digest is the previous pin
+# 4da6de67..., so no roll, move or outcome changed.
+PINNED_DIGEST = "e4f4b0248429a9dda91d54766a66f98cd9a5dd52a379babbfab55af22a23960f"
 
 
 def _py311_sum(iterable, start=0):
