@@ -352,8 +352,8 @@ class Gateway:
                 handle, start_tokens=0, token_ttl_days=1)
 
         tester_id = tester(d.tester_handle)
-        # opendm CoS 6172 (B1): the paid lane's sessions are charged to their own tester, whose spend
-        # counts toward caps.paid_global_day_usd and never the demo's global_day_usd.
+        # opendm CoS 6172/6179 (B1): the paid lane's sessions are charged to their own tester, which no
+        # day cap refuses (per_run_usd still binds) and whose spend never counts toward the demo's.
         paid_id = tester(d.paid_tester_handle)
         self.broker.paid_testers = {paid_id}
         save_dir = Path(d.save_dir)

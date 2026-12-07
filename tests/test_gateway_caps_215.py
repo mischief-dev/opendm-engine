@@ -13,19 +13,17 @@ from tests.test_gateway import GatewayCase, make_config
 
 class TestCapValues(unittest.TestCase):
     def test_defaults(self) -> None:
-        self.assertEqual(dataclasses.astuple(Caps())[:3], (1.0, 2.0, 25.0))
-        # opendm CoS 6172/6175: the paid lane's own day cap, no more than $10 until Patrick names it
-        self.assertLessEqual(Caps().paid_global_day_usd, 10.0)
+        self.assertEqual(dataclasses.astuple(Caps()), (1.0, 2.0, 25.0))
 
     def test_omitted_caps_take_the_defaults(self) -> None:
         cfg = make_config(Path("/tmp/caps215"), caps=None)  # no "caps" in the raw config
-        self.assertEqual(dataclasses.astuple(cfg.caps)[:3], (1.0, 2.0, 25.0))
+        self.assertEqual(dataclasses.astuple(cfg.caps), (1.0, 2.0, 25.0))
 
     def test_example_configs_raise_only_the_per_run_cap(self) -> None:
         main = load_config(REPO_ROOT / "docs" / "gateway.example.json").caps
         sprite = load_config(REPO_ROOT / "docs" / "gateway.sprite.example.json").caps
-        self.assertEqual(dataclasses.astuple(main)[:3], (1.0, 2.0, 25.0))
-        self.assertEqual(dataclasses.astuple(sprite)[:3], (1.0, 2.0, 2.0), "calibration starts the day cap at $2")
+        self.assertEqual(dataclasses.astuple(main), (1.0, 2.0, 25.0))
+        self.assertEqual(dataclasses.astuple(sprite), (1.0, 2.0, 2.0), "calibration starts the day cap at $2")
 
     def test_docs_no_longer_quote_the_old_cap(self) -> None:
         for rel in ("docs/hosting.md", "docs/adr/0003-playtest-gateway-threat-model.md", "skills/srd-2024/SKILL.md"):

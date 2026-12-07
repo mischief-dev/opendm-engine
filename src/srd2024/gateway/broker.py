@@ -226,24 +226,25 @@ class Broker:
             total += usd
         return total
 
-    def _global_left(self, tester_id: str) -> float:
-        """The day cap left for this tester's lane (opendm CoS 6172, B1). A paid-lane tester spends
-        from caps.paid_global_day_usd, counting only the paid lane's spend; everyone else from
-        caps.global_day_usd, counting everyone else's. With no paid testers, global_day_usd and all
-        spend, as before."""
+    def _day_left(self, tester_id: str) -> tuple[float, float]:
+        """(tester day left, global day left). opendm CoS 6172/6179 (B1, Patrick, Dec 6): a paid-lane
+        tester has no day cap, neither caps.per_tester_day_usd nor caps.global_day_usd (inf, inf):
+        a paying customer's spend is bounded by their runs a month, their turns and caps.per_run_usd,
+        and no server-wide day cap may refuse them. Everyone else: per_tester_day_usd, and
+        global_day_usd over everyone else's spend (the paid lane's never uses up the demo's). With no
+        paid testers, global_day_usd over all spend, as before."""
+        if str(tester_id) in self.paid_testers:
+            return math.inf, math.inf
         caps = self.config.caps
+        tester_left = caps.per_tester_day_usd - self.store.spent_today(tester_id) - self._reserved(tester_id=tester_id)
         if not self.paid_testers:
-            return caps.global_day_usd - self.store.spent_today() - self._reserved()
-        paid = str(tester_id) in self.paid_testers
-        cap = caps.paid_global_day_usd if paid else caps.global_day_usd
-        return cap - self.store.spent_today(lane=self.paid_testers, paid=paid) - self._reserved(paid=paid)
+            return tester_left, caps.global_day_usd - self.store.spent_today() - self._reserved()
+        return tester_left, (caps.global_day_usd - self.store.spent_today(lane=self.paid_testers, paid=False)
+                             - self._reserved(paid=False))
 
     def daily_headroom(self, tester_id: str) -> float:
-        caps = self.config.caps
         with self._lock:
-            tester_left = caps.per_tester_day_usd - self.store.spent_today(tester_id) - self._reserved(tester_id=tester_id)
-            global_left = self._global_left(tester_id)
-        return min(tester_left, global_left)
+            return min(self._day_left(tester_id))
 
     def min_call_cost(self) -> float:
         """The reservation for the smallest possible call; a run can't start unless one call fits."""
@@ -648,8 +649,7 @@ class Broker:
                                      + THINKING_RESERVE_TOKENS[req.get("reasoning_effort") or "none"])
         with self._lock:
             run_left = caps.per_run_usd - float(self.store.run(run_id)["cost_usd"]) - self._reserved(run_id=run_id)
-            tester_left = caps.per_tester_day_usd - self.store.spent_today(tester_id) - self._reserved(tester_id=tester_id)
-            global_left = self._global_left(tester_id)
+            tester_left, global_left = self._day_left(tester_id)
             which = ("run" if reserve > run_left else "tester_day" if reserve > tester_left
                      else "global_day" if reserve > global_left else None)
             if which is not None:
