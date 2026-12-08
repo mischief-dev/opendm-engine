@@ -261,6 +261,9 @@ class TestProxyAndIsolation(GatewayCase):
                                                                          "tester_burst": 1000, "tester_rps": 1000})
         self.gw = Gateway(self.config, transport=self.provider, api_key=API_KEY, clock=self.clock)
         self.gw.start()
+        # opendm CoS 6390: setUp's cleanup is the first gateway's bound shutdown; this one needs its
+        # own, or its child outlives the test (183 orphaned fake children on the CI runners)
+        self.addCleanup(self.gw.shutdown)
         self.port = self.gw.public_server.server_address[1]
         a, b = self.join("alice"), self.join("bob")
         self.assertEqual(self.req("GET", "/echo", cookie=a)[0], 200)
@@ -276,6 +279,39 @@ class TestProxyAndIsolation(GatewayCase):
         self.assertEqual(json.loads(save.read_text()), {"saved": True})
         info = json.loads(self.req("GET", "/echo", cookie=cookie)[2])
         self.assertEqual(info["resume"], str(save), "the respawned child resumes the auto-save")
+
+
+class TestNoChildOutlivesACase(unittest.TestCase):
+    """opendm CoS 6390: a case that replaces its gateway still stops every child it started."""
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
+    def test_max_children_leaves_no_child_running(self) -> None:
+        case = TestProxyAndIsolation("test_max_children")
+        result = unittest.TestResult()
+        case.run(result)
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+
+        def survivors() -> list[int]:
+            out = []
+            for pid in os.listdir("/proc"):
+                if not pid.isdigit():
+                    continue
+                try:
+                    with open(f"/proc/{pid}/cmdline", "rb") as f:
+                        cmd = f.read().decode(errors="replace")
+                except OSError:
+                    continue
+                if "gateway_fake_child" in cmd and case.tmp.name in cmd:
+                    out.append(int(pid))
+            return out
+
+        deadline = time.monotonic() + 10
+        while survivors() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        left = survivors()
+        for pid in left:
+            os.kill(pid, 9)
+        self.assertEqual(left, [], "a child outlived its test case")
 
 
 class TestBrokerSpendAndFeedback(GatewayCase):
