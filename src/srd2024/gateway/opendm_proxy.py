@@ -250,6 +250,17 @@ def _strip_gateway_session_cookie(cookie_header: str) -> str | None:
     return "; ".join(kept) if kept else None
 
 
+def _has_upstream_credential(incoming_headers: Any) -> bool:
+    """Return True when the request carries a forwarded credential header for OpenDM."""
+    auth = _get_header_ci(incoming_headers, "Authorization")
+    if auth and auth.strip():
+        return True
+    cookie = _get_header_ci(incoming_headers, "Cookie")
+    if cookie and _strip_gateway_session_cookie(cookie) is not None:
+        return True
+    return False
+
+
 def _is_event_stream_content_type(ctype: str) -> bool:
     """Return True when a Content-Type header's media type is text/event-stream."""
     return ctype.split(";", 1)[0].strip().lower() == "text/event-stream"
@@ -310,8 +321,10 @@ class OpenDMProxy:
         method: str,
         path: str,
         client_ip: str,
-        principal_key: str,
+        principal_key: str | None,
         accept: str = "",
+        defer_principal_charge: bool = False,
+        peek_principal: bool = True,
     ) -> tuple[int, dict[str, Any], dict[str, str]] | None:
         """Apply §9 per-IP, per-seat, and per-route token-bucket limits."""
         route = classify_opendm_route(method, path, accept)
@@ -319,6 +332,39 @@ class OpenDMProxy:
             return _rate_limited_reply(5)
         if route == "join" and not self.join_ip_rate.allow(client_ip):
             return _rate_limited_reply(60)
+        if not principal_key or principal_key == "platform":
+            return None
+        if defer_principal_charge:
+            if not peek_principal:
+                return None
+            if not self.seat_rate.peek(principal_key):
+                return _rate_limited_reply(5)
+            if route == "say" and not self.say_rate.peek(principal_key):
+                return _rate_limited_reply(10)
+            if route == "chat" and not self.chat_rate.peek(principal_key):
+                return _rate_limited_reply(5)
+            if route == "action" and not self.action_rate.peek(principal_key):
+                return _rate_limited_reply(2)
+            return None
+        if not self.seat_rate.allow(principal_key):
+            return _rate_limited_reply(5)
+        if route == "say" and not self.say_rate.allow(principal_key):
+            return _rate_limited_reply(10)
+        if route == "chat" and not self.chat_rate.allow(principal_key):
+            return _rate_limited_reply(5)
+        if route == "action" and not self.action_rate.allow(principal_key):
+            return _rate_limited_reply(2)
+        return None
+
+    def charge_principal_limits(
+        self,
+        *,
+        route: str,
+        principal_key: str,
+    ) -> tuple[int, dict[str, Any], dict[str, str]] | None:
+        """Debit per-seat and per-route token buckets after upstream confirms authentication."""
+        if not principal_key or principal_key == "platform":
+            return None
         if not self.seat_rate.allow(principal_key):
             return _rate_limited_reply(5)
         if route == "say" and not self.say_rate.allow(principal_key):
@@ -423,13 +469,24 @@ class OpenDMProxy:
             self.audit.write("opendm_request", route=route, method=method_u, status=status)
             return status
 
-        seat_key = extract_seat_key(path) or principal
+        path_seat_key = extract_seat_key(path)
+        limit_principal_key = path_seat_key or (None if principal == "platform" else principal)
+        defer_principal_charge = path_seat_key is not None
+        peek_principal = (
+            principal != "platform" or _has_upstream_credential(incoming_headers)
+            if defer_principal_charge
+            else False
+        )
+        # Keep non-seat unauthenticated SSE streams isolated per IP instead of a global "platform" key.
+        seat_key = path_seat_key or (f"ip:{client_ip}" if principal == "platform" else principal)
         limited = self.check_limits(
             method=method_u,
             path=path,
             client_ip=client_ip,
-            principal_key=seat_key,
+            principal_key=limit_principal_key,
             accept=accept,
+            defer_principal_charge=defer_principal_charge,
+            peek_principal=peek_principal,
         )
         if limited is not None:
             status, payload, extra = limited
@@ -461,6 +518,24 @@ class OpenDMProxy:
 
             resp_status = int(resp.status)
             resp_headers = list(resp.getheaders())
+            if (
+                defer_principal_charge
+                and limit_principal_key is not None
+                and resp_status not in (401, 403, 404)
+            ):
+                post_limited = self.charge_principal_limits(
+                    route=route,
+                    principal_key=limit_principal_key,
+                )
+                if post_limited is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                    conn = None
+                    l_status, l_payload, l_extra = post_limited
+                    status = _write_json(l_status, l_payload, l_extra)
+                    return status
             is_event_stream = any(
                 _is_event_stream_content_type(v)
                 for k, v in resp_headers

@@ -180,6 +180,17 @@ class RateLimiter:
         self._b: dict[str, tuple[float, float]] = {}
         self._lock = threading.Lock()
 
+    def peek(self, key: str, cost: float = 1.0) -> bool:
+        """Return whether `key` currently has at least `cost` tokens without mutating state."""
+        now = self.clock()
+        with self._lock:
+            entry = self._b.get(key)
+            if entry is None:
+                return self.burst >= cost
+            tokens, last = entry
+            tokens = min(self.burst, tokens + (now - last) * self.rate)
+            return tokens >= cost
+
     def allow(self, key: str, cost: float = 1.0) -> bool:
         now = self.clock()
         with self._lock:
