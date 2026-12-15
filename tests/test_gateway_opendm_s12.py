@@ -397,20 +397,33 @@ class TestOpenDMProxyS12(unittest.TestCase):
 
     def test_path_and_route_classification(self) -> None:
         self.assertTrue(is_opendm_path("/v1/join"))
+        self.assertTrue(is_opendm_path("/v1/join/"))
+        self.assertTrue(is_opendm_path("/v1/join%2F"))
+        self.assertTrue(is_opendm_path("//v1/join"))
+        self.assertTrue(is_opendm_path("/v1/games/g1/../../v1/join"))
         self.assertTrue(is_opendm_path("/play/g1"))
         self.assertTrue(is_opendm_path("/j/inv1"))
         self.assertTrue(is_opendm_path("/v/v1"))
+        self.assertFalse(is_opendm_path("/v1/games/g1/../../../../healthz"))
         self.assertFalse(is_opendm_path("/gw/feedback"))
         self.assertFalse(is_opendm_path("/healthz"))
         self.assertFalse(is_opendm_path("/"))
 
         self.assertEqual(extract_seat_key("/v1/games/g1/seats/s1/say"), "seat:g1:s1")
+        self.assertEqual(extract_seat_key("/v1/games/g1/seats/s%31/say"), "seat:g1:s1")
+        self.assertEqual(extract_seat_key("/v1/games/g1/seats/s1//say"), "seat:g1:s1")
+        self.assertEqual(extract_seat_key("/v1/games/g1/seats/s1/./say"), "seat:g1:s1")
+        self.assertEqual(extract_seat_key("/v1/games/g1/seats/s1/chat/"), "seat:g1:s1")
+        self.assertEqual(extract_seat_key("/v1/games/g1/seats/s1/actions/"), "seat:g1:s1")
         self.assertEqual(extract_seat_key("/v1/games/g_1-a/seats/s_2-b"), "seat:g_1-a:s_2-b")
         self.assertIsNone(extract_seat_key("/v1/join"))
         self.assertIsNone(extract_seat_key("/v1/games/g1/seats/bad!id/say"))
+        self.assertIsNone(extract_seat_key("/v1/games/g1/seats/%ZZ/say"))
 
         self.assertEqual(classify_opendm_route("GET", "/j/inv1"), "join")
         self.assertEqual(classify_opendm_route("POST", "/v1/join"), "join")
+        self.assertEqual(classify_opendm_route("POST", "/v1/join/"), "join")
+        self.assertEqual(classify_opendm_route("POST", "/v1/join%2F"), "join")
         self.assertEqual(classify_opendm_route("GET", "/v/token123"), "view")
         self.assertEqual(classify_opendm_route("GET", "/play/g1"), "board")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/say"), "say")
@@ -419,14 +432,20 @@ class TestOpenDMProxyS12(unittest.TestCase):
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/say/"), "say")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/SAY/"), "say")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/say//"), "say")
+        self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1//say"), "say")
+        self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/./say"), "say")
+        self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s%31/say"), "say")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/say%2F"), "say")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/say%2f"), "say")
         self.assertEqual(classify_opendm_route("GET", "/v1/games/g1/seats/s1/SAY"), "api")
         self.assertEqual(classify_opendm_route("GET", "/v1/games/g1/seats/s1/say/"), "api")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/Chat"), "api")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/chat"), "chat")
+        self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/chat/"), "chat")
         self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/actions"), "action")
+        self.assertEqual(classify_opendm_route("POST", "/v1/games/g1/seats/s1/actions/"), "action")
         self.assertEqual(classify_opendm_route("GET", "/v1/games/g1/seats/s1/events"), "sse")
+        self.assertEqual(classify_opendm_route("GET", "/v1/games/g1/seats/s1/events/"), "sse")
         self.assertEqual(classify_opendm_route("GET", "/v1/games/g1/state", "text/event-stream"), "sse")
         self.assertEqual(classify_opendm_route("GET", "/v1/games/g1/state"), "api")
 
@@ -880,6 +899,128 @@ class TestOpenDMProxyS12(unittest.TestCase):
             t.join(timeout=5.0)
             self.assertFalse(t.is_alive())
         self.assertEqual(self.proxy._sse_active, {})
+
+    def test_non_canonical_paths_cannot_bypass_rate_limits_or_seat_key(self) -> None:
+        # Join variants share the join IP limiter (10 RPM)
+        for i in range(OPENDM_JOIN_IP_RPM):
+            variant = "/v1/join" if i % 2 == 0 else "/v1/join/"
+            status, _, _ = _capture_call(
+                self.proxy,
+                method="POST",
+                path=variant,
+                client_ip="203.0.113.30",
+                principal="platform",
+                body=b"{}",
+            )
+            self.assertEqual(status, 200)
+        for variant in ("/v1/join", "/v1/join/", "/v1/join%2F"):
+            with self.subTest(join_variant=variant):
+                status, _, body = _capture_call(
+                    self.proxy,
+                    method="POST",
+                    path=variant,
+                    client_ip="203.0.113.30",
+                    principal="platform",
+                    body=b"{}",
+                )
+                self.assertEqual(status, 429)
+                self.assertEqual(body["error"]["code"], "rate_limited")
+
+        # Say variants share the seat:g1:s1 say limiter (6 RPM), including percent-encoded seat ID
+        for _ in range(OPENDM_SAY_RPM):
+            status, _, _ = _capture_call(
+                self.proxy,
+                method="POST",
+                path="/v1/games/g1/seats/s1/say",
+                client_ip="203.0.113.31",
+                principal="platform",
+                body=b'{"text":"hi"}',
+            )
+            self.assertEqual(status, 200)
+        for variant in (
+            "/v1/games/g1/seats/s1/say",
+            "/v1/games/g1/seats/s1//say",
+            "/v1/games/g1/seats/s1/./say",
+            "/v1/games/g1/seats/s%31/say",
+        ):
+            with self.subTest(say_variant=variant):
+                status, _, body = _capture_call(
+                    self.proxy,
+                    method="POST",
+                    path=variant,
+                    client_ip="203.0.113.31",
+                    principal="platform",
+                    body=b'{"text":"hi"}',
+                )
+                self.assertEqual(status, 429)
+                self.assertEqual(body["error"]["code"], "rate_limited")
+
+        # Chat trailing slash shares the chat limiter (20 RPM)
+        for _ in range(OPENDM_CHAT_RPM):
+            status, _, _ = _capture_call(
+                self.proxy,
+                method="POST",
+                path="/v1/games/g1/seats/s_c1/chat",
+                client_ip="203.0.113.32",
+                principal="platform",
+                body=b"{}",
+            )
+            self.assertEqual(status, 200)
+        status, _, _ = _capture_call(
+            self.proxy,
+            method="POST",
+            path="/v1/games/g1/seats/s_c1/chat/",
+            client_ip="203.0.113.32",
+            principal="platform",
+            body=b"{}",
+        )
+        self.assertEqual(status, 429)
+
+        # Actions trailing slash shares the action limiter (60 RPM)
+        for _ in range(OPENDM_ACTION_RPM):
+            status, _, _ = _capture_call(
+                self.proxy,
+                method="POST",
+                path="/v1/games/g1/seats/s_a1/actions",
+                client_ip="203.0.113.33",
+                principal="platform",
+                body=b"{}",
+            )
+            self.assertEqual(status, 200)
+        status, _, _ = _capture_call(
+            self.proxy,
+            method="POST",
+            path="/v1/games/g1/seats/s_a1/actions/",
+            client_ip="203.0.113.33",
+            principal="platform",
+            body=b"{}",
+        )
+        self.assertEqual(status, 429)
+
+    def test_ambiguous_paths_rejected_with_400_before_upstream(self) -> None:
+        before_count = self.upstream.request_count
+        bad_paths = [
+            "/v1/games/g1/../../v1/join",
+            "/v1/games/g1/seats/%2e%2e/s1/say",
+            "/v1/games/g1/seats/s1/..%2fs1/say",
+            "/v1/join%252f",
+            "/v1/games/g1/seats/s1/say%252F",
+            "/v1/games/g1/seats/%ZZ/say",
+            "/v1/join%00",
+        ]
+        for bad_path in bad_paths:
+            with self.subTest(bad_path=bad_path):
+                status, _, body = _capture_call(
+                    self.proxy,
+                    method="POST",
+                    path=bad_path,
+                    client_ip="203.0.113.34",
+                    principal="platform",
+                    body=b"{}",
+                )
+                self.assertEqual(status, 400)
+                self.assertEqual(body["error"]["code"], "bad_request")
+        self.assertEqual(self.upstream.request_count, before_count)
 
     # ---- 5. 64 KB body cap ----
 
@@ -1909,6 +2050,96 @@ class TestGatewayOpenDMIntegrationS12(unittest.TestCase):
         )
         self.assertEqual(victim_view_status, 200)
         self.assertEqual(victim_join_status, 200)
+
+    def test_gateway_e2e_non_canonical_paths_hit_rate_limits(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tmp_path = Path(tmp.name)
+        data_dir = tmp_path / "data"
+        secret_file = tmp_path / "platform.secret"
+        platform_secret = b"FAKE_GATEWAY_E2E_CANON_SECRET_123456"
+        secret_file.write_bytes(platform_secret)
+        os.chmod(secret_file, 0o600)
+
+        wall_clock = _FakeClock(1_700_000_000.0)
+        mono_clock = _FakeClock(5000.0)
+        upstream = _FakeOpenDMServer(secret=platform_secret, clock=wall_clock)
+        upstream_thread = threading.Thread(
+            target=upstream.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            daemon=True,
+        )
+        upstream_thread.start()
+        self.addCleanup(upstream_thread.join, 5.0)
+        self.addCleanup(upstream.server_close)
+        self.addCleanup(upstream.shutdown)
+
+        cfg = GatewayConfig(
+            public_origin="https://opendm-canon.example",
+            data_dir=data_dir,
+            provider=ProviderConfig(
+                base_url="https://api.example/v1",
+                model="test-model",
+                pricing=Pricing(input_per_mtok=1.0, output_per_mtok=2.0),
+                auth="none",
+            ),
+            srd_web_cmd=("python3", "-m", "srd2024.web"),
+            opendm=OpenDMConfig(
+                upstream_url=upstream.url,
+                platform_secret_file=secret_file,
+            ),
+        )
+        gw = Gateway(cfg, clock=wall_clock, monotonic=mono_clock)
+        gw.access_log = lambda line: None
+        gw.start()
+        self.addCleanup(gw.shutdown)
+
+        pub_host, pub_port = gw.public_server.server_address[:2]
+
+        def pub_post(target: str) -> int:
+            conn = http.client.HTTPConnection(pub_host, pub_port, timeout=10)
+            try:
+                raw = b"{}"
+                conn.request(
+                    "POST",
+                    target,
+                    body=raw,
+                    headers={"Content-Type": "application/json", "Content-Length": str(len(raw))},
+                )
+                resp = conn.getresponse()
+                resp.read()
+                return resp.status
+            finally:
+                conn.close()
+
+        # Exhaust each route on its canonical path and confirm non-canonical variants return 429.
+        # Advance monotonic clock by 120s between independent cases to refill the shared 120 RPM IP limiter.
+        cases = [
+            ("/v1/join", ["/v1/join/", "/v1/join%2F"], OPENDM_JOIN_IP_RPM),
+            (
+                "/v1/games/g1/seats/s1/say",
+                [
+                    "/v1/games/g1/seats/s1//say",
+                    "/v1/games/g1/seats/s1/./say",
+                    "/v1/games/g1/seats/s%31/say",
+                ],
+                OPENDM_SAY_RPM,
+            ),
+            ("/v1/games/g1/seats/s2/chat", ["/v1/games/g1/seats/s2/chat/"], OPENDM_CHAT_RPM),
+            ("/v1/games/g1/seats/s3/actions", ["/v1/games/g1/seats/s3/actions/"], OPENDM_ACTION_RPM),
+        ]
+        for canonical, variants, cap in cases:
+            mono_clock.advance(120.0)
+            for i in range(cap):
+                self.assertEqual(pub_post(canonical), 200, f"{canonical} request {i + 1}")
+            for variant in variants:
+                with self.subTest(canonical=canonical, variant=variant):
+                    self.assertEqual(pub_post(variant), 429)
+
+        # Ambiguous traversal / double-encoded slash paths return 400 at the proxy.
+        mono_clock.advance(120.0)
+        self.assertEqual(pub_post("/v1/games/g1/../../v1/join"), 400)
+        self.assertEqual(pub_post("/v1/join%252f"), 400)
 
 
 if __name__ == "__main__":
