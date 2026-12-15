@@ -83,6 +83,9 @@ class _FakeOpenDMServer(ThreadingHTTPServer):
         # "default" | "idle_then_extra" | "split_line" | "two_chunks_one_write" — see _handle_sse.
         self.sse_mode = "default"
         self.sse_idle_s = 0.35
+        self.require_seat_cookie: str | None = None
+        self.not_found_paths: set[str] = set()
+        self.extra_sse_paths: set[str] = set()
         super().__init__(("127.0.0.1", 0), _FakeOpenDMHandler)
 
     @property
@@ -134,12 +137,21 @@ class _FakeOpenDMHandler(BaseHTTPRequestHandler):
             return
 
         path_only = urlsplit(self.path).path
-        if self.command == "GET" and path_only.endswith("/events"):
+        if self.command == "GET" and (path_only.endswith("/events") or path_only in self.server.extra_sse_paths):
             self._handle_sse(verified.principal, sorted(verified.kill_flags))
             return
 
         length = int(self.headers.get("Content-Length") or "0")
         body = self.rfile.read(length) if length > 0 else b""
+        if path_only in self.server.not_found_paths:
+            self._send_json(404, {"ok": False, "error": "not_found"})
+            return
+        if self.server.require_seat_cookie is not None and extract_seat_key(path_only) is not None:
+            cookie_hdr = self.headers.get("Cookie") or ""
+            cookie_parts = [p.strip() for p in cookie_hdr.split(";") if p.strip()]
+            if self.server.require_seat_cookie not in cookie_parts:
+                self._send_json(401, {"ok": False, "error": "unauthorized"})
+                return
         received_headers = {k.lower(): v for k, v in self.headers.items()}
         extra_headers: list[tuple[str, str]] = []
         if path_only == "/v1/join":
@@ -734,6 +746,140 @@ class TestOpenDMProxyS12(unittest.TestCase):
         self.assertEqual(status, 429)
         self.assertEqual(hdrs.get("retry-after"), "2")
         self.assertEqual(body["error"]["retry_after_s"], 2)
+
+    def test_verified_host_principal_enforces_seat_rate_on_non_seat_routes(self) -> None:
+        # Rotate across 3 IPs (80 each < 120 IP cap) so host principal's 240 RPM triggers cleanly
+        for i in range(OPENDM_SEAT_RPM):
+            ip = f"203.0.113.{30 + (i // 80)}"
+            status, _, _ = _capture_call(
+                self.proxy,
+                method="GET",
+                path="/v1/games",
+                client_ip=ip,
+                principal="host:tester-1",
+            )
+            self.assertEqual(status, 200, f"host request {i + 1} should succeed")
+
+        status, hdrs, body = _capture_call(
+            self.proxy,
+            method="GET",
+            path="/v1/games",
+            client_ip="203.0.113.98",
+            principal="host:tester-1",
+        )
+        self.assertEqual(status, 429)
+        self.assertEqual(hdrs.get("retry-after"), "5")
+        self.assertEqual(body["error"]["code"], "rate_limited")
+
+    def test_unauthenticated_seat_401_probes_do_not_consume_seat_buckets(self) -> None:
+        self.upstream.require_seat_cookie = "__Host-opendm=valid-seat-token"
+        seat_path = "/v1/games/g1/seats/s_victim/say"
+
+        # 6 unauthenticated probes without a cookie + 6 with a bogus cookie from IP A -> all 401
+        for hdrs in ({}, {"Cookie": "__Host-opendm=bogus-token"}):
+            for _ in range(OPENDM_SAY_RPM):
+                st, _, _ = _capture_call(
+                    self.proxy,
+                    method="POST",
+                    path=seat_path,
+                    incoming_headers=hdrs,
+                    client_ip="198.51.100.1",
+                    principal="platform",
+                    body=b'{"text":"probe"}',
+                )
+                self.assertEqual(st, 401)
+
+        # Authenticated seat on IP B still gets its full 6 RPM budget
+        authed_hdrs = {"Cookie": "__Host-opendm=valid-seat-token"}
+        for i in range(OPENDM_SAY_RPM):
+            st, _, _ = _capture_call(
+                self.proxy,
+                method="POST",
+                path=seat_path,
+                incoming_headers=authed_hdrs,
+                client_ip="198.51.100.2",
+                principal="platform",
+                body=b'{"text":"legitimate"}',
+            )
+            self.assertEqual(st, 200, f"authenticated say {i + 1} should succeed")
+
+        # 7th authenticated request is blocked locally with 429 (no extra burst past 6 RPM)
+        before_upstream = self.upstream.request_count
+        st_7, resp_hdrs, resp_body = _capture_call(
+            self.proxy,
+            method="POST",
+            path=seat_path,
+            incoming_headers=authed_hdrs,
+            client_ip="198.51.100.2",
+            principal="platform",
+            body=b'{"text":"too fast"}',
+        )
+        self.assertEqual(st_7, 429)
+        self.assertEqual(resp_hdrs.get("retry-after"), "10")
+        self.assertEqual(resp_body["error"]["code"], "rate_limited")
+        self.assertEqual(self.upstream.request_count, before_upstream)
+
+    def test_non_seat_unauthenticated_sse_streams_isolated_by_ip(self) -> None:
+        view_path = "/v/live-view"
+        self.upstream.extra_sse_paths.add(view_path)
+
+        def _open_view_sse(client_ip: str) -> tuple[threading.Thread, threading.Event, dict[str, Any]]:
+            ready = threading.Event()
+            out: dict[str, Any] = {}
+
+            def _stream_sse(status: int, headers: list[tuple[str, str]], resp: Any) -> None:
+                out["sse_status"] = status
+                while True:
+                    line = resp.readline()
+                    if not line:
+                        break
+                    if line.startswith(b"data:") and not ready.is_set():
+                        ready.set()
+
+            def _write(status: int, headers: list[tuple[str, str]], data: bytes) -> None:
+                out["write_status"] = status
+                ready.set()
+
+            def _run() -> None:
+                out["return_status"] = self.proxy.forward_request(
+                    method="GET",
+                    path=view_path,
+                    target=view_path,
+                    incoming_headers={"Accept": "text/event-stream"},
+                    body=b"",
+                    client_ip=client_ip,
+                    principal="platform",
+                    write_response=_write,
+                    stream_sse=_stream_sse,
+                )
+
+            t = threading.Thread(target=_run, daemon=True)
+            t.start()
+            return t, ready, out
+
+        threads: list[threading.Thread] = []
+        for i in range(OPENDM_MAX_SSE_PER_SEAT):
+            t, ready, out = _open_view_sse("198.51.100.40")
+            self.assertTrue(ready.wait(timeout=5.0), f"IP A SSE {i + 1} did not become ready")
+            self.assertEqual(out.get("sse_status"), 200)
+            threads.append(t)
+
+        # 6th concurrent stream from IP A is rejected with 429
+        t_over, ready_over, out_over = _open_view_sse("198.51.100.40")
+        self.assertTrue(ready_over.wait(timeout=5.0))
+        t_over.join(timeout=5.0)
+        self.assertEqual(out_over["return_status"], 429)
+
+        # IP B is unaffected by IP A's non-seat SSE streams
+        t_other, ready_other, out_other = _open_view_sse("198.51.100.41")
+        self.assertTrue(ready_other.wait(timeout=5.0), "IP B non-seat SSE should succeed")
+        self.assertEqual(out_other.get("sse_status"), 200)
+
+        self.upstream.release_all_sse()
+        for t in [*threads, t_other]:
+            t.join(timeout=5.0)
+            self.assertFalse(t.is_alive())
+        self.assertEqual(self.proxy._sse_active, {})
 
     # ---- 5. 64 KB body cap ----
 
@@ -1642,6 +1788,127 @@ class TestGatewayOpenDMIntegrationS12(unittest.TestCase):
                 self.assertEqual(resp.status, 401)
             finally:
                 conn.close()
+
+    def test_gateway_e2e_unauthenticated_rate_limit_isolation(self) -> None:
+        """Regression: unauthenticated seat probes and multi-IP non-seat probes cannot starve other callers."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tmp_path = Path(tmp.name)
+        data_dir = tmp_path / "gw"
+        wall_clock = _FakeClock(1_750_000_000.0)
+        mono_clock = _FakeClock(500.0)
+        platform_secret = ("fake_plat_" + secrets.token_urlsafe(24)).encode("utf-8")
+
+        secret_file = tmp_path / "platform.key"
+        secret_file.write_bytes(platform_secret + b"\n")
+        os.chmod(secret_file, 0o600)
+
+        upstream = _FakeOpenDMServer(secret=platform_secret, clock=wall_clock)
+        upstream.require_seat_cookie = "__Host-opendm=valid-seat-token"
+        upstream.not_found_paths.add("/play/probe")
+        upstream_thread = threading.Thread(
+            target=upstream.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True,
+        )
+        upstream_thread.start()
+        self.addCleanup(upstream_thread.join, 5.0)
+        self.addCleanup(upstream.server_close)
+        self.addCleanup(upstream.shutdown)
+
+        cfg = config_from_dict(
+            {
+                "public_origin": "https://opendm-test.example",
+                "data_dir": str(data_dir),
+                "client_ip_header": "X-Test-Client-IP",
+                "opendm": {
+                    "upstream_url": upstream.url,
+                    "platform_secret_file": str(secret_file),
+                },
+                "srd_web_cmd": ["python3", "-m", "srd2024.web"],
+                "provider": {
+                    "base_url": "https://api.example/v1",
+                    "model": "test-model",
+                    "pricing": {"input_per_mtok": 1.0, "output_per_mtok": 2.0},
+                    "auth": "none",
+                },
+            }
+        )
+        gw = Gateway(cfg, clock=wall_clock, monotonic=mono_clock)
+        gw.access_log = lambda line: None
+        gw.start()
+        self.addCleanup(gw.shutdown)
+
+        gw_host, gw_port = gw.public_server.server_address[:2]
+
+        def send_req(
+            method: str,
+            target: str,
+            *,
+            client_ip: str,
+            cookie: str | None = None,
+            body: bytes = b"",
+        ) -> tuple[int, bytes]:
+            conn = http.client.HTTPConnection(gw_host, gw_port, timeout=10)
+            try:
+                hdrs: dict[str, str] = {"X-Test-Client-IP": client_ip, "Connection": "close"}
+                if cookie is not None:
+                    hdrs["Cookie"] = cookie
+                if body:
+                    hdrs["Content-Type"] = "application/json"
+                    hdrs["Content-Length"] = str(len(body))
+                conn.request(method, target, body=body or None, headers=hdrs)
+                resp = conn.getresponse()
+                return resp.status, resp.read()
+            finally:
+                conn.close()
+
+        # Vector 1: 6 unauth POSTs from IP A must not cause 429 for authed IP B
+        for _ in range(OPENDM_SAY_RPM):
+            st, _ = send_req(
+                "POST",
+                "/v1/games/demo-game/seats/seat-1/say",
+                client_ip="198.51.100.1",
+                body=b'{"text":"probe"}',
+            )
+            self.assertEqual(st, 401)
+        victim_say_status, _ = send_req(
+            "POST",
+            "/v1/games/demo-game/seats/seat-1/say",
+            client_ip="198.51.100.2",
+            cookie="__Host-opendm=valid-seat-token",
+            body=b'{"text":"legitimate turn"}',
+        )
+        self.assertEqual(victim_say_status, 200)
+
+        # Authenticated seat is still blocked on its 7th say request (5 more succeed, 7th -> 429)
+        for _ in range(OPENDM_SAY_RPM - 1):
+            st, _ = send_req(
+                "POST",
+                "/v1/games/demo-game/seats/seat-1/say",
+                client_ip="198.51.100.2",
+                cookie="__Host-opendm=valid-seat-token",
+                body=b'{"text":"turn"}',
+            )
+            self.assertEqual(st, 200)
+        st_7, _ = send_req(
+            "POST",
+            "/v1/games/demo-game/seats/seat-1/say",
+            client_ip="198.51.100.2",
+            cookie="__Host-opendm=valid-seat-token",
+            body=b'{"text":"over limit"}',
+        )
+        self.assertEqual(st_7, 429)
+
+        # Vector 2: 3 IPs x 90 GET /play/probe must not exhaust a shared bucket for a 4th/5th IP
+        for ip in ("198.51.100.11", "198.51.100.12", "198.51.100.13"):
+            for _ in range(90):
+                st, _ = send_req("GET", "/play/probe", client_ip=ip)
+                self.assertEqual(st, 404)
+        victim_view_status, _ = send_req("GET", "/v/real-view", client_ip="198.51.100.20")
+        victim_join_status, _ = send_req(
+            "POST", "/v1/join", client_ip="198.51.100.21", body=b'{"code":"inert"}',
+        )
+        self.assertEqual(victim_view_status, 200)
+        self.assertEqual(victim_join_status, 200)
 
 
 if __name__ == "__main__":
