@@ -323,28 +323,15 @@ class OpenDMProxy:
         client_ip: str,
         principal_key: str | None,
         accept: str = "",
-        defer_principal_charge: bool = False,
-        peek_principal: bool = True,
     ) -> tuple[int, dict[str, Any], dict[str, str]] | None:
-        """Apply §9 per-IP, per-seat, and per-route token-bucket limits."""
+        """Apply §9 per-IP, per-seat, and per-route token-bucket limits, charging before the
+        request is forwarded. `principal_key` None (or "platform") charges the IP buckets only."""
         route = classify_opendm_route(method, path, accept)
         if not self.ip_rate.allow(client_ip):
             return _rate_limited_reply(5)
         if route == "join" and not self.join_ip_rate.allow(client_ip):
             return _rate_limited_reply(60)
         if not principal_key or principal_key == "platform":
-            return None
-        if defer_principal_charge:
-            if not peek_principal:
-                return None
-            if not self.seat_rate.peek(principal_key):
-                return _rate_limited_reply(5)
-            if route == "say" and not self.say_rate.peek(principal_key):
-                return _rate_limited_reply(10)
-            if route == "chat" and not self.chat_rate.peek(principal_key):
-                return _rate_limited_reply(5)
-            if route == "action" and not self.action_rate.peek(principal_key):
-                return _rate_limited_reply(2)
             return None
         if not self.seat_rate.allow(principal_key):
             return _rate_limited_reply(5)
@@ -356,24 +343,13 @@ class OpenDMProxy:
             return _rate_limited_reply(2)
         return None
 
-    def charge_principal_limits(
-        self,
-        *,
-        route: str,
-        principal_key: str,
-    ) -> tuple[int, dict[str, Any], dict[str, str]] | None:
-        """Debit per-seat and per-route token buckets after upstream confirms authentication."""
-        if not principal_key or principal_key == "platform":
-            return None
-        if not self.seat_rate.allow(principal_key):
-            return _rate_limited_reply(5)
-        if route == "say" and not self.say_rate.allow(principal_key):
-            return _rate_limited_reply(10)
-        if route == "chat" and not self.chat_rate.allow(principal_key):
-            return _rate_limited_reply(5)
-        if route == "action" and not self.action_rate.allow(principal_key):
-            return _rate_limited_reply(2)
-        return None
+    def refund_principal_limits(self, *, route: str, principal_key: str) -> None:
+        """Give back what `check_limits` charged `principal_key` for one forwarded request (the
+        upstream refused its credential: 401, 403 or 404), so probes can't drain a seat."""
+        self.seat_rate.refund(principal_key)
+        bucket = {"say": self.say_rate, "chat": self.chat_rate, "action": self.action_rate}.get(route)
+        if bucket is not None:
+            bucket.refund(principal_key)
 
     def acquire_sse(self, seat_key: str) -> bool:
         """Reserve one concurrent SSE stream slot for `seat_key` (max OPENDM_MAX_SSE_PER_SEAT)."""
@@ -470,13 +446,16 @@ class OpenDMProxy:
             return status
 
         path_seat_key = extract_seat_key(path)
-        limit_principal_key = path_seat_key or (None if principal == "platform" else principal)
-        defer_principal_charge = path_seat_key is not None
-        peek_principal = (
-            principal != "platform" or _has_upstream_credential(incoming_headers)
-            if defer_principal_charge
-            else False
-        )
+        # A seat route is charged to that seat only when the request carries a credential the
+        # upstream will check (or the gateway verified the principal): a credential-less probe
+        # can't drain someone else's seat. Charged before forwarding, so concurrent requests can't
+        # all pass; refunded below if the upstream refuses the credential.
+        if path_seat_key is not None:
+            credentialed = principal != "platform" or _has_upstream_credential(incoming_headers)
+            limit_principal_key = path_seat_key if credentialed else None
+        else:
+            limit_principal_key = None if principal == "platform" else principal
+        refundable = path_seat_key is not None and limit_principal_key is not None
         # Keep non-seat unauthenticated SSE streams isolated per IP instead of a global "platform" key.
         seat_key = path_seat_key or (f"ip:{client_ip}" if principal == "platform" else principal)
         limited = self.check_limits(
@@ -485,8 +464,6 @@ class OpenDMProxy:
             client_ip=client_ip,
             principal_key=limit_principal_key,
             accept=accept,
-            defer_principal_charge=defer_principal_charge,
-            peek_principal=peek_principal,
         )
         if limited is not None:
             status, payload, extra = limited
@@ -518,24 +495,8 @@ class OpenDMProxy:
 
             resp_status = int(resp.status)
             resp_headers = list(resp.getheaders())
-            if (
-                defer_principal_charge
-                and limit_principal_key is not None
-                and resp_status not in (401, 403, 404)
-            ):
-                post_limited = self.charge_principal_limits(
-                    route=route,
-                    principal_key=limit_principal_key,
-                )
-                if post_limited is not None:
-                    try:
-                        conn.close()
-                    except OSError:
-                        pass
-                    conn = None
-                    l_status, l_payload, l_extra = post_limited
-                    status = _write_json(l_status, l_payload, l_extra)
-                    return status
+            if refundable and resp_status in (401, 403, 404):
+                self.refund_principal_limits(route=route, principal_key=limit_principal_key)
             is_event_stream = any(
                 _is_event_stream_content_type(v)
                 for k, v in resp_headers

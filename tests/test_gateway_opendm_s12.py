@@ -84,6 +84,7 @@ class _FakeOpenDMServer(ThreadingHTTPServer):
         self.sse_mode = "default"
         self.sse_idle_s = 0.35
         self.require_seat_cookie: str | None = None
+        self.delay_s = 0.0  # #335 review: a slow upstream, for the concurrency test
         self.not_found_paths: set[str] = set()
         self.extra_sse_paths: set[str] = set()
         super().__init__(("127.0.0.1", 0), _FakeOpenDMHandler)
@@ -118,6 +119,8 @@ class _FakeOpenDMHandler(BaseHTTPRequestHandler):
     def _handle(self) -> None:
         with self.server._lock:
             self.server.request_count += 1
+        if self.server.delay_s:
+            time.sleep(self.server.delay_s)
 
         raw_hdr = self.headers.get(PLATFORM_HEADER_NAME)
         if not raw_hdr:
@@ -273,6 +276,10 @@ def _make_config(data_dir: Path) -> GatewayConfig:
         ),
         srd_web_cmd=("python3", "-m", "srd2024.web"),
     )
+
+
+# #335: a seat route is charged to its seat only when the request carries a credential.
+SEAT_COOKIE = {"Cookie": "__Host-opendm=seat-token"}
 
 
 def _capture_call(
@@ -800,6 +807,7 @@ class TestOpenDMProxyS12(unittest.TestCase):
                 path="/v1/games/g1/seats/s1/say",
                 client_ip="203.0.113.31",
                 principal="platform",
+                incoming_headers=SEAT_COOKIE,
                 body=b'{"text":"hi"}',
             )
             self.assertEqual(status, 200)
@@ -816,6 +824,7 @@ class TestOpenDMProxyS12(unittest.TestCase):
                     path=variant,
                     client_ip="203.0.113.31",
                     principal="platform",
+                    incoming_headers=SEAT_COOKIE,
                     body=b'{"text":"hi"}',
                 )
                 self.assertEqual(status, 429)
@@ -829,6 +838,7 @@ class TestOpenDMProxyS12(unittest.TestCase):
                 path="/v1/games/g1/seats/s_c1/chat",
                 client_ip="203.0.113.32",
                 principal="platform",
+                incoming_headers=SEAT_COOKIE,
                 body=b"{}",
             )
             self.assertEqual(status, 200)
@@ -838,6 +848,7 @@ class TestOpenDMProxyS12(unittest.TestCase):
             path="/v1/games/g1/seats/s_c1/chat/",
             client_ip="203.0.113.32",
             principal="platform",
+            incoming_headers=SEAT_COOKIE,
             body=b"{}",
         )
         self.assertEqual(status, 429)
@@ -850,6 +861,7 @@ class TestOpenDMProxyS12(unittest.TestCase):
                 path="/v1/games/g1/seats/s_a1/actions",
                 client_ip="203.0.113.33",
                 principal="platform",
+                incoming_headers=SEAT_COOKIE,
                 body=b"{}",
             )
             self.assertEqual(status, 200)
@@ -859,6 +871,7 @@ class TestOpenDMProxyS12(unittest.TestCase):
             path="/v1/games/g1/seats/s_a1/actions/",
             client_ip="203.0.113.33",
             principal="platform",
+            incoming_headers=SEAT_COOKIE,
             body=b"{}",
         )
         self.assertEqual(status, 429)
@@ -887,6 +900,77 @@ class TestOpenDMProxyS12(unittest.TestCase):
                 self.assertEqual(status, 400)
                 self.assertEqual(body["error"]["code"], "bad_request")
         self.assertEqual(self.upstream.request_count, before_count)
+
+    def test_concurrent_seat_requests_cannot_overrun_the_say_limit(self) -> None:
+        """#335 review (CTO): the seat is charged before forwarding, so 30 concurrent say requests
+        against a slow upstream reach it at most OPENDM_SAY_RPM times (the after-the-fact charge
+        let all 30 through)."""
+        self.upstream.delay_s = 0.3
+        n = 30
+        barrier = threading.Barrier(n)
+        results: list[int] = []
+        lock = threading.Lock()
+        before = self.upstream.request_count
+
+        def _say() -> None:
+            barrier.wait(timeout=10.0)
+            st, _, _ = _capture_call(
+                self.proxy,
+                method="POST",
+                path="/v1/games/g1/seats/s_busy/say",
+                client_ip="198.51.100.60",
+                principal="platform",
+                incoming_headers=SEAT_COOKIE,
+                body=b'{"text":"go"}',
+            )
+            with lock:
+                results.append(st)
+
+        threads = [threading.Thread(target=_say, daemon=True) for _ in range(n)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30.0)
+            self.assertFalse(t.is_alive())
+        hits = self.upstream.request_count - before
+        self.assertLessEqual(hits, OPENDM_SAY_RPM)
+        self.assertEqual(sorted(set(results)), [200, 429])
+        self.assertEqual(results.count(200), OPENDM_SAY_RPM)
+        self.assertEqual(results.count(429), n - OPENDM_SAY_RPM)
+
+    def test_refused_credentials_are_refunded(self) -> None:
+        """#335 review: a seat charged for a request the upstream refuses (401, 403, 404) gets it back."""
+        self.upstream.require_seat_cookie = "__Host-opendm=valid-seat-token"
+        path = "/v1/games/g1/seats/s_r/say"
+        for _ in range(3 * OPENDM_SAY_RPM):
+            st, _, _ = _capture_call(self.proxy, method="POST", path=path, client_ip="198.51.100.61",
+                                     principal="platform", incoming_headers={"Cookie": "__Host-opendm=bogus"},
+                                     body=b'{"text":"x"}')
+            self.assertEqual(st, 401)
+        for _ in range(OPENDM_SAY_RPM):
+            st, _, _ = _capture_call(self.proxy, method="POST", path=path, client_ip="198.51.100.62",
+                                     principal="platform",
+                                     incoming_headers={"Cookie": "__Host-opendm=valid-seat-token"},
+                                     body=b'{"text":"x"}')
+            self.assertEqual(st, 200)
+        st, _, _ = _capture_call(self.proxy, method="POST", path=path, client_ip="198.51.100.62",
+                                 principal="platform", incoming_headers={"Cookie": "__Host-opendm=valid-seat-token"},
+                                 body=b'{"text":"x"}')
+        self.assertEqual(st, 429)
+
+    def test_rate_limiter_refund(self) -> None:
+        clock = _FakeClock(0.0)
+        rl = RateLimiter(rate_per_s=0.0, burst=2, clock=clock)
+        rl.refund("never-seen")
+        self.assertTrue(rl.allow("k") and rl.allow("k"))
+        self.assertFalse(rl.allow("k"))
+        rl.refund("k")
+        self.assertTrue(rl.allow("k"))
+        self.assertFalse(rl.allow("k"))
+        for _ in range(5):
+            rl.refund("k")
+        self.assertTrue(rl.allow("k") and rl.allow("k"))
+        self.assertFalse(rl.allow("k"), "a refund never lifts a bucket past its burst")
 
     def test_verified_host_principal_enforces_seat_rate_on_non_seat_routes(self) -> None:
         # Rotate across 3 IPs (80 each < 120 IP cap) so host principal's 240 RPM triggers cleanly
@@ -1983,7 +2067,10 @@ class TestGatewayOpenDMIntegrationS12(unittest.TestCase):
                     "POST",
                     target,
                     body=raw,
-                    headers={"Content-Type": "application/json", "Content-Length": str(len(raw))},
+                    # A seat route is charged to its seat only with a credential (#335); the
+                    # fake upstream accepts any, so every variant here carries the seat's cookie.
+                    headers={"Content-Type": "application/json", "Content-Length": str(len(raw)),
+                             "Cookie": "__Host-opendm=seat-token"},
                 )
                 resp = conn.getresponse()
                 resp.read()

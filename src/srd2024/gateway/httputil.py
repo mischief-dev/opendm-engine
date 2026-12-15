@@ -180,17 +180,6 @@ class RateLimiter:
         self._b: dict[str, tuple[float, float]] = {}
         self._lock = threading.Lock()
 
-    def peek(self, key: str, cost: float = 1.0) -> bool:
-        """Return whether `key` currently has at least `cost` tokens without mutating state."""
-        now = self.clock()
-        with self._lock:
-            entry = self._b.get(key)
-            if entry is None:
-                return self.burst >= cost
-            tokens, last = entry
-            tokens = min(self.burst, tokens + (now - last) * self.rate)
-            return tokens >= cost
-
     def allow(self, key: str, cost: float = 1.0) -> bool:
         now = self.clock()
         with self._lock:
@@ -205,3 +194,15 @@ class RateLimiter:
                 del self._b[oldest_key]
             self._b[key] = (tokens, now)
             return ok
+
+    def refund(self, key: str, cost: float = 1.0) -> None:
+        """Give back `cost` tokens `allow` took from `key` (capped at the burst). A key that has
+        been dropped since is not recreated: a fresh bucket is already full."""
+        now = self.clock()
+        with self._lock:
+            entry = self._b.get(key)
+            if entry is None:
+                return
+            tokens, last = entry
+            tokens = min(self.burst, tokens + (now - last) * self.rate + cost)
+            self._b[key] = (tokens, now)
