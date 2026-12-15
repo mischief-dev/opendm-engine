@@ -10,6 +10,7 @@ import http.client
 import json
 import os
 import secrets
+import socket
 import sys
 import tempfile
 import threading
@@ -17,7 +18,7 @@ import time
 import unittest
 from pathlib import Path
 
-from srd2024.gateway.demo_front import DemoFront, Verifier, make_server, redact, sign
+from srd2024.gateway.demo_front import MAX_BODY, DemoFront, Verifier, make_server, redact, sign
 from srd2024.gateway.demo_limits import RunState
 
 FAKE = Path(__file__).resolve().parent / "fixtures" / "demo_fake_child.py"
@@ -426,3 +427,265 @@ class EntrypointTests(unittest.TestCase):
         Path(self.cfg["secret_file"]).chmod(0o600)
         with self.assertRaisesRegex(ValueError, "missing gateway_db"):
             build({k: v for k, v in self.cfg.items() if k != "gateway_db"})
+
+
+def _recv_until_eof(sock: socket.socket) -> bytes:
+    chunks: list[bytes] = []
+    while True:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _recv_single_response(sock: socket.socket) -> bytes:
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            return buf
+        buf += chunk
+    head, rest = buf.split(b"\r\n\r\n", 1)
+    cl = 0
+    for line in head.split(b"\r\n")[1:]:
+        k, _, v = line.partition(b":")
+        if k.strip().lower() == b"content-length":
+            cl = int(v.strip())
+    while len(rest) < cl:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        rest += chunk
+    return head + b"\r\n\r\n" + rest[:cl]
+
+
+class DemoFrontFramingAndTimestampTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.tmp = Path(self._td.name)
+
+    def _start_server(self, *, read_timeout_s: float = 5.0) -> tuple[DemoFront, int]:
+        run = RunState(self.tmp / "run.json", deadline_epoch=time.time() + 600, session_cap=3)
+        front = DemoFront(
+            verifier=Verifier(SECRET),
+            run=run,
+            child_argv=[sys.executable, str(FAKE)],
+            save_dir=self.tmp,
+            outbox=self.tmp / "outbox",
+        )
+        srv = make_server(front, read_timeout_s=read_timeout_s)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+        def _cleanup() -> None:
+            s = front.current
+            if s is not None and s.proc.poll() is None:
+                s.proc.kill()
+            srv.shutdown()
+            srv.server_close()
+
+        self.addCleanup(_cleanup)
+        return front, srv.server_address[1]
+
+    def test_verifier_rejects_non_ascii_and_oversized_timestamps(self) -> None:
+        v = Verifier(SECRET, clock=lambda: 1_750_000_000.0)
+        for bad_ts in ("\xb2", "²", "٥", "-1", "+1750000000", "1750000000\n", "9" * 5000, ""):
+            with self.subTest(ts=bad_ts):
+                headers = {
+                    "X-Demo-Principal": "probe",
+                    "X-Demo-Timestamp": bad_ts,
+                    "X-Demo-Nonce": "a" * 16,
+                    "X-Demo-Signature": "deadbeef",
+                }
+                self.assertIsNone(v.principal("GET", "/v1/sessions", headers, b""))
+
+    def test_oversized_content_length_returns_single_413_and_closes(self) -> None:
+        _, port = self._start_server()
+        smuggled = b"GET /v1/probe-marker HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        pad = b"A" * (MAX_BODY + 1)
+        req = (
+            f"POST /v1/sessions HTTP/1.1\r\n"
+            f"Host: 127.0.0.1\r\n"
+            f"Content-Length: {len(pad) + len(smuggled)}\r\n"
+            f"\r\n"
+        ).encode("ascii") + pad + smuggled
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(req)
+            resp = _recv_until_eof(sock)
+        self.assertEqual(resp.count(b"HTTP/1.1 "), 1, resp)
+        self.assertTrue(resp.startswith(b"HTTP/1.1 413 "), resp)
+        self.assertIn(b"connection: close", resp.lower())
+
+    def test_negative_content_length_rejected_immediately_without_eof(self) -> None:
+        _, port = self._start_server()
+        req = (
+            b"POST /v1/sessions HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Content-Length: -1\r\n"
+            b"Connection: close\r\n"
+            b"\r\n"
+            + b"B" * 20000
+        )
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(req)
+            # Do not half-close write side; server must reject immediately and close.
+            resp = _recv_until_eof(sock)
+        self.assertEqual(resp.count(b"HTTP/1.1 "), 1, resp)
+        self.assertTrue(resp.startswith(b"HTTP/1.1 400 "), resp)
+        self.assertIn(b"connection: close", resp.lower())
+
+    def test_duplicate_and_conflicting_content_length_rejected_with_400_and_close(self) -> None:
+        _, port = self._start_server()
+        cases = [
+            (
+                "duplicate_headers",
+                b"POST /v1/sessions HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Content-Length: 5\r\n"
+                b"Content-Length: 10\r\n"
+                b"\r\n"
+                b"12345"
+                b"GET /v1/probe HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            ),
+            (
+                "comma_separated",
+                b"POST /v1/sessions HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Content-Length: 5, 10\r\n"
+                b"\r\n"
+                b"12345"
+                b"GET /v1/probe HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            ),
+        ]
+        for label, req in cases:
+            with self.subTest(case=label):
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                    sock.sendall(req)
+                    resp = _recv_until_eof(sock)
+                self.assertEqual(resp.count(b"HTTP/1.1 "), 1, resp)
+                self.assertTrue(resp.startswith(b"HTTP/1.1 400 "), resp)
+                self.assertIn(b"connection: close", resp.lower())
+
+    def test_transfer_encoding_rejected_with_411_or_400_and_close(self) -> None:
+        _, port = self._start_server()
+        cases = [
+            (
+                "te_only",
+                b"411",
+                b"POST /v1/sessions HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Transfer-Encoding: chunked\r\n"
+                b"\r\n"
+                b"0\r\n\r\n"
+                b"GET /v1/probe HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            ),
+            (
+                "te_and_cl",
+                b"400",
+                b"POST /v1/sessions HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Transfer-Encoding: chunked\r\n"
+                b"Content-Length: 5\r\n"
+                b"\r\n"
+                b"0\r\n\r\n",
+            ),
+        ]
+        for label, expected_code, req in cases:
+            with self.subTest(case=label):
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                    sock.sendall(req)
+                    resp = _recv_until_eof(sock)
+                self.assertEqual(resp.count(b"HTTP/1.1 "), 1, resp)
+                self.assertTrue(resp.startswith(b"HTTP/1.1 " + expected_code + b" "), resp)
+                self.assertIn(b"connection: close", resp.lower())
+
+    def test_truncated_body_returns_400_and_closes(self) -> None:
+        _, port = self._start_server()
+        req = (
+            b"POST /v1/sessions HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Content-Length: 100\r\n"
+            b"\r\n"
+            b"short-body"
+        )
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(req)
+            sock.shutdown(socket.SHUT_WR)
+            resp = _recv_until_eof(sock)
+        self.assertEqual(resp.count(b"HTTP/1.1 "), 1, resp)
+        self.assertTrue(resp.startswith(b"HTTP/1.1 400 "), resp)
+        self.assertIn(b"connection: close", resp.lower())
+
+    def test_stalled_body_read_times_out_and_closes(self) -> None:
+        _, port = self._start_server(read_timeout_s=0.3)
+        req = (
+            b"POST /v1/sessions HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"Content-Length: 100\r\n"
+            b"\r\n"
+            b"partial"
+        )
+        t0 = time.monotonic()
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(req)
+            # Hold write side open; server read timeout must close the socket promptly.
+            resp = _recv_until_eof(sock)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 3.0)
+        self.assertEqual(resp, b"")
+
+    def test_superscript_timestamp_over_http_returns_401(self) -> None:
+        _, port = self._start_server()
+        req = (
+            b"GET /v1/sessions HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            b"X-Demo-Principal: probe\r\n"
+            b"X-Demo-Timestamp: \xb2\r\n"
+            b"X-Demo-Nonce: aaaaaaaaaaaaaaaa\r\n"
+            b"X-Demo-Signature: deadbeef\r\n"
+            b"Connection: close\r\n"
+            b"\r\n"
+        )
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(req)
+            resp = _recv_until_eof(sock)
+        self.assertEqual(resp.count(b"HTTP/1.1 "), 1, resp)
+        self.assertTrue(resp.startswith(b"HTTP/1.1 401 "), resp)
+
+    def test_keep_alive_and_long_lived_sse_still_work(self) -> None:
+        _, port = self._start_server(read_timeout_s=0.5)
+        # 1. Two sequential JSON responses on one HTTP/1.1 keep-alive connection.
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(b"GET /v1/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            r1 = _recv_single_response(sock)
+            self.assertTrue(r1.startswith(b"HTTP/1.1 401 "), r1)
+            sock.sendall(b"GET /v1/sessions HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            r2 = _recv_until_eof(sock)
+            self.assertTrue(r2.startswith(b"HTTP/1.1 401 "), r2)
+
+        # 2. SSE turn that pauses longer than read_timeout_s (1.5s > 0.5s) still completes with Connection: close.
+        def _signed(method: str, path: str, obj: dict | None = None) -> http.client.HTTPResponse:
+            body = json.dumps(obj).encode() if obj is not None else b""
+            ts, n = str(int(time.time())), secrets.token_hex(16)
+            headers = {
+                "X-Demo-Principal": "p1",
+                "X-Demo-Timestamp": ts,
+                "X-Demo-Nonce": n,
+                "X-Demo-Signature": sign(SECRET, method, path, ts, n, "p1", body),
+                "Content-Type": "application/json",
+            }
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request(method, path, body=body, headers=headers)
+            return c.getresponse()
+
+        create_resp = _signed("POST", "/v1/sessions", NEW)
+        self.assertEqual(create_resp.status, 200)
+        self.assertEqual((create_resp.getheader("Connection") or "").lower(), "close")
+        sid = _events(create_resp)[0]["data"]["session_id"]
+
+        turn_resp = _signed("POST", f"/v1/sessions/{sid}/turns", {"input": "pause, then look"})
+        self.assertEqual(turn_resp.status, 200)
+        self.assertEqual((turn_resp.getheader("Connection") or "").lower(), "close")
+        self.assertEqual([e["event"] for e in _events(turn_resp)], ["status", "text"])
+

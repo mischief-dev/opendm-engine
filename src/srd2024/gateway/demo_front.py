@@ -44,9 +44,11 @@ from pathlib import Path
 from typing import Any
 
 from .demo_limits import Backstop, RunState, session_deadline
+from .httputil import BadRequest, content_length
 
 SKEW_S = 60
 MAX_BODY = 16 * 1024
+READ_TIMEOUT_S = 15.0
 FIRST_EVENT_WAIT_S = 0.5
 #: How long a new session process may take to start (imports, opening its save) before it answers ``state``.
 STARTUP_WAIT_S = 30.0
@@ -58,6 +60,7 @@ WORKER_END_REASONS = ("idle", "ceiling", "deadline", "limit")
 #: A session process's stderr in the log: at most this many lines, each cut to MAX_STDERR_CHARS.
 MAX_STDERR_LINES = 200
 MAX_STDERR_CHARS = 500
+_TIMESTAMP = re.compile(r"[0-9]{1,12}")
 _NONCE = re.compile(r"[A-Za-z0-9_-]{16,128}")
 _SESSION_PATH = re.compile(r"^/v1/sessions/([0-9a-f]{32})/(turns|state|end)$")
 LIMIT_TYPES = ("turns", "wall_clock", "active_time")
@@ -81,7 +84,7 @@ class Verifier:
     def principal(self, method: str, path: str, headers: Mapping[str, str], body: bytes) -> str | None:
         h = {k.lower(): v for k, v in headers.items()}
         p, ts, nonce, sig = (h.get(f"x-demo-{k}", "") for k in ("principal", "timestamp", "nonce", "signature"))
-        if not (p and ts.isdigit() and _NONCE.fullmatch(nonce) and sig):
+        if not (p and _TIMESTAMP.fullmatch(ts) and _NONCE.fullmatch(nonce) and sig):
             return None
         now = self.clock()
         if abs(now - int(ts)) > SKEW_S:
@@ -450,31 +453,51 @@ def _stderr_line(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
-def make_server(front: DemoFront, host: str = "127.0.0.1", port: int = 0):
+def make_server(front: DemoFront, host: str = "127.0.0.1", port: int = 0, *,
+                read_timeout_s: float = READ_TIMEOUT_S):
     """A threaded HTTP server for ``front`` (the Worker's tunnel connects to it)."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
+        def setup(self) -> None:
+            self.timeout = read_timeout_s
+            super().setup()
+
+        def _send_json(self, status: int, payload: Mapping[str, Any], *, close: bool = False) -> None:
+            data = json.dumps(payload).encode()
+            if close:
+                self.close_connection = True
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+
         def _go(self) -> None:
-            n = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(min(n, MAX_BODY + 1)) if n else b""
+            try:
+                n = content_length(self.headers, MAX_BODY)
+            except BadRequest as exc:
+                self._send_json(exc.status, {"error": {"code": "bad_input", "message": exc.message}}, close=True)
+                return
+            body = self.rfile.read(n) if n else b""
+            if len(body) != n:
+                self._send_json(400, {"error": {"code": "bad_input", "message": "Incomplete body."}}, close=True)
+                return
             r = front.handle(self.command, self.path, dict(self.headers.items()), body)
             if r.stream is None:
-                data = json.dumps(r.json or {}).encode()
-                self.send_response(r.status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                self._send_json(r.status, r.json or {})
                 return
+            self.close_connection = True
+            self.connection.settimeout(None)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "close")
             self.end_headers()
-            self.close_connection = True
             for chunk in r.stream:
                 try:
                     self.wfile.write(chunk)
