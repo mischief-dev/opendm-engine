@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import posixpath
 import re
 import threading
 import time
@@ -63,13 +64,81 @@ OPENDM_FORWARD_REQUEST_HEADERS: tuple[str, ...] = (
 
 _OPENDM_PREFIXES = ("/v1/", "/play/", "/j/", "/v/")
 _LOOPBACK_UPSTREAM_RE = re.compile(r"\Ahttp://127\.0\.0\.1:([1-9][0-9]{0,4})\Z")
+_BAD_PERCENT_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
+_ENCODED_SLASH_RE = re.compile(r"%2[fF]")
+_MAX_UNQUOTE_PASSES = 8
 _SEAT_KEY_RE = re.compile(r"\A/v1/games/([A-Za-z0-9_-]{1,64})/seats/([A-Za-z0-9_-]{1,64})(?:/|\Z)")
 # Case-insensitive on the last segment only; the rest of the path stays case-sensitive.
-# Trailing slashes (say/, say//) and a decoded say%2F must still hit the say limiter.
-_SAY_RE = re.compile(r"\A/v1/games/[^/]+/seats/[^/]+/(?i:say)/*\Z")
+_SAY_RE = re.compile(r"\A/v1/games/[^/]+/seats/[^/]+/(?i:say)\Z")
 _CHAT_RE = re.compile(r"\A/v1/games/[^/]+/seats/[^/]+/chat\Z")
 _ACTION_RE = re.compile(r"\A/v1/games/[^/]+/seats/[^/]+/actions\Z")
 _EVENTS_RE = re.compile(r"\A/v1/games/[^/]+/seats/[^/]+/events\Z")
+
+
+def _normalize_opendm_path(path: str) -> str:
+    """Canonicalize an OpenDM request path for prefix, route, and seat-key matching.
+
+    Iteratively percent-decodes (rejecting malformed percent sequences, invalid UTF-8,
+    excessive nesting, and control characters), collapses repeated slashes, resolves
+    `.` and `..` segments via `posixpath.normpath`, collapses any leading `//`, and
+    strips trailing slashes except for `"/"`.
+    """
+    if not isinstance(path, str):
+        raise ValueError("Path must be a string.")
+    cur = path
+    for _ in range(_MAX_UNQUOTE_PASSES):
+        if _BAD_PERCENT_RE.search(cur):
+            raise ValueError("Malformed percent-encoding in path.")
+        decoded = unquote(cur, errors="strict")
+        if decoded == cur:
+            break
+        cur = decoded
+    else:
+        raise ValueError("Excessive percent-encoding nesting in path.")
+
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in cur):
+        raise ValueError("Control characters are not allowed in path.")
+
+    collapsed = re.sub(r"/+", "/", cur)
+    if not collapsed.startswith("/"):
+        collapsed = "/" + collapsed
+    norm = posixpath.normpath(collapsed)
+    # posixpath.normpath preserves a leading "//" on POSIX; collapse explicitly.
+    if norm.startswith("//"):
+        norm = "/" + norm.lstrip("/")
+    if norm != "/":
+        norm = norm.rstrip("/")
+    return norm
+
+
+def _is_ambiguous_opendm_path(path: str) -> bool:
+    """Return True if `path` has invalid encodings, `..` segments, or double-encoded slashes."""
+    if not isinstance(path, str):
+        return True
+    cur = path
+    if ".." in cur.split("/"):
+        return True
+    for pass_idx in range(_MAX_UNQUOTE_PASSES):
+        if _BAD_PERCENT_RE.search(cur):
+            return True
+        try:
+            decoded = unquote(cur, errors="strict")
+        except UnicodeDecodeError:
+            return True
+        if decoded == cur:
+            break
+        if ".." in decoded.split("/"):
+            return True
+        # After the first decode pass, a remaining %2f/%2F indicates double-encoded slashes.
+        if pass_idx >= 0 and _ENCODED_SLASH_RE.search(decoded):
+            return True
+        cur = decoded
+    else:
+        return True
+
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in cur):
+        return True
+    return False
 
 
 def parse_loopback_upstream(url: str) -> tuple[str, int]:
@@ -91,14 +160,24 @@ def parse_loopback_upstream(url: str) -> tuple[str, int]:
 
 def is_opendm_path(path: str) -> bool:
     """Return True when `path` belongs to the OpenDM public route space."""
-    return isinstance(path, str) and path.startswith(_OPENDM_PREFIXES)
+    if not isinstance(path, str):
+        return False
+    try:
+        norm = _normalize_opendm_path(path)
+    except ValueError:
+        return path.startswith(_OPENDM_PREFIXES)
+    return norm.startswith(_OPENDM_PREFIXES)
 
 
 def extract_seat_key(path: str) -> str | None:
     """Extract canonical `seat:<game_id>:<seat_id>` rate-limit key from a seat route."""
     if not isinstance(path, str):
         return None
-    match = _SEAT_KEY_RE.match(path)
+    try:
+        norm = _normalize_opendm_path(path)
+    except ValueError:
+        return None
+    match = _SEAT_KEY_RE.match(norm)
     if match is None:
         return None
     return f"seat:{match.group(1)}:{match.group(2)}"
@@ -107,20 +186,23 @@ def extract_seat_key(path: str) -> str | None:
 def classify_opendm_route(method: str, path: str, accept: str = "") -> str:
     """Classify an OpenDM HTTP request into a coarse route bucket for rate limiting & audit."""
     method_u = method.upper()
-    if path.startswith("/j/") or (method_u == "POST" and path == "/v1/join"):
+    try:
+        norm = _normalize_opendm_path(path)
+    except ValueError:
+        return "api"
+    if norm.startswith("/j/") or (method_u == "POST" and norm == "/v1/join"):
         return "join"
-    if path.startswith("/v/"):
+    if norm.startswith("/v/"):
         return "view"
-    if path.startswith("/play/"):
+    if norm.startswith("/play/"):
         return "board"
-    # Decode once for say matching so say%2F cannot skip the say limiter after upstream normalize.
-    if method_u == "POST" and (_SAY_RE.match(path) or _SAY_RE.match(unquote(path))):
+    if method_u == "POST" and _SAY_RE.match(norm):
         return "say"
-    if method_u == "POST" and _CHAT_RE.match(path):
+    if method_u == "POST" and _CHAT_RE.match(norm):
         return "chat"
-    if method_u == "POST" and _ACTION_RE.match(path):
+    if method_u == "POST" and _ACTION_RE.match(norm):
         return "action"
-    if method_u == "GET" and (_EVENTS_RE.match(path) or "text/event-stream" in accept.lower()):
+    if method_u == "GET" and (_EVENTS_RE.match(norm) or "text/event-stream" in accept.lower()):
         return "sse"
     return "api"
 
@@ -324,6 +406,14 @@ class OpenDMProxy:
                 hdrs.extend(extra.items())
             write_response(status_code, hdrs, raw)
             return status_code
+
+        if _is_ambiguous_opendm_path(path):
+            status = _write_json(
+                400,
+                {"ok": False, "error": {"code": "bad_request", "message": "Invalid request path."}},
+            )
+            self.audit.write("opendm_request", route=route, method=method_u, status=status)
+            return status
 
         if len(body) > OPENDM_MAX_BODY_BYTES:
             status = _write_json(
