@@ -17,6 +17,7 @@ The provider key lives only in this process (read once at startup) and is sent o
 from __future__ import annotations
 
 import json
+import re
 import math
 import socket
 import threading
@@ -131,6 +132,45 @@ class _Call:
     reserve: float
     audit_extra: dict[str, Any]
     route: ModelRoute
+
+
+_QUOTA_DETAIL_TYPES = ("type.googleapis.com/google.rpc.QuotaFailure", "type.googleapis.com/google.rpc.RetryInfo")
+_RETRY_DELAY = re.compile(r"^\d{1,6}(?:\.\d{1,3})?s$")
+_QUOTA_ID = re.compile(r"^[A-Za-z0-9_.\-/]{1,120}$")
+
+
+def _quota_details(raw: bytes) -> list[dict[str, Any]]:
+    """The provider's own quota detail from a 429 body, reduced to the two fields a client reads (which
+    quota: QuotaFailure violations' quotaId/quotaMetric; when to retry: RetryInfo.retryDelay), each checked
+    against a narrow shape. Never the message, the URL, the key or anything else from the body."""
+    try:
+        err = json.loads(raw.decode("utf-8", errors="replace")).get("error") if raw else None
+    except (ValueError, AttributeError):
+        return []
+    details = err.get("details") if isinstance(err, dict) else None
+    out: list[dict[str, Any]] = []
+    for d in details if isinstance(details, list) else ():
+        kind = d.get("@type") if isinstance(d, dict) else None
+        if kind == _QUOTA_DETAIL_TYPES[0]:
+            vs = [{k: str(v[k]) for k in ("quotaId", "quotaMetric") if isinstance(v.get(k), str) and _QUOTA_ID.match(v[k])}
+                  for v in (d.get("violations") or ())[:4] if isinstance(v, dict)]
+            vs = [v for v in vs if v]
+            if vs:
+                out.append({"@type": kind, "violations": vs})
+        elif kind == _QUOTA_DETAIL_TYPES[1] and isinstance(d.get("retryDelay"), str) and _RETRY_DELAY.match(d["retryDelay"]):
+            out.append({"@type": kind, "retryDelay": d["retryDelay"]})
+    return out[:4]
+
+
+def _upstream_error(status: int, raw: bytes = b"") -> tuple[int, dict[str, Any]]:
+    """What the child gets when the provider's reply wasn't a usable success (opendm CoS 7305, 'DM hit a
+    snag' on prod): a provider 429 (rate or quota) is passed on as 429, with only the quota detail
+    (:func:`_quota_details`), so the client treats it as a quota error and doesn't retry a server error
+    three times. Anything else stays 502."""
+    if status == 429:
+        return 429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Model provider quota exceeded.",
+                               "details": _quota_details(raw)}, "upstream_status": 429}
+    return 502, {"error": "Model provider error.", "upstream_status": status}
 
 
 def _sse_json(obj: dict[str, Any]) -> bytes:
@@ -715,7 +755,7 @@ class Broker:
         finally:
             self._release(c)
         if not (200 <= status < 300) or not isinstance(payload, dict):
-            return 502, {"error": "Model provider error.", "upstream_status": status}
+            return _upstream_error(status, raw)
         return 200, _safe_completion(payload, c.route.model)
 
     def chat_stream(self, run_bearer: str | None, body: Any) -> tuple[int, dict[str, Any]] | Iterator[bytes]:
@@ -742,7 +782,7 @@ class Broker:
             finally:
                 self._release(c)
             if not (200 <= status < 300) or not isinstance(payload, dict):
-                return 502, {"error": "Model provider error.", "upstream_status": status}
+                return _upstream_error(status, raw)
             done = _safe_completion(payload, c.route.model)
             return iter([_sse_delta(done["choices"][0]["message"]["content"]),
                          _sse_last(done["choices"][0]["finish_reason"], done.get("usage")), b"data: [DONE]\n\n"])
@@ -752,11 +792,13 @@ class Broker:
         except Exception:  # noqa: BLE001 - may have been sent
             status, lines = LOST_AFTER_SEND, iter(())
         if not (200 <= status < 300):
+            body = b""
             try:
-                self._settle(c, status, b"".join(lines) if status != LOST_AFTER_SEND else b"")
+                body = b"".join(lines) if status != LOST_AFTER_SEND else b""
+                self._settle(c, status, body)
             finally:
                 self._release(c)
-            return 502, {"error": "Model provider error.", "upstream_status": status}
+            return _upstream_error(status, body)
         return self._relay(c, lines)
 
     # ---- the Master's tool turns (CoS 4983; dm_tools.py)
@@ -837,7 +879,7 @@ class Broker:
         finally:
             self._release(c)
         if not (200 <= status < 300) or not isinstance(payload, dict):
-            return 502, {"error": "Model provider error.", "upstream_status": status}
+            return _upstream_error(status, raw)
         parts: list[dict[str, Any]] = []
         finish = None
         try:
@@ -871,11 +913,13 @@ class Broker:
         except Exception:  # noqa: BLE001
             status, lines = LOST_AFTER_SEND, iter(())
         if not (200 <= status < 300):
+            body = b""
             try:
-                self._settle(c, status, b"".join(lines) if status != LOST_AFTER_SEND else b"")
+                body = b"".join(lines) if status != LOST_AFTER_SEND else b""
+                self._settle(c, status, body)
             finally:
                 self._release(c)
-            return 502, {"error": "Model provider error.", "upstream_status": status}
+            return _upstream_error(status, body)
         return self._relay_native(c, lines)
 
     def _relay_native(self, c: "_Call", lines: Iterator[bytes]) -> Iterator[bytes]:
