@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "about": "Traces recorded on an older engine. A later rules fix rejects one of their recorded intents, so they no longer replay. They are kept as records of the games that found those bugs. scripts/check_trace_replay.py pins where each one diverges (#199).",
+  "traces": {
+    "2026-11-27-arena-1.opus-crypt-2.trace.json": {
+      "reason": "A scripted ghast ends its move on a square another creature occupies, which the engine now refuses (no two creatures on one square).",
+      "issues": [
+        53
+      ],
+      "sha256": "180bafdead0684c14f0ac8ee50a716814abdcc105af04525941fa4005cc1ae32",
+      "first_divergent_seq": 6
+    },
+    "2026-11-27-arena-1.opus-wyrmling-8.trace.json": {
+      "reason": "The scripted wyrmling ends its move on a square another creature occupies, which the engine now refuses (no two creatures on one square).",
+      "issues": [
+        53
+      ],
+      "sha256": "4a08ca143afb73b268fd515f55d57911d175d36659f8ddda6b5b99402ae1ff99",
+      "first_divergent_seq": 8
+    },
+    "2026-11-27-arena-1.sonnet-goblin-10.trace.json": {
+      "reason": "Bram attacks with a Two-Handed Shortbow while his Shield is donned, which the engine now refuses.",
+      "issues": [
+        132
+      ],
+      "sha256": "e35849a45093cc321f710eeeacd55e2c5ec589dedf7b81f12f5b476073f66cba",
+      "first_divergent_seq": 1
+    },
+    "2026-11-27-arena-1.sonnet-wyrmling-7.trace.json": {
+      "reason": "A scripted magmin ends its move on a square another creature occupies, which the engine now refuses (no two creatures on one square).",
+      "issues": [
+        53
+      ],
+      "sha256": "c332f4ae3dfcbe998dcf6486f6d2db0722a7d6e5a7b6885595871062dd905f52",
+      "first_divergent_seq": 17
+    },
+    "2026-11-27-crypt-play-1.trace.json": {
+      "reason": "Recorded before #39, #51 and #52. Dorian casts Healing Word after Bless in the same turn, which the engine now refuses (one spell slot per turn).",
+      "issues": [
+        39,
+        51,
+        52
+      ],
+      "sha256": "368a1d2928b24ef5492d6b7a04da0a96c807cc1fb16b3db7974606514031360d",
+      "first_divergent_seq": 4
+    },
+    "2026-11-27-wyrm-web-1.trace.json": {
+      "reason": "Recorded before #52 and #53. A scripted hound ends its move on the wyrmling's square, which the engine now refuses (no two creatures on one square). Later Dorian casts a second slot spell in one turn (one spell slot per turn).",
+      "issues": [
+        52,
+        53
+      ],
+      "sha256": "6a6af332de55b4375ac41f3ab9d70174563e36d2da125c63aadcae361c8244d9",
+      "first_divergent_seq": 11
+    }
+  }
+}
