@@ -9,12 +9,15 @@ import {
   downloadName,
   finishActions,
   groupMenu,
+  hasConsciousAbleAlly,
+  HELP_DISABLED_REASON,
   isReplayHash,
   isSingleSeat,
   itemTargetsId,
   itemsTargeting,
   logKind,
   menuBody,
+  menuItemDisabledReason,
   moveBodyFromInput,
   newLines,
   RECENT_FEED_DEFAULT_LIMIT,
@@ -686,4 +689,57 @@ test("validateState, statusText, and seatFallbackSummary handle live LLM seat_ac
     validateState(state({ seat_activity: { thinking: null, fallbacks: [{ actor_id: "x", count: 0 }] } })).ok,
     false,
   );
+});
+
+test("hasConsciousAbleAlly and menuItemDisabledReason disable Help against an enemy when no conscious ally can benefit (#177)", () => {
+  const helpItem = {
+    index: 4,
+    category: "tactical",
+    label: "Help against Ghoul A (grant Advantage)",
+    summary: "Action; next ally attack against target has Advantage",
+    intent: { type: "help", actor_id: "pc-bram", target_id: "ghoul-1" },
+    meta: { action_kind: "help", target_id: "ghoul-1", ally_id: null },
+  };
+  const dodgeItem = {
+    index: 5,
+    category: "tactical",
+    label: "Dodge",
+    summary: "Dodge",
+    intent: { type: "dodge", actor_id: "pc-bram" },
+    meta: {},
+  };
+
+  // Conscious able ally present -> Help is enabled.
+  const vHealthy = view();
+  assert.equal(hasConsciousAbleAlly(vHealthy), true);
+  assert.equal(menuItemDisabledReason(helpItem, vHealthy), null);
+
+  // All allies downed at 0 HP -> Help disabled with tooltip reason; Dodge stays enabled.
+  const vAllDown = view();
+  vAllDown.allies[0].hp = 0;
+  vAllDown.allies[0].conditions = ["unconscious"];
+  assert.equal(hasConsciousAbleAlly(vAllDown), false);
+  assert.equal(menuItemDisabledReason(helpItem, vAllDown), HELP_DISABLED_REASON);
+  assert.equal(menuItemDisabledReason(dodgeItem, vAllDown), null);
+
+  // Dead ally -> disabled.
+  const vDead = view();
+  vDead.allies[0].alive = false;
+  vDead.allies[0].hp = 0;
+  assert.equal(hasConsciousAbleAlly(vDead), false);
+  assert.equal(menuItemDisabledReason(helpItem, vDead), HELP_DISABLED_REASON);
+
+  // Ally alive with HP > 0 but Paralyzed / Stunned / Incapacitated / Petrified -> disabled.
+  for (const cond of ["paralyzed", "stunned", "incapacitated", "petrified", "unconscious"]) {
+    const vCond = view();
+    vCond.allies[0].conditions = [cond];
+    assert.equal(hasConsciousAbleAlly(vCond), false, cond);
+    assert.equal(menuItemDisabledReason(helpItem, vCond), HELP_DISABLED_REASON, cond);
+  }
+
+  // Solo PC (no allies) -> disabled.
+  const vSolo = view();
+  vSolo.allies = [];
+  assert.equal(hasConsciousAbleAlly(vSolo), false);
+  assert.equal(menuItemDisabledReason(helpItem, vSolo), HELP_DISABLED_REASON);
 });

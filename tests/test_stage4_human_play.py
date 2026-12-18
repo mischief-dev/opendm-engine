@@ -163,6 +163,60 @@ class TestHumanMenuAndHud(unittest.TestCase):
         self.assertTrue(any(m["intent"]["type"] == "move" for m in menu_ghoul))
         self.assertEqual(menu_ghoul[-1]["intent"]["type"], "end_turn")
 
+    def test_help_omitted_from_menu_when_no_conscious_able_ally(self) -> None:
+        # #177: Reproduces Deadly Undead / Crypt of Ghouls end-of-fight when all other party members are down.
+        compiled, state = self._start_scenario_state("crypt-of-ghouls", seed=7)
+        party_ids = [cid for cid, c in state["combatants"].items() if c.get("side") == "party"]
+        actor_id = party_ids[0]
+        state["active_index"] = state["turn_order"].index(actor_id)
+        ally_ids = [cid for cid in party_ids if cid != actor_id]
+        self.assertTrue(ally_ids)
+
+        # 1. With conscious, able allies standing -> Help is offered targeting an able ally.
+        obs_healthy = build_observation(state, actor_id, compiled, {"party": [], "enemy": []}, [], {}, self.rules)
+        menu_healthy = build_human_action_menu(obs_healthy, self.rules)
+        help_items = [m for m in menu_healthy if m["intent"]["type"] == "help"]
+        self.assertEqual(len(help_items), 1)
+        self.assertIn(help_items[0]["intent"].get("ally_id"), ally_ids)
+
+        # 2. All other party members down (0 HP / unconscious or dead) -> Help is omitted completely.
+        st_down = copy.deepcopy(state)
+        for i, aid in enumerate(ally_ids):
+            st_down["combatants"][aid]["hp"] = 0
+            if i == 0:
+                st_down["combatants"][aid]["alive"] = False
+            else:
+                st_down["combatants"][aid]["conditions"].append(
+                    {"condition": "unconscious", "source_id": "ghoul-1", "duration": "indefinite"}
+                )
+        obs_down = build_observation(st_down, actor_id, compiled, {"party": [], "enemy": []}, [], {}, self.rules)
+        self.assertNotIn("help", obs_down["legal_actions"]["actions"])
+        menu_down = build_human_action_menu(obs_down, self.rules)
+        self.assertFalse(any(m["intent"]["type"] == "help" for m in menu_down))
+
+        # 3. All other party members at >0 HP but Paralyzed (Ghoul Claws) -> Help is also omitted.
+        st_para = copy.deepcopy(state)
+        for aid in ally_ids:
+            st_para["combatants"][aid]["conditions"].append(
+                {"condition": "paralyzed", "source_id": "ghoul-1", "duration": "indefinite"}
+            )
+        obs_para = build_observation(st_para, actor_id, compiled, {"party": [], "enemy": []}, [], {}, self.rules)
+        self.assertNotIn("help", obs_para["legal_actions"]["actions"])
+        menu_para = build_human_action_menu(obs_para, self.rules)
+        self.assertFalse(any(m["intent"]["type"] == "help" for m in menu_para))
+
+        # 4. One ally Paralyzed, one ally conscious & able -> Help picks the able ally, not the paralyzed one.
+        if len(ally_ids) >= 2:
+            st_mixed = copy.deepcopy(state)
+            st_mixed["combatants"][ally_ids[0]]["conditions"].append(
+                {"condition": "paralyzed", "source_id": "ghoul-1", "duration": "indefinite"}
+            )
+            obs_mixed = build_observation(st_mixed, actor_id, compiled, {"party": [], "enemy": []}, [], {}, self.rules)
+            menu_mixed = build_human_action_menu(obs_mixed, self.rules)
+            mixed_helps = [m for m in menu_mixed if m["intent"]["type"] == "help"]
+            self.assertEqual(len(mixed_helps), 1)
+            self.assertNotEqual(mixed_helps[0]["intent"].get("ally_id"), ally_ids[0])
+
     def test_human_driver_commands_and_create_driver_human(self) -> None:
         compiled, state = self._start_scenario_state("goblin-ambush", seed=42)
         obs = build_observation(state, "pc-bram", compiled, {"party": [], "enemy": []}, [], {}, self.rules)

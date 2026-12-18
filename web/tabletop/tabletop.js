@@ -30,6 +30,7 @@ import {
   itemsTargeting,
   logKind,
   menuBody,
+  menuItemDisabledReason,
   moveBodyFromInput,
   newLines,
   newNarrationEntries,
@@ -569,7 +570,12 @@ function paintControls() {
   }
   for (const group of groupMenu(menu)) {
     const list = el("div", { class: "tt-group" }, [el("h3", { text: group.title })]);
-    for (const item of group.items) list.append(menuButton(item, { highlight: Boolean(picked && itemTargetsId(item, picked)) }));
+    for (const item of group.items) {
+      list.append(menuButton(item, {
+        highlight: Boolean(picked && itemTargetsId(item, picked)),
+        disabledReason: menuItemDisabledReason(item, s.view),
+      }));
+    }
     ui.menuBox.append(list);
   }
   const rerollItem = menu.find((m) => m.intent.type === "reroll");
@@ -582,11 +588,15 @@ function paintControls() {
   paintTargets();
 }
 
-function menuButton(item, { highlight = false } = {}) {
+function menuButton(item, { highlight = false, disabledReason = null } = {}) {
   const cls = `btn tt-item cat-${item.category}${highlight ? " tt-targeted" : ""}`;
-  const b = el("button", { type: "button", class: cls, title: item.summary });
+  const b = el("button", { type: "button", class: cls, title: disabledReason || item.summary });
   b.append(el("span", { class: "tt-n", text: String(item.index) }), el("span", { text: item.label }));
-  b.addEventListener("click", () => send("/api/action", menuBody(item, state.decision)));
+  if (disabledReason) {
+    b.disabled = true;
+  } else {
+    b.addEventListener("click", () => send("/api/action", menuBody(item, state.decision)));
+  }
   return b;
 }
 
@@ -608,7 +618,10 @@ function paintTargets() {
     picked = null;
     paint();
   });
-  ui.targets.replaceChildren(el("div", { class: "rp-ut" }, [el("b", { text: `Act on ${who.name}` }), close]), ...items.map(menuButton));
+  ui.targets.replaceChildren(
+    el("div", { class: "rp-ut" }, [el("b", { text: `Act on ${who.name}` }), close]),
+    ...items.map((item) => menuButton(item, { disabledReason: menuItemDisabledReason(item, view) })),
+  );
   ui.targets.hidden = false;
 }
 
@@ -672,8 +685,15 @@ function chooseByNumber(n) {
     return;
   }
   const item = state && state.menu ? state.menu.find((m) => m.index === n) : null;
-  if (item) send("/api/action", menuBody(item, state.decision)); // same as clicking that row
-  else paintControls();
+  const disabledReason = item ? menuItemDisabledReason(item, state.view) : null;
+  if (disabledReason) {
+    setClickNote(disabledReason);
+    paintControls();
+  } else if (item) {
+    send("/api/action", menuBody(item, state.decision)); // same as clicking that row
+  } else {
+    paintControls();
+  }
 }
 
 function cancelKeyBuffer(kind, target) {

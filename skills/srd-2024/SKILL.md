@@ -108,7 +108,7 @@ Drive encounters with structured intents via `srd_encounter` (or `bin/srd encoun
 | `class_feature` | `feature`: `second_wind` (optional `move_to` at Fighter 5+), `action_surge`, `lay_on_hands` (`target_id`, `mode`: `heal` + `amount`, or `cure_poison`), `preserve_life` (`allocations` or `target_ids`) |
 | `dodge` / `dash` / `disengage` | — |
 | `doff_shield` / `don_shield` | — (each takes the Action: the Utilize action) |
-| `help` | `target_id` (enemy), `ally_id` |
+| `help` | `target_id` (enemy), `ally_id` (listed in `legal_actions.actions` only when another conscious, able ally can benefit) |
 | `reroll` | Heroic Inspiration: rerolls only the d20 of your missed roll, right after the miss |
 | `end_turn` | — |
 
