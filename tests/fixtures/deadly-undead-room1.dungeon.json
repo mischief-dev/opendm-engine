@@ -1,0 +1,486 @@
+{
+ "id": "deadly-undead-room1",
+ "name": "Deadly Undead (room 1)",
+ "description": "Room 1 of Patrick's builder-made 'Deadly Undead' playtest dungeon (#167 regression).",
+ "tier": 2,
+ "party_level": 5,
+ "allow_short_rest_between_rooms": true,
+ "party": [
+  {
+   "id": "pc-fighter",
+   "name": "Aldric Vance",
+   "spec": {
+    "name": "Aldric Vance",
+    "species": "human",
+    "subspecies": null,
+    "size": "Medium",
+    "background": "soldier",
+    "background_asi": {
+     "str": 2,
+     "con": 1
+    },
+    "origin_feat": "savage-attacker",
+    "class": "fighter",
+    "subclass": "champion",
+    "level": 5,
+    "ability_method": "point_buy",
+    "base_abilities": {
+     "str": 15,
+     "dex": 14,
+     "con": 14,
+     "int": 8,
+     "wis": 12,
+     "cha": 8
+    },
+    "asi_choices": [
+     {
+      "level": 4,
+      "type": "asi",
+      "increases": {
+       "str": 2
+      }
+     }
+    ],
+    "skill_proficiencies": [
+     "athletics",
+     "intimidation",
+     "perception",
+     "survival",
+     "acrobatics"
+    ],
+    "equipment": {
+     "armor": "chain-mail",
+     "shield": true,
+     "weapons": [
+      "longsword",
+      "greatsword",
+      "javelin",
+      "shortbow"
+     ]
+    },
+    "cantrips": [],
+    "prepared_spells": [],
+    "hp_method": "fixed",
+    "extra_origin_feat": "alert",
+    "weapon_mastery_weapons": [
+     "longsword",
+     "greatsword",
+     "javelin",
+     "shortbow"
+    ],
+    "fighting_style": "defense"
+   }
+  },
+  {
+   "id": "pc-wizard-evoker",
+   "name": "Lyra Starweave",
+   "spec": {
+    "name": "Lyra Starweave",
+    "species": "elf",
+    "subspecies": "elven-lineage-high-elf",
+    "size": "Medium",
+    "background": "sage",
+    "background_asi": {
+     "int": 2,
+     "con": 1
+    },
+    "origin_feat": "magic-initiate",
+    "class": "wizard",
+    "subclass": "evoker",
+    "level": 5,
+    "ability_method": "point_buy",
+    "base_abilities": {
+     "str": 8,
+     "dex": 13,
+     "con": 14,
+     "int": 15,
+     "wis": 12,
+     "cha": 10
+    },
+    "asi_choices": [
+     {
+      "level": 4,
+      "type": "asi",
+      "increases": {
+       "int": 2
+      }
+     }
+    ],
+    "skill_proficiencies": [
+     "arcana",
+     "history",
+     "investigation",
+     "insight"
+    ],
+    "equipment": {
+     "armor": null,
+     "shield": false,
+     "weapons": [
+      "quarterstaff",
+      "dagger"
+     ]
+    },
+    "cantrips": [
+     "fire-bolt",
+     "ray-of-frost",
+     "acid-splash",
+     "chill-touch"
+    ],
+    "prepared_spells": [
+     "shield",
+     "magic-missile",
+     "mage-armor",
+     "burning-hands",
+     "sleep",
+     "scorching-ray",
+     "shatter",
+     "hold-person",
+     "web"
+    ],
+    "hp_method": "fixed",
+    "feat_spells": [
+     {
+      "feat": "magic-initiate",
+      "list": "wizard",
+      "ability": "int",
+      "cantrips": [
+       "shocking-grasp",
+       "prestidigitation"
+      ],
+      "spell": "shield"
+     }
+    ]
+   }
+  },
+  {
+   "id": "pc-paladin-3",
+   "name": "Seren Dawnblade",
+   "spec": {
+    "name": "Seren Dawnblade",
+    "species": "human",
+    "subspecies": null,
+    "size": "Medium",
+    "background": "soldier",
+    "background_asi": {
+     "str": 2,
+     "con": 1
+    },
+    "origin_feat": "savage-attacker",
+    "class": "paladin",
+    "subclass": "oath-of-devotion",
+    "level": 5,
+    "ability_method": "point_buy",
+    "base_abilities": {
+     "str": 15,
+     "dex": 10,
+     "con": 14,
+     "int": 8,
+     "wis": 10,
+     "cha": 14
+    },
+    "asi_choices": [
+     {
+      "level": 4,
+      "type": "asi",
+      "increases": {
+       "str": 2
+      }
+     }
+    ],
+    "skill_proficiencies": [
+     "athletics",
+     "intimidation",
+     "insight",
+     "persuasion",
+     "religion"
+    ],
+    "equipment": {
+     "armor": "chain-mail",
+     "shield": true,
+     "weapons": [
+      "longsword",
+      "javelin"
+     ]
+    },
+    "cantrips": [],
+    "prepared_spells": [
+     "divine-smite",
+     "bless",
+     "cure-wounds",
+     "shield-of-faith",
+     "command",
+     "aid"
+    ],
+    "hp_method": "fixed",
+    "extra_origin_feat": "alert",
+    "weapon_mastery_weapons": [
+     "longsword",
+     "javelin"
+    ],
+    "fighting_style": "defense"
+   }
+  },
+  {
+   "id": "pc-rogue-4",
+   "name": "Kaelen Whisper",
+   "spec": {
+    "name": "Kaelen Whisper",
+    "species": "halfling",
+    "subspecies": null,
+    "size": "Small",
+    "background": "criminal",
+    "background_asi": {
+     "dex": 2,
+     "con": 1
+    },
+    "origin_feat": "alert",
+    "class": "rogue",
+    "subclass": "thief",
+    "level": 5,
+    "ability_method": "point_buy",
+    "base_abilities": {
+     "str": 8,
+     "dex": 15,
+     "con": 14,
+     "int": 12,
+     "wis": 13,
+     "cha": 10
+    },
+    "asi_choices": [
+     {
+      "level": 4,
+      "type": "asi",
+      "increases": {
+       "dex": 2
+      }
+     }
+    ],
+    "skill_proficiencies": [
+     "stealth",
+     "sleight-of-hand",
+     "acrobatics",
+     "perception",
+     "investigation",
+     "deception"
+    ],
+    "equipment": {
+     "armor": "studded-leather-armor",
+     "shield": false,
+     "weapons": [
+      "shortsword",
+      "dagger",
+      "shortbow"
+     ]
+    },
+    "cantrips": [],
+    "prepared_spells": [],
+    "hp_method": "fixed",
+    "weapon_mastery_weapons": [
+     "shortsword",
+     "dagger"
+    ]
+   }
+  }
+ ],
+ "rooms": [
+  {
+   "id": "room-1",
+   "name": "Room 1: Entrance",
+   "max_rounds": 12,
+   "bounds": {
+    "min_x": 0,
+    "min_y": 0,
+    "max_x": 45,
+    "max_y": 30
+   },
+   "terrain": {
+    "walls": [
+     [
+      25,
+      0
+     ],
+     [
+      25,
+      5
+     ],
+     [
+      25,
+      25
+     ],
+     [
+      25,
+      30
+     ]
+    ],
+    "difficult_terrain": [
+     [
+      20,
+      10
+     ],
+     [
+      20,
+      20
+     ],
+     [
+      30,
+      10
+     ],
+     [
+      30,
+      20
+     ]
+    ],
+    "cover": [
+     {
+      "x": 20,
+      "y": 5,
+      "kind": "three_quarters"
+     },
+     {
+      "x": 20,
+      "y": 25,
+      "kind": "three_quarters"
+     },
+     {
+      "x": 30,
+      "y": 5,
+      "kind": "three_quarters"
+     },
+     {
+      "x": 30,
+      "y": 25,
+      "kind": "three_quarters"
+     }
+    ]
+   },
+   "party_spawns": {
+    "pc-fighter": {
+     "x": 5,
+     "y": 15
+    },
+    "pc-wizard-evoker": {
+     "x": 5,
+     "y": 10
+    },
+    "pc-paladin-3": {
+     "x": 5,
+     "y": 20
+    },
+    "pc-rogue-4": {
+     "x": 5,
+     "y": 5
+    }
+   },
+   "enemies": [
+    {
+     "id": "r1-goblin-warrior-1",
+     "monster": "goblin-warrior",
+     "name": "Goblin Warrior A",
+     "position": {
+      "x": 35,
+      "y": 15
+     }
+    },
+    {
+     "id": "r1-goblin-warrior-2",
+     "monster": "goblin-warrior",
+     "name": "Goblin Warrior B",
+     "position": {
+      "x": 35,
+      "y": 10
+     }
+    },
+    {
+     "id": "r1-goblin-warrior-3",
+     "monster": "goblin-warrior",
+     "name": "Goblin Warrior C",
+     "position": {
+      "x": 35,
+      "y": 20
+     }
+    },
+    {
+     "id": "r1-goblin-warrior-4",
+     "monster": "goblin-warrior",
+     "name": "Goblin Warrior D",
+     "position": {
+      "x": 35,
+      "y": 5
+     }
+    },
+    {
+     "id": "r1-goblin-warrior-5",
+     "monster": "goblin-warrior",
+     "name": "Goblin Warrior E",
+     "position": {
+      "x": 35,
+      "y": 25
+     }
+    },
+    {
+     "id": "r1-hobgoblin-warrior-1",
+     "monster": "hobgoblin-warrior",
+     "name": "Hobgoblin Warrior A",
+     "position": {
+      "x": 35,
+      "y": 0
+     }
+    },
+    {
+     "id": "r1-hobgoblin-warrior-2",
+     "monster": "hobgoblin-warrior",
+     "name": "Hobgoblin Warrior B",
+     "position": {
+      "x": 35,
+      "y": 30
+     }
+    },
+    {
+     "id": "r1-hobgoblin-warrior-3",
+     "monster": "hobgoblin-warrior",
+     "name": "Hobgoblin Warrior C",
+     "position": {
+      "x": 30,
+      "y": 15
+     }
+    },
+    {
+     "id": "r1-hobgoblin-captain-1",
+     "monster": "hobgoblin-captain",
+     "name": "Hobgoblin Captain A",
+     "position": {
+      "x": 30,
+      "y": 10
+     }
+    },
+    {
+     "id": "r1-hobgoblin-captain-2",
+     "monster": "hobgoblin-captain",
+     "name": "Hobgoblin Captain B",
+     "position": {
+      "x": 30,
+      "y": 20
+     }
+    },
+    {
+     "id": "r1-hobgoblin-captain-3",
+     "monster": "hobgoblin-captain",
+     "name": "Hobgoblin Captain C",
+     "position": {
+      "x": 30,
+      "y": 5
+     }
+    },
+    {
+     "id": "r1-hobgoblin-captain-4",
+     "monster": "hobgoblin-captain",
+     "name": "Hobgoblin Captain D",
+     "position": {
+      "x": 30,
+      "y": 25
+     }
+    }
+   ]
+  }
+ ]
+}
