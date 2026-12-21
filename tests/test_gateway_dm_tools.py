@@ -17,12 +17,13 @@ from srd2024.gateway.dm_tools import MASTER_TOOLS
 #: Checked copy of the names of ``TOOLS`` in mischief-dev/opendm
 #: ``opendm/dm/master/master.py``. This repo does not import opendm, so the copy
 #: is what keeps the allowlist on that list. Update both when the Master gains a
-#: tool. Twenty names on opendm main: ``companion`` came with COS-179, and
+#: tool. ``companion`` came with COS-179, ``npc_morale`` with COS-184, and
 #: ``feature`` is the one the allowlist omitted at fa22f06.
 OPENDM_MASTER_TOOLS = frozenset({
     "move", "door", "door_ajar", "peek", "use", "item", "hide", "influence", "demand_surrender",
     "check", "look", "loot", "rest", "feature", "attack", "cast", "choose", "reveal", "story_fact",
     "companion",  # opendm CoS 7948 (COS-179): a follower stays, leaves or follows again
+    "npc_morale",  # opendm COS-184: morale is the Master's judgement, applied by this tool
     # opendm master.py FIGHT_TOOLS (#420/#421, 3c0ea3c), declared with TOOLS while OPENDM_MASTER_FIGHT is on
     "combat_move", "dash", "disengage", "dodge", "end_turn", "help", "ready",
 })
