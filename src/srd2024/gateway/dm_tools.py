@@ -36,6 +36,7 @@ MASTER_TOOLS: frozenset[str] = frozenset({
     "move", "door", "door_ajar", "peek", "use", "item", "hide", "influence", "demand_surrender",
     "check", "look", "loot", "rest", "feature", "attack", "cast", "choose", "reveal", "story_fact",
     "companion",  # opendm CoS 7948 (COS-179): a follower stays, leaves or follows again
+    "npc_morale",  # opendm COS-184: the Master judges whether a creature loses heart, flees, surrenders or fights on
 }) | MASTER_FIGHT_TOOLS
 MAX_CONTENTS = 400
 MAX_DECL_CHARS = 64 * 1024
