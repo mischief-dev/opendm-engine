@@ -358,6 +358,84 @@ def _is_tiny(combatant: dict[str, Any]) -> bool:
     return str(combatant.get("size") or "Medium").strip().lower() == "tiny"
 
 
+def push_line(state: dict[str, Any], target_id: str, origin: dict[str, Any], feet: int) -> tuple[
+        dict[str, int], dict[str, int], str | None, str | None]:
+    """Where a creature pushed ``feet`` straight away from ``origin`` ends up (#53, M6.1/M6.2; opendm
+    COS-182 for Thunderwave): 5-ft steps along the sign of (target - origin), stopping at the room's
+    bounds, a wall, or a diagonal wall corner, and never ending in another living non-Tiny creature's
+    space (it lands on the farthest free square on the way). Returns (from, to, stopped_by,
+    blocked_by); nothing is moved here. Forced movement never provokes Opportunity Attacks."""
+    target = state["combatants"][target_id]
+    dx = int(target["position"]["x"]) - int(origin["x"])
+    dy = int(target["position"]["y"]) - int(origin["y"])
+    sx = 1 if dx > 0 else (-1 if dx < 0 else 0)
+    sy = 1 if dy > 0 else (-1 if dy < 0 else 0)
+    if sx == 0 and sy == 0:
+        sx = 1
+    old_pos = copy.deepcopy(target["position"])
+    cur_x, cur_y = int(old_pos["x"]), int(old_pos["y"])
+    bounds = state.get("bounds")
+    walls, _, _ = terrain_sets(state.get("terrain"))
+    stopped_by: str | None = None
+    reachable_steps: list[dict[str, int]] = []
+    for _ in range(max(0, int(feet)) // 5):
+        nx, ny = cur_x + sx * 5, cur_y + sy * 5
+        cand = {"x": nx, "y": ny}
+        if not in_bounds(cand, bounds):
+            stopped_by = "bounds"
+            break
+        if (nx, ny) in walls:
+            stopped_by = "wall"
+            break
+        if sx != 0 and sy != 0 and ((cur_x + sx * 5, cur_y) in walls or (cur_x, cur_y + sy * 5) in walls):
+            stopped_by = "wall"
+            break
+        reachable_steps.append(cand)
+        cur_x, cur_y = nx, ny
+    new_pos = copy.deepcopy(old_pos)
+    blocked_by: str | None = None
+    for cand in reversed(reachable_steps):
+        occupant = square_occupant(state, target_id, cand)
+        if occupant is None:
+            new_pos = cand
+            break
+        if blocked_by is None:
+            blocked_by = occupant
+    return old_pos, new_pos, stopped_by, blocked_by
+
+
+def _spell_push(state: dict[str, Any], caster_id: str, target_id: str, spell_slug: str,
+                buffs: list[dict[str, Any]], tracker: Any) -> None:
+    """opendm COS-182: a spell's ``forced_push_ft`` on a failed save (Thunderwave: 10 ft) pushes the
+    target straight away from the caster, after its damage: one the spell dropped to 0 HP stays put.
+    Forced movement, so no Opportunity Attacks. Emits ``forced_movement`` and a narration hook."""
+    feet = sum(int(b.get("value") or 0) for b in buffs
+               if b.get("kind") == "forced_push_ft" and str(b.get("trigger") or "on_fail") == "on_fail")
+    target = state["combatants"].get(target_id) or {}
+    if feet <= 0 or not target.get("alive") or int(target.get("hp", 0)) <= 0:
+        return
+    caster = state["combatants"][caster_id]
+    old_pos, new_pos, stopped_by, blocked_by = push_line(state, target_id, caster["position"], feet)
+    moved = distance_ft(old_pos, new_pos)
+    target["position"] = new_pos
+    ev: dict[str, Any] = {"actor_id": caster_id, "target_id": target_id, "spell": spell_slug,
+                          "from_pos": old_pos, "to_pos": copy.deepcopy(new_pos), "distance_ft": moved}
+    if stopped_by is not None:
+        ev["stopped_by"] = stopped_by
+    elif blocked_by is not None and moved < feet:
+        ev["stopped_by"] = "occupied"
+    if blocked_by is not None and moved < feet:
+        ev["blocked_by"] = blocked_by
+    tracker.emit("forced_movement", **ev)
+    name = target.get("name") or target_id
+    if moved == feet:
+        tracker.hook(f"{name} is pushed {feet} ft away.")
+    elif moved > 0:
+        tracker.hook(f"{name} is pushed only {moved} ft away (stopped by {ev.get('stopped_by')}).")
+    else:
+        tracker.hook(f"{name} can't be pushed: {ev.get('stopped_by')} behind it.")
+
+
 def square_occupant(state: dict[str, Any], mover_id: str, pos: dict[str, Any]) -> str | None:
     """ID of a creature whose space blocks `mover_id` from ending a move at `pos`, or None (#53).
 
@@ -2621,46 +2699,7 @@ def _resolve_single_weapon_attack(
     elif mastery == "push":
         t_size = str(target.get("size") or "Medium").strip().lower()
         if SIZE_RANK.get(t_size, 2) <= SIZE_RANK["large"]:
-            dx = int(target["position"]["x"]) - int(attacker["position"]["x"])
-            dy = int(target["position"]["y"]) - int(attacker["position"]["y"])
-            sx = 1 if dx > 0 else (-1 if dx < 0 else 0)
-            sy = 1 if dy > 0 else (-1 if dy < 0 else 0)
-            if sx == 0 and sy == 0:
-                sx = 1
-            old_pos = copy.deepcopy(target["position"])
-            # Push moves the target "up to 10 feet": stop cleanly at bounds/walls AND
-            # never end in another living non-Tiny creature's space (#53, M6.1/M6.2).
-            cur_x, cur_y = int(old_pos["x"]), int(old_pos["y"])
-            bounds = state.get("bounds")
-            terrain = state.get("terrain")
-            walls, _, _ = terrain_sets(terrain)
-            stopped_by: str | None = None
-            reachable_steps: list[dict[str, int]] = []
-            for _ in range(2):
-                nx, ny = cur_x + sx * 5, cur_y + sy * 5
-                cand = {"x": nx, "y": ny}
-                if not in_bounds(cand, bounds):
-                    stopped_by = "bounds"
-                    break
-                if (nx, ny) in walls:
-                    stopped_by = "wall"
-                    break
-                if sx != 0 and sy != 0 and ((cur_x + sx * 5, cur_y) in walls or (cur_x, cur_y + sy * 5) in walls):
-                    stopped_by = "wall"
-                    break
-                reachable_steps.append(cand)
-                cur_x, cur_y = nx, ny
-
-            new_pos = copy.deepcopy(old_pos)
-            blocked_by: str | None = None
-            for cand in reversed(reachable_steps):
-                occupant = square_occupant(state, target_id, cand)
-                if occupant is None:
-                    new_pos = cand
-                    break
-                if blocked_by is None:
-                    blocked_by = occupant
-
+            old_pos, new_pos, stopped_by, blocked_by = push_line(state, target_id, attacker["position"], 10)
             actual_dist = distance_ft(old_pos, new_pos)
             target["position"] = new_pos
             push_event: dict[str, Any] = {
@@ -5520,6 +5559,8 @@ def step(
                         )
                 elif applied_notes:
                     tracker.hook(f"{t_name} is affected by {spell_name}: {', '.join(applied_notes)}.")
+                if not save_ev["success"]:
+                    _spell_push(s, actor_id, tid, spell_slug, buffs, tracker)
 
         # 7. Auto-apply / Buff spells (`shield`, `mage-armor`, `shield-of-faith`, `barkskin`, `bless`, `longstrider`, `haste`).
         elif smite is not None:

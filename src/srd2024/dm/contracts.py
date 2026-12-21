@@ -155,6 +155,7 @@ COMBAT_EVENT_TYPES: tuple[str, ...] = (
     "encounter_ended",
     "encounter_started",
     "feat_free_cast_used",
+    "forced_movement",  # opendm COS-182: a spell's push on a failed save (Thunderwave)
     "healing_applied",
     "heroic_inspiration_spent",
     "initiative_rolled",
