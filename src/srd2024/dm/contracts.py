@@ -165,6 +165,7 @@ COMBAT_EVENT_TYPES: tuple[str, ...] = (
     "monster_save_action",
     "moved",
     "multiattack",
+    "multiattack_stopped",
     "opportunity_attack",
     "pc_stabilized",
     "pc_unconscious",

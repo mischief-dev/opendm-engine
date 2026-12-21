@@ -2946,6 +2946,14 @@ def _resolve_monster_action(
             for _ in range(count):
                 tid = target_ids[min(t_idx, len(target_ids) - 1)]
                 t_idx += 1
+                if not state["combatants"].get(tid, {}).get("alive", True):
+                    # opendm CoS 8004: Bite 1 killed Mira (massive damage) and Bite 2 still swung at her
+                    # body. A dead target takes no more attacks: the next living one named, or none.
+                    living = [x for x in target_ids if state["combatants"].get(x, {}).get("alive", True)]
+                    if not living:
+                        tracker.emit("multiattack_stopped", actor_id=actor_id, target_id=tid, reason="target_dead")
+                        return True, None
+                    tid = living[0]
                 _resolve_monster_action(
                     state,
                     actor_id,
