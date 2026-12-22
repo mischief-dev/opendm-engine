@@ -1207,6 +1207,29 @@ def _exhaustion_level(combatant: dict[str, Any]) -> int:
     return max(0, int(combatant.get("exhaustion_level", 0)))
 
 
+def _speed_value_ft(v: Any) -> int:
+    """One speed from a monster record: an int, or a string like "40 ft." (0 when there's none)."""
+    if isinstance(v, bool) or v is None:
+        return 0
+    if isinstance(v, (int, float)):
+        return max(0, int(v))
+    m = re.match(r"\s*(\d+)", str(v))
+    return int(m.group(1)) if m else 0
+
+
+def monster_speed_ft(speed: dict[str, Any]) -> int:
+    """A monster's combat speed from its speed record (opendm CoS 8072, COS-214: a Stirge, walk 10
+    ft and fly 40 ft, moved 10 ft). The grid has no ground or air, so a flier moves at the faster of
+    its walk and fly speeds; swim, climb and burrow don't speed it across dry land, and count only
+    when it has neither (0 when it has no speed at all: the caller's default)."""
+    walk = max(_speed_value_ft(speed.get("walk_ft")), _speed_value_ft(speed.get("walk")))
+    fly = max(_speed_value_ft(speed.get("fly_ft")), _speed_value_ft(speed.get("fly")))
+    if walk or fly:
+        return max(walk, fly)
+    return max((_speed_value_ft(speed.get(k)) for k in ("swim_ft", "swim", "climb_ft", "climb", "burrow_ft",
+                                                         "burrow")), default=0)
+
+
 def _effective_speed(combatant: dict[str, Any], rules: RulesStore) -> int:
     if _has_modifier_flag(combatant, "speed_zero", rules):
         return 0
@@ -2125,7 +2148,7 @@ def _build_monster_combatant(
 
     speed_obj = m_rec.get("speed")
     if isinstance(speed_obj, dict):
-        speed_ft = int(speed_obj.get("walk_ft") or speed_obj.get("walk") or 30)
+        speed_ft = monster_speed_ft(speed_obj) or 30
     elif isinstance(speed_obj, int):
         speed_ft = speed_obj
     else:
@@ -4229,7 +4252,10 @@ def step(
         if eff_speed <= 0:
             return _invalid(copy.deepcopy(state), f"{actor_id} has 0 speed and cannot move.", rules)
 
-        rem = min(int(actor.get("movement_remaining_ft", eff_speed)), eff_speed)
+        # opendm CoS 8072 (COS-214): no clamp to eff_speed here. Dash (and Adrenaline Rush) add
+        # eff_speed to movement_remaining_ft, and the clamp threw that away; the turn already grants
+        # eff_speed at its start, and a Slow mid-turn lowers what's left where it's applied.
+        rem = max(0, int(actor.get("movement_remaining_ft", eff_speed)))
         stand_up = bool(intent.get("stand_up", False))
         to_pos = intent.get("to")
         if to_pos is None:
