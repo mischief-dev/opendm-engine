@@ -107,6 +107,44 @@ class UpstreamQuotaTests(_BrokerHarness):
         self.assertEqual((status, out["upstream_status"]), (502, 500))
 
 
+CAP_BODY = json.dumps({"error": {"code": 429, "status": "RESOURCE_EXHAUSTED",
+                                  "message": "this adventure's AI budget is used up"},
+                       "reason": "cap_reached"}).encode()
+
+
+class BudgetCapTests(_BrokerHarness):
+    """opendm CoS 8033: the Worker's egress says a paid game's AI budget is spent with a 429 and a
+    top-level ``reason: cap_reached``. The child must get that word, or it reads an unstated quota."""
+
+    broker = UpstreamQuotaTests.broker
+    body = UpstreamQuotaTests.body
+
+    def _cap(self, status: int, out: dict) -> None:
+        self.assertEqual((status, out["upstream_status"], out.get("reason")), (429, 429, "cap_reached"))
+        self.assertEqual(out["error"]["message"], "AI budget reached.")
+        self.assertNotIn("adventure", json.dumps(out))  # still nothing else from the body
+
+    def test_buffered_and_streamed_chat_pass_the_cap_on(self) -> None:
+        broker, store, r = self.broker(_Upstream(), stream=False)
+        broker.transport = _Buffered(429, CAP_BODY)
+        self._cap(*broker.chat(r["run_bearer"], {**self.body(), "stream": False}))
+        broker, store, r = self.broker(_ErrorStream(429, CAP_BODY))
+        self._cap(*broker.chat_stream(r["run_bearer"], self.body()))
+
+    def test_the_masters_turn_passes_the_cap_on_buffered_and_streamed(self) -> None:
+        broker, store, r = self.broker(_ErrorStream(429, CAP_BODY), stream=False, tools=True)
+        broker.transport = _Buffered(429, CAP_BODY)
+        self._cap(*broker.generate(r["run_bearer"], _master_body()))
+        broker, store, r = self.broker(_ErrorStream(429, CAP_BODY), stream=True, tools=True)
+        self._cap(*broker.generate_stream(r["run_bearer"], _master_body(stream=True)))
+
+    def test_a_provider_429_has_no_reason(self) -> None:
+        self.assertNotIn("reason", _upstream_error(429, QUOTA_BODY)[1])
+        nested = json.dumps({"error": {"code": 429, "reason": "cap_reached"}}).encode()
+        self.assertNotIn("reason", _upstream_error(429, nested)[1])  # only the top level counts
+        self.assertNotIn("reason", _upstream_error(503, CAP_BODY)[1])  # and only on a 429
+
+
 class QuotaDetailTests(unittest.TestCase):
     def test_bad_shapes_are_dropped(self) -> None:
         self.assertEqual(_quota_details(b""), [])
