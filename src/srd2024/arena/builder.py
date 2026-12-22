@@ -213,7 +213,9 @@ def compute_encounter_budget(
 def _monster_speed_ft(rec: dict[str, Any]) -> int:
     sp = rec.get("speed")
     if isinstance(sp, dict):
-        return int(sp.get("walk_ft") or sp.get("fly_ft") or sp.get("swim_ft") or 0)
+        from ..engine.combat import monster_speed_ft
+
+        return monster_speed_ft(sp)  # the speed it fights at (COS-214: a Stirge's fly 40, not walk 10)
     if isinstance(sp, (int, float)):
         return int(sp)
     return 0
