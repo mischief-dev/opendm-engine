@@ -162,14 +162,32 @@ def _quota_details(raw: bytes) -> list[dict[str, Any]]:
     return out[:4]
 
 
+def _cap_reached(raw: bytes) -> bool:
+    """Whether an upstream 429 body says, at its top level, ``"reason": "cap_reached"`` (opendm CoS 8033)."""
+    try:
+        top = json.loads(raw[:8192].decode("utf-8", errors="replace")) if raw else None
+    except ValueError:
+        return False
+    return isinstance(top, dict) and top.get("reason") == "cap_reached"
+
+
 def _upstream_error(status: int, raw: bytes = b"") -> tuple[int, dict[str, Any]]:
     """What the child gets when the provider's reply wasn't a usable success (opendm CoS 7305, 'DM hit a
     snag' on prod): a provider 429 (rate or quota) is passed on as 429, with only the quota detail
     (:func:`_quota_details`), so the client treats it as a quota error and doesn't retry a server error
-    three times. Anything else stays 502."""
+    three times. Anything else stays 502.
+
+    opendm CoS 8033: a 429 whose top-level ``reason`` is ``cap_reached`` is not the provider's quota but
+    the paid game's own AI budget (the opendm Worker's egress handler meters every call against it), so
+    that one word is passed on too: the child then ends the session with its budget notice instead of
+    calling it an unstated quota and trying its fallbacks."""
     if status == 429:
-        return 429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Model provider quota exceeded.",
-                               "details": _quota_details(raw)}, "upstream_status": 429}
+        out: dict[str, Any] = {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Model provider quota exceeded.",
+                                         "details": _quota_details(raw)}, "upstream_status": 429}
+        if _cap_reached(raw):
+            out["error"]["message"] = "AI budget reached."
+            out["reason"] = "cap_reached"
+        return 429, out
     return 502, {"error": "Model provider error.", "upstream_status": status}
 
 
