@@ -143,6 +143,7 @@ _SPEC_LYRA_L5: dict[str, Any] = {
         "burning-hands",
         "hold-person",
     ],
+    "evocation_savant": ["acid-arrow", "gust-of-wind", "tiny-hut"],  # COS-255: Evocation Savant (spellbook only)
     "hp_method": "fixed",
 }
 

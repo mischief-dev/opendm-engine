@@ -38,8 +38,11 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures" / "tie_115_fireball_vs_li
 # species_traits ["fey-ancestry"]; no roll or move changed (no Charmed save in this fight). Re-pinned for the
 # auto-crit reason (CoS 5483): the fight's two auto-crits (ghoul-4 on a Paralyzed Dorian, mummy-1 on an Unconscious
 # Aldric) now carry crit_reason/crit_condition; with those two fields removed the digest is the previous pin
-# 4da6de67..., so no roll, move or outcome changed.
-PINNED_DIGEST = "e4f4b0248429a9dda91d54766a66f98cd9a5dd52a379babbfab55af22a23960f"
+# 4da6de67..., so no roll, move or outcome changed. Re-pinned for the Evoker's level 3 features (opendm COS-255):
+# Lyra's missed cantrips now deal half damage (Potent Cantrip), and her sheet lists her Evocation Savant spells;
+# with Potent Cantrip off and that list removed the digest is the previous pin e4f4b024..., and it's still an
+# enemy win.
+PINNED_DIGEST = "750eeb02a59a00837697353705a54702da7e1835e1ea00c974b9374e8f2b306b"
 
 
 def _py311_sum(iterable, start=0):

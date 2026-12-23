@@ -3507,6 +3507,18 @@ def _update_encounter_status(state: dict[str, Any], tracker: _StepTracker | None
 # ----------------------------------------------------------------------
 
 
+#: COS-255: the Evoker's Potent Cantrip (SRD 5.2, Wizard 3).
+POTENT_CANTRIP = "evoker-potent-cantrip"
+
+
+def _potent_cantrip(actor: dict[str, Any]) -> bool:
+    """COS-255: the caster has Potent Cantrip: the feature on the sheet, or an Evoker of level 3 or more."""
+    feats = {strip_prefix(str(f)) for f in (actor.get("features") or [])}
+    if POTENT_CANTRIP in feats:
+        return True
+    return strip_prefix(str(actor.get("subclass") or "")) == "evoker" and int(actor.get("level") or 0) >= 3
+
+
 def _cantrip_scaled_dice(base_dice: str, scaling: dict[str, Any] | None, caster_level: int) -> str:
     tiers = (scaling or {}).get("cantrip_tiers")
     if not isinstance(tiers, dict) or not tiers:
@@ -5359,6 +5371,25 @@ def step(
                 cover_txt = f" [{_COVER_LABELS[cover_kind]} +{cover_bonus} AC]" if (cover_bonus > 0 and cover_kind) else ""
 
                 if not hit:
+                    potent = (_potent_cantrip(actor) and spell_level == 0) and [
+                        {"amount": max(0, int(rng.roll_dice_expr(_spell_attack_part_dice(
+                            d_idx, str(d["dice"]), spell_slug, spell_level, scaling, caster_level, upcast
+                        ), crit=False)["total"]) + (spell_mod if d.get("add_spell_mod") else 0)) // 2,
+                         "type": strip_prefix(d["type"])}
+                        for d_idx, d in enumerate(dmg_list)
+                    ]
+                    if potent:  # COS-255: Potent Cantrip (Evoker 3): half the damage, no other effect
+                        pre_miss_hooks = len(tracker.hooks)
+                        eff_dmg = _apply_damage_parts(s, tid, potent, rules, rng, tracker, source_id=actor_id)
+                        tracker.emit("potent_cantrip", actor_id=actor_id, target_id=tid, spell=spell_slug,
+                                     trigger="miss", damage=eff_dmg)
+                        dtype_txt = "/".join(dict.fromkeys(p["type"] for p in potent))
+                        tracker.hooks.insert(
+                            pre_miss_hooks,
+                            f"{actor['name']} misses {t['name']} with {spell_name} ({total_to_hit} vs AC {t_ac}{cover_txt}); "
+                            f"Potent Cantrip: {t['name']} still takes {eff_dmg} {dtype_txt} damage (half, no other effect).",
+                        )
+                        continue
                     tracker.hook(
                         f"{actor['name']} misses {t['name']} with {spell_name} ({total_to_hit} vs AC {t_ac}{cover_txt})."
                     )
@@ -5505,9 +5536,12 @@ def step(
                     cov_note = ""
                 save_dmg_hook_emitted = False
                 if rolled_parts:
+                    # COS-255: Potent Cantrip (Evoker 3): a cantrip's save made still costs half, nothing more
+                    potent = bool(save_ev["success"] and spell_level == 0 and on_success != "half"
+                                  and _potent_cantrip(actor))
                     if not save_ev["success"]:
                         adj = [{"amount": p["amount"], "type": p["type"]} for p in rolled_parts]
-                    elif on_success == "half":
+                    elif on_success == "half" or potent:
                         adj = [{"amount": p["amount"] // 2, "type": p["type"]} for p in rolled_parts]
                     else:
                         adj = []
@@ -5515,10 +5549,14 @@ def step(
                         pre_save_hooks = len(tracker.hooks)
                         eff = _apply_damage_parts(s, tid, adj, rules, rng, tracker, source_id=actor_id)
                         dtype_txt = "/".join(dict.fromkeys(p["type"] for p in adj))
+                        if potent:
+                            tracker.emit("potent_cantrip", actor_id=actor_id, target_id=tid, spell=spell_slug,
+                                         trigger="save", damage=eff)
                         tracker.hooks.insert(
                             pre_save_hooks,
                             f"{actor['name']} casts {spell_name} (DC {spell_dc} {save_ab.upper()}{cov_note}): "
-                            f"{t_name} {'succeeds' if save_ev['success'] else 'fails'} and takes {eff} {dtype_txt} damage.",
+                            f"{t_name} {'succeeds' if save_ev['success'] else 'fails'} and takes {eff} {dtype_txt} damage"
+                            + (" (Potent Cantrip: half, no other effect)." if potent else "."),
                         )
                         save_dmg_hook_emitted = True
                     else:

@@ -464,6 +464,7 @@ def _pc_archetype_specs() -> list[dict[str, Any]]:
                 "longstrider",
                 "haste",
             ],
+            "evocation_savant": ["acid-arrow", "gust-of-wind", "tiny-hut"],  # COS-255
             "hp_method": "fixed",
         },
         {

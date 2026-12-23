@@ -224,7 +224,7 @@ class TestSubclassCoverageGrading(unittest.TestCase):
         sc_cov = cov_doc["summary"]["subclass_coverage"]
         self.assertEqual(
             sc_cov,
-            {"total": 12, "full": 0, "partial": 1, "narrative": 11, "executable_pct": 8.3},
+            {"total": 12, "full": 0, "partial": 2, "narrative": 10, "executable_pct": 16.7},  # COS-255: + evoker
         )
         self.assertEqual(len(cov_doc["subclass_entities"]), 12)
 
@@ -242,7 +242,7 @@ class TestSubclassCoverageGrading(unittest.TestCase):
         )
 
         for slug, sc in subclasses.items():
-            if slug == "life-domain":
+            if slug in ("life-domain", "evoker"):  # COS-255: the Evoker's level 3 features are modeled
                 continue
             self.assertEqual(sc["coverage"], "narrative", f"{slug} should be narrative")
             self.assertEqual(sc["provenance"]["modeled_features"], [])

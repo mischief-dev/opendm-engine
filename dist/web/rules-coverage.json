@@ -6786,12 +6786,10 @@
       ]
     },
     {
-      "coverage": "narrative",
+      "coverage": "partial",
       "id": "subclasses:evoker",
       "name": "Evoker",
       "unmodeled_clauses": [
-        "feature:evoker-evocation-savant",
-        "feature:evoker-potent-cantrip",
         "feature:evoker-sculpt-spells",
         "feature:evoker-empowered-evocation",
         "feature:evoker-overchannel"
@@ -6930,10 +6928,10 @@
     "narrative": 212,
     "partial": 384,
     "subclass_coverage": {
-      "executable_pct": 8.3,
+      "executable_pct": 16.7,
       "full": 0,
-      "narrative": 11,
-      "partial": 1,
+      "narrative": 10,
+      "partial": 2,
       "total": 12
     },
     "total_compiled": 885

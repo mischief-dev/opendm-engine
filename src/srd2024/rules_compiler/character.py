@@ -105,6 +105,10 @@ def _compile_classes(en_dir: Path, raw_levels: list[dict[str, Any]]) -> dict[str
 
 
 _MODELED_SUBCLASS_FEATURES: dict[str, tuple[str, ...]] = {
+    "evoker": (  # COS-255
+        "evoker-evocation-savant",
+        "evoker-potent-cantrip",
+    ),
     "life-domain": (
         "life-disciple-of-life",
         "life-preserve-life",
