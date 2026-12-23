@@ -376,11 +376,9 @@ def _validate_evocation_savant(
             errors.append(_issue("spell_level_too_high" if lvl > cap else "not_a_leveled_spell", path,
                                  f"'{slug}' is level {lvl}; this Evocation Savant spell must be level 1 to {cap}."))
             continue
-        if slug in out:
-            errors.append(_issue("duplicate_spell", path, f"'{slug}' is chosen twice."))
-            continue
-        out.append(slug)
-    if len(raw) > allowed:
+        if slug not in out:  # a repeat is skipped, as in prepared_spells
+            out.append(slug)
+    if len(dict.fromkeys(strip_prefix(str(x)) for x in raw)) > allowed:
         errors.append(_issue("evocation_savant_limit_exceeded", "evocation_savant",
                              f"Evocation Savant gives {allowed} free spells at level {level} (got {len(raw)})."))
     elif len(out) < allowed:

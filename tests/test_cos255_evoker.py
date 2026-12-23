@@ -208,7 +208,6 @@ class TestEvocationSavant(_Rules, unittest.TestCase):
             "not_a_wizard_evocation_spell": ["sleep", "shatter"],  # Enchantment
             "spell_level_too_high": ["fireball", "shatter"],  # level 3 at level 3
             "not_a_leveled_spell": ["fire-bolt", "shatter"],  # a cantrip
-            "duplicate_spell": ["shatter", "shatter"],
             "evocation_savant_limit_exceeded": ["shatter", "scorching-ray", "magic-missile"],
             "unknown_spell": ["no-such-spell", "shatter"],
         }
@@ -216,6 +215,9 @@ class TestEvocationSavant(_Rules, unittest.TestCase):
             res = compile_character(_spec(evocation_savant=picks), self.rules)
             self.assertFalse(res["valid"], code)
             self.assertIn(code, _codes(res["errors"]), code)
+        twice = compile_character(_spec(evocation_savant=["shatter", "shatter", "scorching-ray"]), self.rules)
+        self.assertTrue(twice["valid"], twice["errors"])  # a repeat is skipped, as in prepared_spells
+        self.assertEqual(twice["statblock"]["spellcasting"]["evocation_savant"], ["shatter", "scorching-ray"])
         res = compile_character(_spec(evocation_savant="shatter"), self.rules)
         self.assertIn("invalid_evocation_savant", _codes(res["errors"]))
 
