@@ -430,8 +430,11 @@ def _validate_evocation_savant(
             errors.append(_issue("not_a_wizard_evocation_spell", path,
                                  f"Evocation Savant takes Wizard spells of the Evocation school; '{slug}' isn't one."))
             continue
-        if lvl < 1 or lvl > max_slot_level:
-            errors.append(_issue("spell_level_too_high" if lvl > max_slot_level else "not_a_leveled_spell", path,
+        if lvl < 1:
+            errors.append(_issue("not_a_leveled_spell", path, f"'{slug}' is a cantrip; Evocation Savant takes leveled spells."))
+            continue
+        if lvl > max_slot_level:
+            errors.append(_issue("spell_level_too_high", path,
                                  f"'{slug}' is level {lvl}; an Evocation Savant spell must be level 1 to {max_slot_level}."))
             continue
         if slug not in out:  # a repeat is skipped, as in prepared_spells
