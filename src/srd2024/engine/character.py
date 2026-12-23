@@ -397,7 +397,8 @@ def _validate_evocation_savant(
     warnings: list[dict[str, Any]],
 ) -> list[str]:
     """COS-255: validate `evocation_savant` (a list of spell slugs) and return the valid ones. Each must be a
-    Wizard spell of the Evocation school, of a level she has slots for (1-2 for the first two). None given
+    Wizard spell of the Evocation school, of a level she has slots for; in any order, two are of level 1-2 and
+    each other of a new slot level she gained or lower. None given
     for an Evoker of level 3+ is a warning (the free spells are still unchosen), never an error, so older
     characters stay valid."""
     allowed = evocation_savant_allowance(class_slug, subclass_slug, level, max_slot_level)
@@ -415,6 +416,7 @@ def _validate_evocation_savant(
                                  "Only a Wizard (Evoker) of level 3 or more has Evocation Savant."))
         return []
     out: list[str] = []
+    levels: dict[str, int] = {}
     for idx, rs in enumerate(raw):
         path = f"evocation_savant[{idx}]"
         slug = strip_prefix(str(rs))
@@ -428,13 +430,22 @@ def _validate_evocation_savant(
             errors.append(_issue("not_a_wizard_evocation_spell", path,
                                  f"Evocation Savant takes Wizard spells of the Evocation school; '{slug}' isn't one."))
             continue
-        cap = 2 if idx < 2 else max_slot_level
-        if lvl < 1 or lvl > cap:
-            errors.append(_issue("spell_level_too_high" if lvl > cap else "not_a_leveled_spell", path,
-                                 f"'{slug}' is level {lvl}; this Evocation Savant spell must be level 1 to {cap}."))
+        if lvl < 1 or lvl > max_slot_level:
+            errors.append(_issue("spell_level_too_high" if lvl > max_slot_level else "not_a_leveled_spell", path,
+                                 f"'{slug}' is level {lvl}; an Evocation Savant spell must be level 1 to {max_slot_level}."))
             continue
         if slug not in out:  # a repeat is skipped, as in prepared_spells
             out.append(slug)
+            levels[slug] = lvl
+    # In any order: two of level 1-2 (the ones from level 3), then one up to each new slot level (3, 4, ...).
+    # Lowest first, the i-th may be at most [2, 2, 3, 4, ...][i].
+    for i, lvl in enumerate(sorted(levels.values())):
+        cap = 2 if i < 2 else i + 1
+        if lvl > cap:
+            errors.append(_issue("spell_level_too_high", "evocation_savant",
+                                 "Evocation Savant's first two free spells are of level 1 or 2, and each later one is "
+                                 "of the new slot level gained or lower; these are too high."))
+            break
     if len(dict.fromkeys(strip_prefix(str(x)) for x in raw)) > allowed:
         errors.append(_issue("evocation_savant_limit_exceeded", "evocation_savant",
                              f"Evocation Savant gives {allowed} free spells at level {level} (got {len(raw)})."))

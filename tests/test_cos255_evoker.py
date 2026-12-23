@@ -234,6 +234,10 @@ class TestEvocationSavant(_Rules, unittest.TestCase):
         res = compile_character(spec, self.rules)
         self.assertTrue(res["valid"], res["errors"])
         self.assertEqual(res["statblock"]["spellcasting"]["evocation_savant"], ["scorching-ray", "shatter", "fireball"])
+        anyorder = compile_character({**spec, "evocation_savant": ["fireball", "shatter", "scorching-ray"]}, self.rules)
+        self.assertTrue(anyorder["valid"], anyorder["errors"])  # the level 3 one needn't come last
+        two_high = compile_character({**spec, "evocation_savant": ["fireball", "lightning-bolt", "shatter"]}, self.rules)
+        self.assertEqual(_codes(two_high["errors"]), ["spell_level_too_high"])  # only one of level 3 at level 5
         four = compile_character({**spec, "evocation_savant": ["scorching-ray", "shatter", "fireball", "lightning-bolt"]},
                                  self.rules)
         self.assertIn("evocation_savant_limit_exceeded", _codes(four["errors"]))
