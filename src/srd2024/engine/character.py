@@ -315,6 +315,80 @@ def _extract_level_slots(spellcasting_block: dict[str, Any] | None) -> dict[str,
     return dict(sorted(slots.items(), key=lambda kv: int(kv[0])))
 
 
+#: COS-255: the Evoker's Evocation Savant (SRD 5.2, Wizard 3).
+EVOCATION_SAVANT = "evoker-evocation-savant"
+
+
+def evocation_savant_allowance(class_slug: str | None, subclass_slug: str | None, level: int,
+                               max_slot_level: int) -> int:
+    """COS-255: how many free Evocation spells Evocation Savant has given by now: 0 unless a Wizard (Evoker)
+    of level 3+; else two at level 3 (her slots then go to level 2) and one per new slot level since, which
+    is her highest slot level."""
+    if class_slug != "wizard" or subclass_slug != "evoker" or level < 3:
+        return 0
+    return max(2, int(max_slot_level))
+
+
+def _validate_evocation_savant(
+    raw: Any,
+    class_slug: str | None,
+    subclass_slug: str | None,
+    level: int,
+    max_slot_level: int,
+    rules: RulesStore,
+    errors: list[dict[str, Any]],
+    warnings: list[dict[str, Any]],
+) -> list[str]:
+    """COS-255: validate `evocation_savant` (a list of spell slugs) and return the valid ones. Each must be a
+    Wizard spell of the Evocation school, of a level she has slots for (1-2 for the first two). None given
+    for an Evoker of level 3+ is a warning (the free spells are still unchosen), never an error, so older
+    characters stay valid."""
+    allowed = evocation_savant_allowance(class_slug, subclass_slug, level, max_slot_level)
+    if raw is None:
+        if allowed:
+            warnings.append(_issue("evocation_savant_unselected", "evocation_savant",
+                                   f"Evocation Savant gives {allowed} free Evocation spells; none are chosen."))
+        return []
+    if not isinstance(raw, list):
+        errors.append(_issue("invalid_evocation_savant", "evocation_savant", "'evocation_savant' must be a list of spells."))
+        return []
+    if not allowed:
+        if raw:
+            errors.append(_issue("evocation_savant_not_evoker", "evocation_savant",
+                                 "Only a Wizard (Evoker) of level 3 or more has Evocation Savant."))
+        return []
+    out: list[str] = []
+    for idx, rs in enumerate(raw):
+        path = f"evocation_savant[{idx}]"
+        slug = strip_prefix(str(rs))
+        rec = rules.get_spell(slug)
+        if rec is None:
+            errors.append(_issue("unknown_spell", path, f"Unknown spell '{rs}'."))
+            continue
+        lvl = int(rec.get("level", 0))
+        classes = {_extract_slug(c) for c in (rec.get("classes") or [])}
+        if "wizard" not in classes or _extract_slug(rec.get("school") or "") != "evocation":
+            errors.append(_issue("not_a_wizard_evocation_spell", path,
+                                 f"Evocation Savant takes Wizard spells of the Evocation school; '{slug}' isn't one."))
+            continue
+        cap = 2 if idx < 2 else max_slot_level
+        if lvl < 1 or lvl > cap:
+            errors.append(_issue("spell_level_too_high" if lvl > cap else "not_a_leveled_spell", path,
+                                 f"'{slug}' is level {lvl}; this Evocation Savant spell must be level 1 to {cap}."))
+            continue
+        if slug in out:
+            errors.append(_issue("duplicate_spell", path, f"'{slug}' is chosen twice."))
+            continue
+        out.append(slug)
+    if len(raw) > allowed:
+        errors.append(_issue("evocation_savant_limit_exceeded", "evocation_savant",
+                             f"Evocation Savant gives {allowed} free spells at level {level} (got {len(raw)})."))
+    elif len(out) < allowed:
+        warnings.append(_issue("evocation_savant_under_selected", "evocation_savant",
+                               f"Evocation Savant gives {allowed} free Evocation spells ({len(out)} chosen)."))
+    return out
+
+
 def _validate_feat_spells(
     raw: Any,
     chosen_feats: list[str],
@@ -1392,6 +1466,13 @@ def compile_character(spec: dict[str, Any], rules: RulesStore) -> dict[str, Any]
                 )
             )
 
+    # COS-255: Evocation Savant (Evoker 3) adds Wizard Evocation spells to the spellbook for free: two of
+    # level 1-2 at level 3, and one more for each new level of slots after that, each of a level she has
+    # slots for. They are spellbook spells, not prepared ones: they don't count toward the limit.
+    validated_savant = _validate_evocation_savant(
+        spec.get("evocation_savant"), class_slug, subclass_slug, level, max_castable_level, rules, errors, warnings
+    )
+
     # Magic Initiate feat spells (#8). They are chosen per feat pick, are separate from the class's
     # cantrips/prepared spells, and don't count toward the class limits.
     bg_mi_list = None
@@ -1679,6 +1760,8 @@ def compile_character(spec: dict[str, Any], rules: RulesStore) -> dict[str, Any]
             "cantrips": validated_cantrips,
             "prepared_spells": validated_prepared,
         }
+        if validated_savant:
+            spellcasting_out["evocation_savant"] = validated_savant
 
     # Feat spellcasting (#8): DC and attack bonus come from the feat's ability, not the class's.
     feat_spellcasting_out: list[dict[str, Any]] = []
