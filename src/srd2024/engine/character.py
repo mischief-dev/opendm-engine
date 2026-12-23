@@ -329,6 +329,63 @@ def evocation_savant_allowance(class_slug: str | None, subclass_slug: str | None
     return max(2, int(max_slot_level))
 
 
+#: COS-255: the free Evocation spells a default pick prefers, best first; any other Wizard Evocation spell
+#: of the level follows by name.
+EVOCATION_SAVANT_PREFERRED = (
+    "magic-missile", "burning-hands", "thunderwave", "chromatic-orb",
+    "scorching-ray", "shatter", "acid-arrow", "gust-of-wind", "darkness", "continual-flame",
+    "fireball", "lightning-bolt", "ice-storm", "wall-of-fire", "fire-shield", "cone-of-cold", "wall-of-force",
+)
+
+
+def wizard_evocation_spells(rules: RulesStore, level: int) -> list[str]:
+    """COS-255: the Wizard spells of the Evocation school of ``level``, preferred first, then by name."""
+    out = []
+    for slug, rec in rules.all_spells().items():
+        slug = strip_prefix(str(slug))
+        if int(rec.get("level", -1)) == level and "wizard" in {_extract_slug(c) for c in (rec.get("classes") or [])} \
+                and _extract_slug(rec.get("school") or "") == "evocation":
+            out.append(slug)
+    rank = {s: i for i, s in enumerate(EVOCATION_SAVANT_PREFERRED)}
+    return sorted(out, key=lambda x: (rank.get(x, len(rank)), x))
+
+
+def slot_ceiling(rules: RulesStore, class_slug: str, level: int) -> int:
+    """The highest spell slot level ``class_slug`` has at ``level`` (0: none)."""
+    rec = rules.get_level(f"{class_slug}-{int(level)}") or {}
+    return max((int(k) for k in _extract_level_slots(rec.get("spellcasting")).keys()), default=0)
+
+
+def default_evocation_savant(rules: RulesStore, level: int, have: list[str] | tuple[str, ...] = (), *,
+                             subclass: str | None = "evoker", class_slug: str = "wizard",
+                             kept: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """COS-255: a whole default Evocation Savant pick for a Wizard (Evoker) of ``level``: ``kept`` (what she
+    chose before) and then, for what's still owed, two of level 2 (else 1) and one of each new slot level
+    from 3 up, never one she already has prepared (``have``) while another will do."""
+    top = slot_ceiling(rules, class_slug, level)
+    allowed = evocation_savant_allowance(class_slug, subclass, level, top)
+    out = [strip_prefix(str(x)) for x in kept][:allowed]
+    owned = set(strip_prefix(str(x)) for x in have) | set(out)
+
+    def pick(levels: list[int]) -> str | None:
+        for prepared_ok in (False, True):
+            for lv in levels:
+                for sp in wizard_evocation_spells(rules, lv):
+                    if sp not in out and (prepared_ok or sp not in owned):
+                        return sp
+        return None
+
+    while len(out) < allowed:
+        i = len(out)
+        first = min(top, i + 1)
+        levels = [2, 1] if i < 2 else [first, *range(first - 1, 0, -1)]
+        sp = pick(levels)
+        if sp is None:
+            break
+        out.append(sp)
+    return out
+
+
 def _validate_evocation_savant(
     raw: Any,
     class_slug: str | None,

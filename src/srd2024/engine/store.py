@@ -312,6 +312,10 @@ class RulesStore:
     def get_spell(self, identifier: str) -> dict[str, Any] | None:
         return self._get_top_entry("spells", identifier)
 
+    def all_spells(self) -> dict[str, dict[str, Any]]:
+        """Every compiled spell by slug (COS-255: the Evoker's free Evocation spells are chosen from them)."""
+        return dict(self._data.get("spells") or {})
+
     def get_monster(self, identifier: str) -> dict[str, Any] | None:
         return self._get_top_entry("monsters", identifier)
 

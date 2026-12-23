@@ -20,7 +20,7 @@ import copy
 import re
 from typing import Any
 
-from srd2024.engine.character import compile_character
+from srd2024.engine.character import compile_character, default_evocation_savant
 from srd2024.engine.combat import in_bounds, is_wall, validate_bounds, validate_terrain
 from srd2024.engine.store import RulesStore, strip_prefix
 
@@ -841,6 +841,9 @@ def build_pc_preset(
         spec["extra_origin_feat"] = defn["extra_origin_feat"]
     if defn.get("feat_spells"):
         spec["feat_spells"] = copy.deepcopy(defn["feat_spells"])
+    savant = default_evocation_savant(store, int(level), prepared, subclass=spec["subclass"], class_slug=class_slug)
+    if savant:  # COS-255: the Evoker's free Evocation spells
+        spec["evocation_savant"] = savant
     if masteries:
         spec["weapon_mastery_weapons"] = masteries
     fs = defn.get("fighting_style")

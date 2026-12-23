@@ -169,6 +169,7 @@ COMBAT_EVENT_TYPES: tuple[str, ...] = (
     "opportunity_attack",
     "pc_stabilized",
     "pc_unconscious",
+    "potent_cantrip",  # opendm COS-255: an Evoker's cantrip missed or was saved against, for half
     "rage_ended",
     "rage_extended",
     "reaction_parry",
