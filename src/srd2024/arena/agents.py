@@ -2214,6 +2214,7 @@ class HeuristicTacticalDriver:
             occupied=_occupied_squares(observation),
             bounds=bounds,
             terrain=terrain,
+            focus=str(observation.get("focus_target_id") or "") or None,
         )
         if weapon_decision is not None:
             return weapon_decision
@@ -2922,7 +2923,11 @@ class HeuristicTacticalDriver:
         occupied: set[tuple[int, int]] | None = None,
         bounds: dict[str, int] | None = None,
         terrain: dict[str, Any] | None = None,
+        focus: str | None = None,
     ) -> AgentDecision | None:
+        """`focus` (opendm COS-388): the target the party's player called. It ranks first among the
+        targets this turn can legally reach (in reach, after a move, or in range of a shot); when it
+        can't be reached, the choice is as without it."""
         weapons = list(self_data.get("weapons") or [])
         if not weapons:
             return None
@@ -3000,7 +3005,8 @@ class HeuristicTacticalDriver:
         ]
 
         # Prioritize targets.
-        ranked_enemies = sorted(enemies, key=lambda e: self._target_priority(e, self_pos), reverse=True)
+        ranked_enemies = sorted(enemies, key=lambda e: (bool(focus) and str(e["id"]) == focus,
+                                                        self._target_priority(e, self_pos)), reverse=True)
         top_target = ranked_enemies[0]
 
         # If we are a melee/skirmisher PC and no enemy is within 5 ft (and LoS), move into 5 ft if reachable!
@@ -3010,7 +3016,12 @@ class HeuristicTacticalDriver:
             if distance_ft(self_pos, e["position"]) <= 5 and has_line_of_sight(self_pos, e["position"], terrain)
         ]
         # opendm COS-388: the best shot she has from here, if any (range, line of sight, not immune)
-        best_ranged = self._best_ranged_attack(ranged_wps, ranked_enemies, self_pos, terrain) if ranged_wps else None
+        best_ranged = None
+        if ranged_wps and focus:  # the called target, when a shot can reach it
+            best_ranged = self._best_ranged_attack(ranged_wps, [e for e in ranked_enemies if str(e["id"]) == focus],
+                                                   self_pos, terrain)
+        if ranged_wps and best_ranged is None:
+            best_ranged = self._best_ranged_attack(ranged_wps, ranked_enemies, self_pos, terrain)
         if not in_melee and melee_wps and rem_move >= 5 and speed > 0 and "frightened" not in conds:
             # Prefer a priority target we can actually reach within remaining movement!
             reachable = [e for e in ranked_enemies if distance_ft(self_pos, e["position"]) - 5 <= rem_move]
@@ -3030,6 +3041,9 @@ class HeuristicTacticalDriver:
             # leaves another enemy's reach (an Opportunity Attack): shoot. (3) The melee blow she'd walk
             # in for scores no better than the shot (existing damage, mastery and target scoring; a tie
             # goes to the shot, the same damage without the exposure).
+            focus_shot = bool(focus) and best_ranged is not None and str(best_ranged[2]["id"]) == focus
+            if dest != self_pos and focus_shot and str(move_target["id"]) != focus:
+                dest = self_pos  # the called target is out of reach this turn but not out of range: shoot it
             if dest != self_pos and best_ranged is not None:
                 if not reachable or self._approach_provokes(self_pos, dest, enemies, rem_move, occupied=occupied,
                                                             bounds=bounds, terrain=terrain, is_prone=is_prone):

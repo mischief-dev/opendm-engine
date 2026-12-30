@@ -35,7 +35,8 @@ class DriverRangedTests(unittest.TestCase):
         cls.wren = _rogue(cls.rules, ["shortsword", "dagger", "shortbow"], ["shortsword", "dagger"])
 
     def _decide(self, pc: dict[str, Any], foes: list[tuple[str, str, tuple[int, int]]], *,
-                bounds: dict[str, int] | None = None, hp: dict[str, int] | None = None) -> dict[str, Any]:
+                bounds: dict[str, int] | None = None, hp: dict[str, int] | None = None,
+                focus: str | None = None) -> dict[str, Any]:
         st = _start(self.rules, [
             {"id": "pc", "side": "party", "statblock": pc, "position": {"x": 0, "y": 0}},
             *({"id": fid, "side": "enemy", "monster": mon, "position": {"x": x, "y": y}} for fid, mon, (x, y) in foes),
@@ -44,6 +45,8 @@ class DriverRangedTests(unittest.TestCase):
             st["combatants"][fid]["hp"] = n
         obs = build_observation(st, "pc", {"id": "e", "name": "", "description": ""}, {"party": [], "enemy": []},
                                 [], {}, self.rules)
+        if focus is not None:
+            obs["focus_target_id"] = focus
         return HeuristicTacticalDriver(self.rules).decide(obs).intent
 
     def test_1_out_of_reach_this_turn_she_shoots_instead_of_walking_nowhere(self) -> None:
@@ -80,6 +83,39 @@ class DriverRangedTests(unittest.TestCase):
     def test_in_melee_she_still_strikes(self) -> None:
         intent = self._decide(self.wren, [("skel", "skeleton", (5, 0))])
         self.assertEqual((intent["type"], intent.get("weapon")), ("attack", "shortsword"))
+
+
+class DriverFocusTests(unittest.TestCase):
+    """opendm COS-388 (10a): the target the player called ("target the archer first") ranks first
+    among the targets her turn can legally reach; out of reach, the choice is as without it."""
+
+    setUpClass = DriverRangedTests.__dict__["setUpClass"]
+    _decide = DriverRangedTests._decide
+
+    def test_a_called_target_in_reach_after_a_move_is_the_one_she_closes_on(self) -> None:
+        foes = [("near", "skeleton", (10, 0)), ("far", "skeleton", (0, 20))]
+        self.assertEqual(self._decide(self.wren, foes, hp={"near": 3})["to"], {"x": 5, "y": 0})  # the hurt one
+        intent = self._decide(self.wren, foes, hp={"near": 3}, focus="far")
+        self.assertEqual(intent, {"type": "move", "actor_id": "pc", "to": {"x": 0, "y": 15}})
+
+    def test_a_called_target_out_of_reach_but_in_range_is_shot(self) -> None:
+        foes = [("near", "skeleton", (25, 0)), ("archer", "skeleton", (0, 50))]
+        self.assertEqual(self._decide(self.wren, foes, hp={"near": 3})["type"], "move")  # closes on the hurt one
+        intent = self._decide(self.wren, foes, hp={"near": 3}, focus="archer")
+        self.assertEqual((intent["type"], intent.get("weapon"), intent.get("target_id")),
+                         ("attack", "shortbow", "archer"))
+
+    def test_a_called_target_at_long_range_is_still_shot(self) -> None:
+        foes = [("near", "skeleton", (25, 0)), ("archer", "skeleton", (0, 150))]  # past 80 ft, inside 320
+        intent = self._decide(self.wren, foes, hp={"near": 3}, focus="archer")
+        self.assertEqual((intent.get("weapon"), intent.get("target_id")), ("shortbow", "archer"))
+
+    def test_a_called_target_out_of_reach_and_range_changes_nothing(self) -> None:
+        foes = [("near", "skeleton", (25, 0)), ("archer", "skeleton", (0, 400))]  # past the bow's 320 ft
+        self.assertEqual(self._decide(self.wren, foes, hp={"near": 3}, focus="archer"),
+                         self._decide(self.wren, foes, hp={"near": 3}))
+        blind = [("near", "skeleton", (25, 0))]
+        self.assertEqual(self._decide(self.wren, blind, focus="ghost"), self._decide(self.wren, blind))  # unknown id
 
 
 if __name__ == "__main__":
