@@ -1,13 +1,13 @@
 {
  "final": {
-  "digest": "1f86e7e7e8de6e047a8ebac0d0077197e4865d16c3e209b7d3d889a37c4cc328",
-  "event_id": 127,
+  "digest": "29853bc739f60efabe9096fab0b3bf6dc925a93a2a75ac505479d8105fcce6c4",
+  "event_id": 111,
   "mode": "ended",
   "resolution": {
    "outcome": "choice",
    "resolution_id": "wren-handed-over"
   },
-  "turn": 68
+  "turn": 65
  },
  "kind": "dm_exploration",
  "module_id": "lamplighters-vault",
@@ -100,20 +100,9 @@
   {
    "intent": {
     "actor_id": "bram",
-    "to": {
-     "x": 45,
-     "y": 30
-    },
-    "type": "move"
-   },
-   "kind": "intent"
-  },
-  {
-   "intent": {
-    "actor_id": "bram",
     "target_id": "goblin-a",
     "type": "attack",
-    "weapon": "longsword"
+    "weapon": "javelin"
    },
    "kind": "intent"
   },
@@ -130,6 +119,7 @@
     "slot_level": 1,
     "spell": "bless",
     "target_ids": [
+     "bram",
      "talia",
      "aldric"
     ],
@@ -165,7 +155,7 @@
   },
   {
    "intent": {
-    "action": "Scimitar",
+    "action": "Shortbow",
     "actor_id": "goblin-a",
     "target_ids": [
      "bram"
@@ -204,7 +194,7 @@
     "actor_id": "bram",
     "target_id": "goblin-a",
     "type": "attack",
-    "weapon": "longsword"
+    "weapon": "javelin"
    },
    "kind": "intent"
   },
@@ -247,7 +237,7 @@
     "actor_id": "talia",
     "to": {
      "x": 45,
-     "y": 25
+     "y": 40
     },
     "type": "move"
    },
@@ -259,114 +249,9 @@
     "slot_level": 1,
     "spell": "magic-missile",
     "target_ids": [
-     "goblin-a"
+     "goblin-b"
     ],
     "type": "cast_spell"
-   },
-   "kind": "intent"
-  },
-  {
-   "intent": {
-    "actor_id": "talia",
-    "type": "end_turn"
-   },
-   "kind": "intent"
-  },
-  {
-   "intent": {
-    "action": "Shortbow",
-    "actor_id": "goblin-b",
-    "target_ids": [
-     "bram"
-    ],
-    "type": "attack"
-   },
-   "kind": "intent"
-  },
-  {
-   "intent": {
-    "actor_id": "goblin-b",
-    "type": "end_turn"
-   },
-   "kind": "intent"
-  },
-  {
-   "intent": {
-    "actor_id": "bram",
-    "feature": "second_wind",
-    "type": "class_feature"
-   },
-   "kind": "intent"
-  },
-  {
-   "intent": {
-    "actor_id": "bram",
-    "to": {
-     "x": 50,
-     "y": 35
-    },
-    "type": "move"
-   },
-   "kind": "intent"
-  },
-  {
-   "intent": {
-    "actor_id": "bram",
-    "target_id": "goblin-b",
-    "type": "attack",
-    "weapon": "longsword"
-   },
-   "kind": "intent"
-  },
-  {
-   "intent": {
-    "actor_id": "bram",
-    "type": "end_turn"
-   },
-   "kind": "intent"
-  },
-  {
-   "intent": {
-    "actor_id": "aldric",
-    "to": {
-     "x": 50,
-     "y": 40
-    },
-    "type": "move"
-   },
-   "kind": "intent"
-  },
-  {
-   "intent": {
-    "actor_id": "aldric",
-    "target_id": "goblin-b",
-    "type": "attack",
-    "weapon": "longsword"
-   },
-   "kind": "intent"
-  },
-  {
-   "intent": {
-    "actor_id": "talia",
-    "type": "wait"
-   },
-   "kind": "intent"
-  },
-  {
-   "intent": {
-    "actor_id": "aldric",
-    "type": "wait"
-   },
-   "kind": "intent"
-  },
-  {
-   "intent": {
-    "actor_id": "bram",
-    "to": {
-     "x": 30,
-     "y": 30
-    },
-    "type": "move"
    },
    "kind": "intent"
   },
