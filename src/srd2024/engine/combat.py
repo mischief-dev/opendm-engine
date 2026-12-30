@@ -3464,7 +3464,12 @@ def compute_legal_actions(state: dict[str, Any], rules: RulesStore) -> dict[str,
     return out
 
 
-def _invalid(state: dict[str, Any], message: str, rules: RulesStore) -> dict[str, Any]:
+#: opendm COS-388 (CoS 9436): structured refusal codes, so a caller never reads the message's words
+NO_ACTION_CODE = "no_action"
+NO_BONUS_ACTION_CODE = "no_bonus_action"
+
+
+def _invalid(state: dict[str, Any], message: str, rules: RulesStore, code: str | None = None) -> dict[str, Any]:
     diff: dict[str, Any] = {
         "hp_changes": [],
         "condition_changes": [],
@@ -3475,7 +3480,7 @@ def _invalid(state: dict[str, Any], message: str, rules: RulesStore) -> dict[str
     }
     if isinstance(state, dict) and int(state.get("state_shape_version", 1)) >= 3:
         diff["resource_changes"] = []
-    return {
+    out = {
         "status": "invalid_intent",
         "error": message,
         "events": [],
@@ -3484,6 +3489,9 @@ def _invalid(state: dict[str, Any], message: str, rules: RulesStore) -> dict[str
         "legal_actions": compute_legal_actions(state, rules) if state else {},
         "narrative_hooks": [],
     }
+    if code is not None:
+        out["error_code"] = code
+    return out
 
 
 def _update_encounter_status(state: dict[str, Any], tracker: _StepTracker | None = None) -> None:
@@ -4464,7 +4472,7 @@ def step(
             if m_action is None:
                 return _invalid(copy.deepcopy(state), f"Monster '{actor_id}' has no action '{act_name}'.", rules)
             if not _consume_non_magic_action(actor["turn_resources"]):
-                return _invalid(copy.deepcopy(state), f"{actor_id} has no Action remaining this turn.", rules)
+                return _invalid(copy.deepcopy(state), f"{actor_id} has no Action remaining this turn.", rules, code=NO_ACTION_CODE)
             ok, err_msg = _resolve_monster_action(
                 s,
                 actor_id,
@@ -4578,7 +4586,7 @@ def step(
                 tracker.emit("mastery_triggered", mastery="nick", actor_id=actor_id, weapon=w_slug, bonus_action_preserved=res.get("bonus_action", True))
             else:
                 if not res.get("bonus_action"):
-                    return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining for off-hand attack.", rules)
+                    return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining for off-hand attack.", rules, code=NO_BONUS_ACTION_CODE)
                 res["bonus_action"] = False
             omit_pos_mod = "two-weapon-fighting" not in (actor.get("feats") or [])
         else:
@@ -4591,7 +4599,7 @@ def step(
                 res["surge_action"] = False
                 res["attacks_remaining"] = max(0, int(actor.get("extra_attacks", 1)) - 1)
             else:
-                return _invalid(copy.deepcopy(state), f"{actor_id} has no Action or Extra Attacks remaining.", rules)
+                return _invalid(copy.deepcopy(state), f"{actor_id} has no Action or Extra Attacks remaining.", rules, code=NO_ACTION_CODE)
             if "light" in props:
                 res["light_attack_made"] = True
                 res["light_attack_weapon"] = w_slug  # the extra attack must use a different Light weapon
@@ -4703,13 +4711,13 @@ def step(
                 return _invalid(copy.deepcopy(state), f"It is {active_id}'s turn, not {actor_id}'s.", rules)
             if action_type == "bonus_action":
                 if not res.get("bonus_action"):
-                    return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining.", rules)
+                    return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining.", rules, code=NO_BONUS_ACTION_CODE)
                 res["bonus_action"] = False
             else:
                 if not res.get("action"):
                     if res.get("surge_action"):
                         return _invalid(copy.deepcopy(state), _ACTION_SURGE_MAGIC_BAN_ERROR, rules)
-                    return _invalid(copy.deepcopy(state), f"{actor_id} has no Action remaining.", rules)
+                    return _invalid(copy.deepcopy(state), f"{actor_id} has no Action remaining.", rules, code=NO_ACTION_CODE)
                 res["action"] = False
 
         spell_level = int(spell.get("level", 0))
@@ -5905,7 +5913,7 @@ def step(
                 copy.deepcopy(state), f"{actor['name']}'s Shield is already {'donned' if want_donned else 'doffed'}.", rules
             )
         if not _consume_non_magic_action(actor["turn_resources"]):
-            return _invalid(copy.deepcopy(state), f"{actor_id} has no Action remaining this turn (Utilize).", rules)
+            return _invalid(copy.deepcopy(state), f"{actor_id} has no Action remaining this turn (Utilize).", rules, code=NO_ACTION_CODE)
         ac_before = int(actor["ac"])
         _set_shield(actor, want_donned)
         tracker.emit(
@@ -5954,7 +5962,8 @@ def step(
             spent = "action"
         else:
             what = "Bonus Action" if as_ == "bonus_action" else "Action"
-            return _invalid(copy.deepcopy(state), f"{actor_id} has no {what} remaining this turn.", rules)
+            return _invalid(copy.deepcopy(state), f"{actor_id} has no {what} remaining this turn.", rules,
+                            code=NO_BONUS_ACTION_CODE if what == "Bonus Action" else NO_ACTION_CODE)
         cunning_note = " (Cunning Action)" if spent == "bonus_action" else ""
 
         if intent_type == "dodge":
@@ -6053,7 +6062,8 @@ def step(
             spent = "action"
         else:
             what = "Bonus Action" if as_ == "bonus_action" else "Action"
-            return _invalid(copy.deepcopy(state), f"{actor_id} has no {what} remaining this turn.", rules)
+            return _invalid(copy.deepcopy(state), f"{actor_id} has no {what} remaining this turn.", rules,
+                            code=NO_BONUS_ACTION_CODE if what == "Bonus Action" else NO_ACTION_CODE)
         tracker.emit("action_skill", actor_id=actor_id, action=action, spent=spent)
         label = SKILL_ACTIONS[action]
         if label is None:
@@ -6094,7 +6104,7 @@ def step(
         else:
             return _invalid(copy.deepcopy(state),
                             f"{actor_id} has used the free object interaction and has no Action remaining this turn.",
-                            rules)
+                            rules, code=NO_ACTION_CODE)
         what = str(intent.get("what") or "").strip().lower()[:32] or None
         tracker.emit("object_interaction", actor_id=actor_id, what=what, spent=spent)
         tracker.hook(f"{actor['name']} " + ("handles an object." if spent == "free" else "takes the Utilize action."))
@@ -6463,7 +6473,7 @@ def step(
             if _rage_effect(actor) is not None:
                 # SRD 5.2: a Bonus Action on his turn extends a Rage already going (CoS 5489).
                 if not res.get("bonus_action"):
-                    return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining to extend the Rage.", rules)
+                    return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining to extend the Rage.", rules, code=NO_BONUS_ACTION_CODE)
                 s["pending_reroll"] = None
                 res["bonus_action"] = False
                 _rage_effect(actor)["kept"] = True
@@ -6480,7 +6490,7 @@ def step(
                     "narrative_hooks": tracker.hooks,
                 }
             if not res.get("bonus_action"):
-                return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining for Rage.", rules)
+                return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining for Rage.", rules, code=NO_BONUS_ACTION_CODE)
             r_res = cr.get("rage")
             if not isinstance(r_res, dict) or int(r_res.get("remaining", 0)) < 1:
                 return _invalid(copy.deepcopy(state), f"{actor_id} has no Rage uses remaining.", rules)
@@ -6513,7 +6523,7 @@ def step(
             if not _species(actor, "adrenaline-rush"):
                 return _invalid(copy.deepcopy(state), f"{actor_id} does not have Adrenaline Rush.", rules)
             if not res.get("bonus_action"):
-                return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining for Adrenaline Rush.", rules)
+                return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining for Adrenaline Rush.", rules, code=NO_BONUS_ACTION_CODE)
             ar_res = cr.get("adrenaline_rush")
             if not isinstance(ar_res, dict) or int(ar_res.get("remaining", 0)) < 1:
                 return _invalid(copy.deepcopy(state), f"{actor_id} has no Adrenaline Rush uses remaining.", rules)
@@ -6543,7 +6553,7 @@ def step(
             if "fighter-second-wind" not in actor_feats:
                 return _invalid(copy.deepcopy(state), f"{actor_id} does not have the Second Wind feature.", rules)
             if not res.get("bonus_action"):
-                return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining for Second Wind.", rules)
+                return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining for Second Wind.", rules, code=NO_BONUS_ACTION_CODE)
             sw_res = cr.get("second_wind")
             if not isinstance(sw_res, dict) or int(sw_res.get("remaining", 0)) < 1:
                 return _invalid(copy.deepcopy(state), f"{actor_id} has no Second Wind uses remaining.", rules)
@@ -6687,7 +6697,7 @@ def step(
             if "paladin-lay-on-hands" not in actor_feats:
                 return _invalid(copy.deepcopy(state), f"{actor_id} does not have the Lay on Hands feature.", rules)
             if not res.get("bonus_action"):
-                return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining for Lay on Hands.", rules)
+                return _invalid(copy.deepcopy(state), f"{actor_id} has no Bonus Action remaining for Lay on Hands.", rules, code=NO_BONUS_ACTION_CODE)
             loh_res = cr.get("lay_on_hands")
             pool_rem = int(loh_res.get("remaining", 0)) if isinstance(loh_res, dict) else 0
             if pool_rem < 1:
@@ -6807,7 +6817,7 @@ def step(
             if not res.get("action"):
                 if res.get("surge_action"):
                     return _invalid(copy.deepcopy(state), _ACTION_SURGE_MAGIC_BAN_ERROR, rules)
-                return _invalid(copy.deepcopy(state), f"{actor_id} has no Action remaining for Preserve Life.", rules)
+                return _invalid(copy.deepcopy(state), f"{actor_id} has no Action remaining for Preserve Life.", rules, code=NO_ACTION_CODE)
             cd_res = cr.get("channel_divinity")
             if not isinstance(cd_res, dict) or int(cd_res.get("remaining", 0)) < 1:
                 return _invalid(copy.deepcopy(state), f"{actor_id} has no Channel Divinity uses remaining.", rules)
