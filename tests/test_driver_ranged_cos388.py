@@ -43,10 +43,11 @@ class DriverRangedTests(unittest.TestCase):
         ], init_rolls=[20, *([1] * len(foes))], bounds=bounds)
         for fid, n in (hp or {}).items():
             st["combatants"][fid]["hp"] = n
+        if focus is not None:  # opendm writes it on her combatant; the observation carries it
+            st["combatants"]["pc"]["focus_target_id"] = focus
         obs = build_observation(st, "pc", {"id": "e", "name": "", "description": ""}, {"party": [], "enemy": []},
                                 [], {}, self.rules)
-        if focus is not None:
-            obs["focus_target_id"] = focus
+        self.last_obs = obs
         return HeuristicTacticalDriver(self.rules).decide(obs).intent
 
     def test_1_out_of_reach_this_turn_she_shoots_instead_of_walking_nowhere(self) -> None:
@@ -116,6 +117,22 @@ class DriverFocusTests(unittest.TestCase):
                          self._decide(self.wren, foes, hp={"near": 3}))
         blind = [("near", "skeleton", (25, 0))]
         self.assertEqual(self._decide(self.wren, blind, focus="ghost"), self._decide(self.wren, blind))  # unknown id
+
+
+class FocusObservationTests(unittest.TestCase):
+    setUpClass = DriverRangedTests.__dict__["setUpClass"]
+    _decide = DriverRangedTests._decide
+
+    def test_the_observation_carries_a_living_enemy_focus_only(self) -> None:
+        foes = [("near", "skeleton", (25, 0)), ("archer", "skeleton", (0, 50))]
+        self._decide(self.wren, foes, focus="archer")
+        self.assertEqual(self.last_obs.get("focus_target_id"), "archer")
+        self._decide(self.wren, foes, focus="ghost")  # not in the fight
+        self.assertNotIn("focus_target_id", self.last_obs)
+        self._decide(self.wren, foes, hp={"archer": 0}, focus="archer")  # dead
+        self.assertNotIn("focus_target_id", self.last_obs)
+        self._decide(self.wren, foes)
+        self.assertNotIn("focus_target_id", self.last_obs)
 
 
 if __name__ == "__main__":
