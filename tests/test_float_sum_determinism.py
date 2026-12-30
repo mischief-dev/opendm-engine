@@ -42,7 +42,7 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures" / "tie_115_fireball_vs_li
 # Lyra's missed cantrips now deal half damage (Potent Cantrip), and her sheet lists her Evocation Savant spells;
 # with Potent Cantrip off and that list removed the digest is the previous pin e4f4b024..., and it's still an
 # enemy win.
-PINNED_DIGEST = "750eeb02a59a00837697353705a54702da7e1835e1ea00c974b9374e8f2b306b"
+PINNED_DIGEST = "3934b64bbf65d34f3473d063e7992107125625274cdbf4045991c3262165debb"
 
 
 def _py311_sum(iterable, start=0):

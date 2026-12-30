@@ -369,6 +369,10 @@ def build_observation(
         obs["bounds"] = copy.deepcopy(state["bounds"])
     if state.get("terrain") is not None:
         obs["terrain"] = copy.deepcopy(state["terrain"])
+    focus = str(actor.get("focus_target_id") or "")
+    if focus and any(str(e.get("id")) == focus and e.get("alive") for e in enemies):
+        # opendm COS-388: the target her party's player called, while it is a living enemy
+        obs["focus_target_id"] = focus
     return obs
 
 

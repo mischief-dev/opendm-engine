@@ -64,7 +64,7 @@ class TestHumanReactions(unittest.TestCase):
     def test_hud_shows_the_policy(self) -> None:
         shown: list[str] = []
         run_interactive_session("goblin-ambush", rules=self.rules, play_as="pc-talia", input_fn=lambda _p: "e",
-                                output_fn=shown.append, seed=2, max_rounds=3)
+                                output_fn=shown.append, seed=3, max_rounds=3)  # she stands on a turn of hers
         self.assertTrue(any("Reactions: manual" in str(line) for line in shown))
 
     def test_cli_flag(self) -> None:

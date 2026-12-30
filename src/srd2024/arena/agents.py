@@ -41,6 +41,7 @@ from srd2024.engine.combat import (
     has_line_of_sight,
     in_bounds,
     is_wall,
+    movement_path,
     movement_path_cost,
     path_blockers,
     reachable_grid_costs,
@@ -375,6 +376,19 @@ def _monster_defense_profile(enemy: dict[str, Any], rules: RulesStore) -> tuple[
     res = {strip_prefix(x) for x in (m_rec.get("damage_resistances") or []) if x}
     vuln = {strip_prefix(x) for x in (m_rec.get("damage_vulnerabilities") or []) if x}
     return imm, res, vuln
+
+
+def _enemy_melee_reach(enemy: dict[str, Any], rules: RulesStore) -> int:
+    """An enemy's longest melee reach from its stat block (`source_id`), 5 ft without one."""
+    m_rec = rules.get_monster(str(enemy.get("source_id"))) if enemy.get("source_id") else None
+    best = 5
+    for a in (m_rec.get("actions") or []) if isinstance(m_rec, dict) else []:
+        if isinstance(a, dict) and str(a.get("attack_kind") or "").lower() in ("melee", "melee_or_ranged"):
+            try:
+                best = max(best, int(a.get("reach_ft") or 5))
+            except (TypeError, ValueError):
+                continue
+    return best
 
 
 def _damage_multiplier(dtype: str, imm: set[str], res: set[str], vuln: set[str]) -> float:
@@ -2200,6 +2214,7 @@ class HeuristicTacticalDriver:
             occupied=_occupied_squares(observation),
             bounds=bounds,
             terrain=terrain,
+            focus=str(observation.get("focus_target_id") or "") or None,
         )
         if weapon_decision is not None:
             return weapon_decision
@@ -2908,7 +2923,11 @@ class HeuristicTacticalDriver:
         occupied: set[tuple[int, int]] | None = None,
         bounds: dict[str, int] | None = None,
         terrain: dict[str, Any] | None = None,
+        focus: str | None = None,
     ) -> AgentDecision | None:
+        """`focus` (opendm COS-388): the target the party's player called. It ranks first among the
+        targets this turn can legally reach (in reach, after a move, or in range of a shot); when it
+        can't be reached, the choice is as without it."""
         weapons = list(self_data.get("weapons") or [])
         if not weapons:
             return None
@@ -2986,7 +3005,8 @@ class HeuristicTacticalDriver:
         ]
 
         # Prioritize targets.
-        ranked_enemies = sorted(enemies, key=lambda e: self._target_priority(e, self_pos), reverse=True)
+        ranked_enemies = sorted(enemies, key=lambda e: (bool(focus) and str(e["id"]) == focus,
+                                                        self._target_priority(e, self_pos)), reverse=True)
         top_target = ranked_enemies[0]
 
         # If we are a melee/skirmisher PC and no enemy is within 5 ft (and LoS), move into 5 ft if reachable!
@@ -2995,6 +3015,13 @@ class HeuristicTacticalDriver:
             for e in ranked_enemies
             if distance_ft(self_pos, e["position"]) <= 5 and has_line_of_sight(self_pos, e["position"], terrain)
         ]
+        # opendm COS-388: the best shot she has from here, if any (range, line of sight, not immune)
+        best_ranged = None
+        if ranged_wps and focus:  # the called target, when a shot can reach it
+            best_ranged = self._best_ranged_attack(ranged_wps, [e for e in ranked_enemies if str(e["id"]) == focus],
+                                                   self_pos, terrain)
+        if ranged_wps and best_ranged is None:
+            best_ranged = self._best_ranged_attack(ranged_wps, ranked_enemies, self_pos, terrain)
         if not in_melee and melee_wps and rem_move >= 5 and speed > 0 and "frightened" not in conds:
             # Prefer a priority target we can actually reach within remaining movement!
             reachable = [e for e in ranked_enemies if distance_ft(self_pos, e["position"]) - 5 <= rem_move]
@@ -3009,6 +3036,22 @@ class HeuristicTacticalDriver:
                 terrain=terrain,
                 is_prone=is_prone,
             )
+            # opendm COS-388 (Wren never drew her shortbow): with a shot to take, walk in only when it
+            # pays. (1) No enemy is reachable this turn: the walk ends nowhere, so shoot. (2) The walk
+            # leaves another enemy's reach (an Opportunity Attack): shoot. (3) The melee blow she'd walk
+            # in for scores no better than the shot (existing damage, mastery and target scoring; a tie
+            # goes to the shot, the same damage without the exposure).
+            focus_shot = bool(focus) and best_ranged is not None and str(best_ranged[2]["id"]) == focus
+            if dest != self_pos and focus_shot and str(move_target["id"]) != focus:
+                dest = self_pos  # the called target is out of reach this turn but not out of range: shoot it
+            if dest != self_pos and best_ranged is not None:
+                if not reachable or self._approach_provokes(self_pos, dest, enemies, rem_move, occupied=occupied,
+                                                            bounds=bounds, terrain=terrain, is_prone=is_prone):
+                    dest = self_pos
+                else:
+                    mw = self._pick_best_melee_weapon(melee_wps, move_target, self_data, res)
+                    if mw is None or self._weapon_attack_score(mw, move_target, self_pos) <= best_ranged[0]:
+                        dest = self_pos
             if dest != self_pos:
                 return AgentDecision(
                     intent={"type": "move", "actor_id": actor_id, "to": dest},
@@ -3044,25 +3087,7 @@ class HeuristicTacticalDriver:
 
         # Ranged / Thrown weapon attack if out of melee!
         if ranged_wps:
-            best_pair: tuple[float, dict[str, Any], dict[str, Any]] | None = None
-            for wp in ranged_wps:
-                norm_r, max_r, _ = _weapon_max_range(wp)
-                valid_t = self._non_immune_weapon_targets(wp, ranked_enemies, self_pos, max_r, terrain=terrain)
-                for e in valid_t:
-                    dist = distance_ft(self_pos, e["position"])
-                    imm, res_d, vuln_d = _monster_defense_profile(e, self._rules)
-                    mult = _damage_multiplier(str(wp.get("damage_type") or "piercing"), imm, res_d, vuln_d)
-                    dmg = _weapon_expected_damage(wp) * mult
-                    if dist > norm_r:
-                        dmg *= 0.65
-                    _, cov_b = compute_cover(self_pos, e["position"], terrain)
-                    if cov_b > 0:
-                        dmg *= max(0.5, 1.0 - 0.08 * cov_b)
-                    if wp.get("mastery_active") and wp.get("mastery") in ("vex", "slow"):
-                        dmg += 1.5
-                    sc_val = dmg + self._target_priority(e, self_pos, prefer_melee_dist=False) * 0.25
-                    if best_pair is None or sc_val > best_pair[0]:
-                        best_pair = (sc_val, wp, e)
+            best_pair = best_ranged
             if best_pair is not None:
                 _, wp, tgt = best_pair
                 mastery = wp.get("mastery") if wp.get("mastery_active") else None
@@ -3101,6 +3126,61 @@ class HeuristicTacticalDriver:
                 continue
             out.append(e)
         return out
+
+    def _weapon_attack_score(
+        self, wp: dict[str, Any], e: dict[str, Any], self_pos: dict[str, int], *, ranged: bool = False,
+        terrain: dict[str, Any] | None = None,
+    ) -> float:
+        """One weapon attack's score against `e`: expected damage after its defenses (ranged: long range
+        and cover cut it), the Vex/Slow mastery bonus, and a quarter of the target's priority."""
+        imm, res_d, vuln_d = _monster_defense_profile(e, self._rules)
+        mult = _damage_multiplier(str(wp.get("damage_type") or "piercing"), imm, res_d, vuln_d)
+        dmg = _weapon_expected_damage(wp) * mult
+        if ranged:
+            norm_r, _, _ = _weapon_max_range(wp)
+            if distance_ft(self_pos, e["position"]) > norm_r:
+                dmg *= 0.65
+            _, cov_b = compute_cover(self_pos, e["position"], terrain)
+            if cov_b > 0:
+                dmg *= max(0.5, 1.0 - 0.08 * cov_b)
+        if wp.get("mastery_active") and wp.get("mastery") in ("vex", "slow"):
+            dmg += 1.5
+        return dmg + self._target_priority(e, self_pos, prefer_melee_dist=False) * 0.25
+
+    def _best_ranged_attack(
+        self, ranged_wps: list[dict[str, Any]], ranked_enemies: list[dict[str, Any]], self_pos: dict[str, int],
+        terrain: dict[str, Any] | None,
+    ) -> tuple[float, dict[str, Any], dict[str, Any]] | None:
+        """The best (score, weapon, target) shot from here, or None."""
+        best_pair: tuple[float, dict[str, Any], dict[str, Any]] | None = None
+        for wp in ranged_wps:
+            _, max_r, _ = _weapon_max_range(wp)
+            for e in self._non_immune_weapon_targets(wp, ranked_enemies, self_pos, max_r, terrain=terrain):
+                sc_val = self._weapon_attack_score(wp, e, self_pos, ranged=True, terrain=terrain)
+                if best_pair is None or sc_val > best_pair[0]:
+                    best_pair = (sc_val, wp, e)
+        return best_pair
+
+    def _approach_provokes(
+        self, self_pos: dict[str, int], dest: dict[str, int], enemies: list[dict[str, Any]], rem_move: int, *,
+        occupied: Any = None, bounds: dict[str, int] | None = None, terrain: dict[str, Any] | None = None,
+        is_prone: bool = False,
+    ) -> bool:
+        """Whether the route the engine would take to `dest` leaves an enemy's reach (the engine's own
+        Opportunity Attack test, #38/#281). Reach from each enemy's stat block (5 ft without one);
+        an enemy that can't react (Incapacitated and the like) is no threat."""
+        zones = []
+        for e in enemies:
+            if _condition_set(e) & {"incapacitated", "unconscious", "paralyzed", "petrified", "stunned"}:
+                continue
+            zones.append((e["position"], _enemy_melee_reach(e, self._rules)))
+        if not zones:
+            return False
+        _cost, route, err = movement_path(self_pos, dest, bounds, terrain, is_prone=is_prone, max_cost=rem_move,
+                                          blocked=_route_blockers(occupied), reach_zones=zones)
+        if err is not None or not route or len(route) < 2:
+            return False
+        return any(distance_ft(p, a) <= r < distance_ft(p, b) for p, r in zones for a, b in zip(route, route[1:]))
 
     def _pick_best_melee_weapon(
         self,
