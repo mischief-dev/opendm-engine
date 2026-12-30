@@ -3359,6 +3359,10 @@ def compute_legal_actions(state: dict[str, Any], rules: RulesStore) -> dict[str,
                     if "cast_spell" not in bonus_actions:
                         bonus_actions.append("cast_spell")
 
+        # opendm COS-388: SRD 5.2 Rogue Cunning Action: Dash, Disengage or Hide as a Bonus Action
+        if res.get("bonus_action") and _has_cunning_action(actor):
+            bonus_actions.extend(x for x in ("dash", "disengage", "hide") if x not in bonus_actions)
+
         # SRD 5.2 Light: the extra attack follows an Attack-action attack with a Light weapon this turn
         # (CoS 5338 / omarchy 5354; with origin_feats only, see _origin_feats).
         light_ready = not _origin_feats(state) or bool(res.get("light_attack_made"))
@@ -5924,14 +5928,32 @@ def step(
 
     if intent_type in ("dodge", "dash", "disengage", "help"):
         s["pending_reroll"] = None
+        as_ = intent.get("as")
+        if as_ not in (None, "action", "bonus_action"):
+            return _invalid(copy.deepcopy(state), "as must be 'action' or 'bonus_action'.", rules)
         if actor_id != active_id:
             return _invalid(copy.deepcopy(state), f"It is {active_id}'s turn, not {actor_id}'s.", rules)
         if not actor.get("alive"):
             return _invalid(copy.deepcopy(state), f"{actor_id} is not alive.", rules)
         if _has_modifier_flag(actor, "cannot_act", rules):
             return _invalid(copy.deepcopy(state), f"{actor_id} is Incapacitated and cannot take actions.", rules)
-        if not _consume_non_magic_action(actor["turn_resources"]):
-            return _invalid(copy.deepcopy(state), f"{actor_id} has no Action remaining this turn.", rules)
+        # opendm COS-388: SRD 5.2 Rogue Cunning Action is Dash, Disengage or Hide as a Bonus Action.
+        # Like Hide (skill_action), it takes the Bonus Action while that's free (her Action stays for
+        # an attack), unless she asks to use the Action.
+        res_ = actor["turn_resources"]
+        cunning = intent_type in ("dash", "disengage") and _has_cunning_action(actor)
+        if as_ == "bonus_action" and not cunning:
+            return _invalid(copy.deepcopy(state),
+                            f"{actor_id} can't take the {intent_type.title()} action as a Bonus Action.", rules)
+        if cunning and bool(res_.get("bonus_action")) and as_ != "action":
+            res_["bonus_action"] = False
+            spent = "bonus_action"
+        elif as_ != "bonus_action" and _consume_non_magic_action(res_):
+            spent = "action"
+        else:
+            what = "Bonus Action" if as_ == "bonus_action" else "Action"
+            return _invalid(copy.deepcopy(state), f"{actor_id} has no {what} remaining this turn.", rules)
+        cunning_note = " (Cunning Action)" if spent == "bonus_action" else ""
 
         if intent_type == "dodge":
             actor["active_effects"].append(
@@ -5952,13 +5974,14 @@ def step(
         elif intent_type == "dash":
             added = _effective_speed(actor, rules)
             actor["movement_remaining_ft"] = int(actor.get("movement_remaining_ft", 0)) + added
-            tracker.emit("action_dash", actor_id=actor_id, added_movement_ft=added, movement_remaining_ft=actor["movement_remaining_ft"])
-            tracker.hook(f"{actor['name']} Dashes, gaining +{added} ft of movement.")
+            tracker.emit("action_dash", actor_id=actor_id, added_movement_ft=added,
+                         movement_remaining_ft=actor["movement_remaining_ft"], spent=spent)
+            tracker.hook(f"{actor['name']} Dashes{cunning_note}, gaining +{added} ft of movement.")
 
         elif intent_type == "disengage":
             actor["turn_resources"]["disengaged"] = True
-            tracker.emit("action_disengage", actor_id=actor_id)
-            tracker.hook(f"{actor['name']} takes the Disengage action.")
+            tracker.emit("action_disengage", actor_id=actor_id, spent=spent)
+            tracker.hook(f"{actor['name']} takes the Disengage action{cunning_note}.")
 
         elif intent_type == "help":
             target_id = intent.get("target_id")
