@@ -3453,6 +3453,8 @@ def compute_legal_actions(state: dict[str, Any], rules: RulesStore) -> dict[str,
         "can_reroll": can_reroll,
         "reroll_hint": reroll_hint,
     }
+    if res.get("object_interaction_used"):  # opendm COS-388: the free one is spent; another is Utilize
+        out["free_object_interaction"] = False
     if ssv3:
         out["class_features"] = class_features
         out["surge_action_available"] = surge_avail
@@ -6058,6 +6060,44 @@ def step(
             tracker.hook(f"{actor['name']} uses the Action for an ability check.")
         else:
             tracker.hook(f"{actor['name']} takes the {label} action" + (" (Cunning Action)." if spent == "bonus_action" else "."))
+        s["rng"] = rng.to_dict()
+        return {
+            "status": "ok",
+            "error": None,
+            "events": tracker.events,
+            "state_diff": tracker.build_diff(s),
+            "state": s,
+            "legal_actions": compute_legal_actions(s, rules),
+            "narrative_hooks": tracker.hooks,
+        }
+
+    # ------------------------------------------------------------------
+    # 5c. `interact` (opendm COS-388, SRD 5.2): one object interaction (take or hand over an item,
+    # draw or stow one outside an attack, open a lock with its key) is free once on her turn; another
+    # takes the Action (Utilize). ``object_interaction_used`` is set only once it's spent, and the
+    # turn's fresh resources clear it. The interaction itself is the caller's.
+    # ------------------------------------------------------------------
+    if intent_type == "interact":
+        s["pending_reroll"] = None
+        if actor_id != active_id:
+            return _invalid(copy.deepcopy(state), f"It is {active_id}'s turn, not {actor_id}'s.", rules)
+        if not actor.get("alive"):
+            return _invalid(copy.deepcopy(state), f"{actor_id} is not alive.", rules)
+        if _has_modifier_flag(actor, "cannot_act", rules):
+            return _invalid(copy.deepcopy(state), f"{actor_id} is Incapacitated and cannot take actions.", rules)
+        res = actor["turn_resources"]
+        if not res.get("object_interaction_used"):
+            res["object_interaction_used"] = True
+            spent = "free"
+        elif _consume_non_magic_action(res):
+            spent = "action"
+        else:
+            return _invalid(copy.deepcopy(state),
+                            f"{actor_id} has used the free object interaction and has no Action remaining this turn.",
+                            rules)
+        what = str(intent.get("what") or "").strip().lower()[:32] or None
+        tracker.emit("object_interaction", actor_id=actor_id, what=what, spent=spent)
+        tracker.hook(f"{actor['name']} " + ("handles an object." if spent == "free" else "takes the Utilize action."))
         s["rng"] = rng.to_dict()
         return {
             "status": "ok",
